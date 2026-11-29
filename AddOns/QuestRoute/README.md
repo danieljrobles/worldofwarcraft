@@ -2,10 +2,20 @@
 
 Quest pathing helper for **WoW Forever** (Classic-era client). Orders your active quests so you finish nearby work before bouncing to town, prefers objective clusters, and can set a TomTom arrow on the next stop.
 
+## About
+
+Quest Route is by Burro, for the Forever client.
+
+Source: https://github.com/danieljrobles/worldofwarcraft
+
 ## Requirements
 
-- **Questie** (required for real distances / objectives)
-- **TomTom** (optional — enables the crazy arrow)
+Install these alongside Quest Route.
+
+- **Questie** — distances, objectives, and the route. https://www.curseforge.com/wow/addons/questie
+- **QuestieDB** — the database Questie reads. Install it with Questie. https://www.curseforge.com/wow/addons/questiedb
+- **TomTom** — the arrow. The list still works without it. https://www.curseforge.com/wow/addons/tomtom
+- **All The Things** — item names the client has not seen yet. https://www.curseforge.com/wow/addons/all-the-things
 
 ## Install
 
@@ -36,4 +46,4 @@ Slash help: `/route help`
 
 ## Version
 
-1.8.0
+1.8.24
