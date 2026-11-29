@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Shadow Guide
+## Notes: Forever Shadow Priest leveling — ding toast, talent path, rotation/mana tips.
+## Author: Burro
+## Version: 1.5.2
+## OptionalDeps: ForeCast
+## SavedVariables: ShadowGuideDB
+
+Core.lua

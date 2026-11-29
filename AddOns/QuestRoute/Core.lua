@@ -1,0 +1,4598 @@
+--[[
+  Quest Route — quest pathing for WoW Forever (Classic-era).
+  Orders active quests with Questie distances, flight-aware travel, clusters,
+  Hard/Skip, combat on-task focus, and an optional TomTom arrow.
+]]
+
+local ADDON = ...
+local PREFIX = "|cff7ec8ffQuest Route|r: "
+
+QuestRouteDB = QuestRouteDB or {}
+
+local db
+local lastRoute = {} -- scored entries from the last /route
+local lastWaypoint
+local lastArrowKey -- avoid re-adding the same TomTom point (chat spam)
+local lastArrowQuestId -- quest the live TomTom pin is for
+local arrowManual = false -- true = user picked a row; keep until that quest leaves the route
+local detailUI -- quest detail side panel
+-- Live combat focus: target matches an active quest objective
+local combatFocus = { questId = nil, title = nil, npcName = nil, announced = nil }
+local lastTaxiLearnAt = 0 -- debounce TAXIMAP_OPENED (fires twice often)
+-- Forward decls (Lua 5.1) for UI helpers used from TomTom sync
+local UpdatePinChrome, ClearManualPin, UpdateCombatFocusUI, SetArrow, SetWaypointsEnabled
+-- Forward decl: CollectQuestDetails / NpcName call Import before its definition below
+local Import
+
+--- When false, Quest Route never writes TomTom (side tasks / manual pins elsewhere).
+--- Uses SavedVariables directly so it is safe before EnsureDB runs.
+local function WaypointsEnabled()
+	if type(QuestRouteDB) == "table" and QuestRouteDB.setArrow == false then
+		return false
+	end
+	return true
+end
+
+local function Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
+end
+
+local function ArrowKey(row)
+	if not row or not row.spawn or not row.zone then return nil end
+	return string.format(
+		"%s:%s:%.4f:%.4f:%s",
+		tostring(row.id or row.questId or row.title or ""),
+		tostring(row.zone),
+		tonumber(row.spawn[1]) or 0,
+		tonumber(row.spawn[2]) or 0,
+		row.turnIn and "1" or "0"
+	)
+end
+
+local function Slugify(title)
+	title = tostring(title or ""):lower()
+	title = title:gsub("[''`´]", "")
+	title = title:gsub("&", " and ")
+	title = title:gsub("[^%w]+", "-")
+	title = title:gsub("^%-+", ""):gsub("%-+$", "")
+	return title ~= "" and title or "quest"
+end
+
+local function WowheadQuestURL(questId, title)
+	local id = tonumber(questId)
+	if not id then return nil end
+	return string.format("https://www.wowhead.com/forever/quest=%d/%s", id, Slugify(title))
+end
+
+local function NpcName(npcId)
+	npcId = tonumber(npcId)
+	if not npcId then return nil end
+	local QuestieDB = Import("QuestieDB")
+	if QuestieDB and QuestieDB.GetNPC then
+		local ok, npc = pcall(function() return QuestieDB:GetNPC(npcId) end)
+		if ok and npc and (npc.name or npc.Name) then
+			return npc.name or npc.Name
+		end
+	end
+	if QuestieDB and QuestieDB.QueryNPCSingle then
+		local ok, name = pcall(QuestieDB.QueryNPCSingle, npcId, "name")
+		if ok and type(name) == "string" then return name end
+	end
+	return "NPC " .. tostring(npcId)
+end
+
+local function FirstId(list)
+	if type(list) ~= "table" then return nil end
+	for _, v in pairs(list) do
+		if type(v) == "number" then return v end
+		if type(v) == "table" and type(v[1]) == "number" then return v[1] end
+	end
+	return nil
+end
+
+--- Build objective / how-to lines from Questie DB + live log.
+local function FindQuestLogIndex(questId)
+	questId = tonumber(questId) or questId
+	if not questId or not GetNumQuestLogEntries or not GetQuestLogTitle then return nil end
+	local n = GetNumQuestLogEntries() or 0
+	for i = 1, n do
+		local title, _, _, isHeader, _, _, _, qid = GetQuestLogTitle(i)
+		qid = tonumber(qid) or qid
+		if not isHeader and qid == questId then
+			return i, title
+		end
+	end
+	return nil
+end
+
+local function ObjectiveTypeLabel(rawType)
+	if not rawType then return nil end
+	local t = tostring(rawType):lower()
+	if t == "monster" or t == "kill" or t == "npc" then return "Kill" end
+	if t == "item" or t == "collect" then return "Collect" end
+	if t == "object" or t == "gameobject" then return "Interact" end
+	if t == "event" or t == "explore" or t == "area" then return "Explore" end
+	if t == "reputation" or t == "rep" then return "Reputation" end
+	if t == "player" or t == "talk" or t == "speak" then return "Talk" end
+	return nil
+end
+
+local function AsCount(v)
+	if type(v) == "number" then return v end
+	if type(v) == "string" then return tonumber(v) end
+	return nil
+end
+
+local function FormatObjectiveLine(text, have, need, rawType, done)
+	text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then return nil end
+	local tag = ObjectiveTypeLabel(rawType)
+	have = AsCount(have)
+	need = AsCount(need)
+	-- Blizzard text often already has "0/3 Soothing Spices" — keep it, stamp Kill/Collect in front
+	local textHasCounts = text:find("%d+%s*/%s*%d+") ~= nil
+	local body = text
+	if need and need > 0 and not textHasCounts then
+		body = string.format("%s: %d/%d", text, have or 0, need)
+	end
+	local prefix = tag and ("|cffffd37a" .. tag:upper() .. "|r  ") or "|cffffd37aOBJECTIVE|r  "
+	if done then
+		return prefix .. "|cff55ff55" .. body .. "|r"
+	end
+	return prefix .. "|cffffffff" .. body .. "|r"
+end
+
+--- Same source the Questie tracker uses — already has "0/3 Soothing Spices".
+local function ObjectivesFromQuestLogCache(questId)
+	local lines = {}
+	questId = tonumber(questId) or questId
+	local QuestLogCache = Import and Import("QuestLogCache")
+	if not QuestLogCache or not QuestLogCache.TryGetQuest then return lines end
+	local cached = QuestLogCache.TryGetQuest(questId)
+	if not cached or type(cached.objectives) ~= "table" then return lines end
+	local indices = {}
+	for index in pairs(cached.objectives) do
+		indices[#indices + 1] = index
+	end
+	table.sort(indices)
+	for _, index in ipairs(indices) do
+		local o = cached.objectives[index]
+		if o then
+			local line = FormatObjectiveLine(o.text, o.numFulfilled, o.numRequired, o.type, o.finished)
+			if line then lines[#lines + 1] = line end
+		end
+	end
+	return lines
+end
+
+--- Pull live objective text from the Blizzard quest log / Questie cache.
+local function ObjectivesFromQuestLog(questId)
+	questId = tonumber(questId) or questId
+	local lines = ObjectivesFromQuestLogCache(questId)
+	if #lines > 0 then return lines end
+
+	if C_QuestLog and C_QuestLog.GetQuestObjectives and questId then
+		local ok, objs = pcall(C_QuestLog.GetQuestObjectives, questId)
+		if ok and type(objs) == "table" then
+			for _, o in ipairs(objs) do
+				local line = FormatObjectiveLine(
+					o.text,
+					o.numFulfilled,
+					o.numRequired,
+					o.type,
+					o.finished
+				)
+				if line then lines[#lines + 1] = line end
+			end
+			if #lines > 0 then return lines end
+		end
+	end
+
+	local idx = FindQuestLogIndex(questId)
+	if not idx then return lines end
+
+	local n = 0
+	if GetNumQuestLeaderBoards then
+		local ok, v = pcall(GetNumQuestLeaderBoards, idx)
+		if ok then n = AsCount(v) or 0 end
+	end
+	if n <= 0 and GetNumQuestLeaderBoards then
+		if SelectQuestLogEntry then pcall(SelectQuestLogEntry, idx) end
+		local ok, v = pcall(GetNumQuestLeaderBoards)
+		if ok then n = AsCount(v) or 0 end
+	end
+	for i = 1, n do
+		local ok, text, otype, finished = pcall(GetQuestLogLeaderBoard, i, idx)
+		if not ok or not text then
+			ok, text, otype, finished = pcall(GetQuestLogLeaderBoard, i)
+		end
+		if ok and text and text ~= "" then
+			local have, need = tostring(text):match("(%d+)%s*/%s*(%d+)")
+			local line = FormatObjectiveLine(text, have, need, otype, finished)
+			if line then lines[#lines + 1] = line end
+		end
+	end
+	return lines
+end
+
+local function ObjectivesFromQuestie(live, q)
+	local lines = {}
+	local function pushObj(obj)
+		if type(obj) ~= "table" then return end
+		local text = obj.Description or obj.description or obj.Text or obj.text or obj.Name or obj.name
+		if type(text) == "function" then
+			local ok, v = pcall(text, obj)
+			if ok then text = v end
+		end
+		local have = obj.Collected or obj.collected or obj.NumFulfilled or obj.numFulfilled
+		local need = obj.Needed or obj.needed or obj.NumRequired or obj.numRequired
+		local otype = obj.Type or obj.type or obj.ObjectiveType
+		local done = obj.Completed or obj.completed or obj.finished
+		if (not text or text == "") and obj.Id and otype then
+			local label = ObjectiveTypeLabel(otype) or "Objective"
+			text = label .. " #" .. tostring(obj.Id)
+		end
+		local line = FormatObjectiveLine(text, have, need, otype, done)
+		if line then lines[#lines + 1] = line end
+	end
+
+	if live and live.Objectives then
+		for _, obj in pairs(live.Objectives) do
+			pushObj(obj)
+		end
+	end
+	if #lines == 0 and live and live.SpecialObjectives then
+		for _, obj in pairs(live.SpecialObjectives) do
+			pushObj(obj)
+		end
+	end
+	if #lines == 0 and q and q.ObjectiveData then
+		for _, obj in ipairs(q.ObjectiveData) do
+			pushObj(obj)
+		end
+	end
+	return lines
+end
+
+local function CollectQuestDetails(row)
+	local lines = {}
+	local questId = row and row.id
+	local QuestieDB = Import("QuestieDB")
+	local q
+	if QuestieDB and QuestieDB.GetQuest and questId then
+		local ok, quest = pcall(function() return QuestieDB.GetQuest(questId) end)
+		if ok then q = quest end
+	end
+
+	-- Live objectives from ActiveQuests if present
+	local ActiveQuests = Import("ActiveQuests")
+	local live = ActiveQuests and questId and ActiveQuests.GetQuest and ActiveQuests:GetQuest(questId)
+	if not live and ActiveQuests and ActiveQuests.Get then
+		local ok, a = pcall(function() return ActiveQuests.Get(questId) end)
+		if ok and a then live = a.quest or a end
+	end
+	if not live and ActiveQuests and ActiveQuests.Iterate then
+		for id, acceptance in ActiveQuests.Iterate() do
+			if id == questId and acceptance and acceptance.quest then
+				live = acceptance.quest
+				break
+			end
+		end
+	end
+
+	local desc = q and (q.Description or q.objectivesText)
+	if type(desc) == "table" then
+		for _, line in ipairs(desc) do
+			if type(line) == "string" and line ~= "" then
+				lines[#lines + 1] = line
+			end
+		end
+	elseif type(desc) == "string" and desc ~= "" then
+		lines[#lines + 1] = desc
+	end
+
+	-- Prefer Blizzard log text (shows Collect/Kill + 0/12), then Questie
+	local objLines = ObjectivesFromQuestLog(questId)
+	if #objLines == 0 then
+		objLines = ObjectivesFromQuestie(live, q)
+	end
+
+	local starter, finisher
+	if q and q.Starts and q.Starts.NPC then
+		starter = NpcName(FirstId(q.Starts.NPC))
+	end
+	if q and q.Finisher and q.Finisher.NPC then
+		finisher = NpcName(FirstId(q.Finisher.NPC))
+	elseif q and q.finishedBy and q.finishedBy[1] then
+		finisher = NpcName(FirstId(q.finishedBy[1]))
+	end
+
+	return {
+		description = lines,
+		objectives = objLines,
+		starter = starter,
+		finisher = finisher, -- never fall back to kill-target spawn name
+		quest = q,
+		live = live,
+	}
+end
+
+local COL_KEYS = { "lv", "prog", "dist", "xp", "gold", "item", "prio", "hard", "skip" }
+
+local function EnsureDB()
+	if type(QuestRouteDB) ~= "table" then QuestRouteDB = {} end
+	db = QuestRouteDB
+	db.topN = tonumber(db.topN) or 8
+	db.setArrow = db.setArrow ~= false
+	db.autoRefresh = db.autoRefresh ~= false -- refresh list when quest log changes
+	db.chat = db.chat == true -- UI by default; /route chat on for spam in chat
+	db.chain = db.chain ~= false -- greedy path: next stop from previous, not only from you
+	-- true = row pick sticks through quest updates; false = next update returns to #1
+	db.pinSticky = db.pinSticky ~= false
+	-- Hard/Skip rows hidden from the list by default (still in db.marks; /route shelved to show)
+	db.showShelved = db.showShelved == true
+	-- Remember open/closed across /reload (accept bool or legacy 1)
+	db.shown = db.shown == true or db.shown == 1
+	-- Append "(N total)" to loot chat for stackables — off until Options gear enables it
+	db.lootStackTotal = db.lootStackTotal == true
+	db.point = db.point or "CENTER"
+	db.rel = db.rel or "CENTER"
+	db.x = db.x or 280
+	db.y = db.y or 80
+	if type(db.cols) ~= "table" then db.cols = {} end
+	for _, k in ipairs(COL_KEYS) do
+		if db.cols[k] == nil then db.cols[k] = true end
+	end
+	if type(db.marks) ~= "table" then db.marks = {} end
+	-- Manual route order: quest id strings, front = do first
+	if type(db.priority) ~= "table" then db.priority = {} end
+end
+
+-- ---------------------------------------------------------------------------
+-- Optional loot chat: "You receive loot: [Silk Cloth]x2 (47 total)"
+-- ---------------------------------------------------------------------------
+
+local lootStackFilterHooked = false
+
+local function LootItemMaxStack(itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return nil end
+	if C_Item and C_Item.GetItemMaxStackSizeByID then
+		local ok, n = pcall(C_Item.GetItemMaxStackSizeByID, itemId)
+		if ok and type(n) == "number" and n > 0 then return n end
+	end
+	if GetItemInfo then
+		local ok, _, _, _, _, _, _, _, maxStack = pcall(GetItemInfo, itemId)
+		if ok and type(maxStack) == "number" and maxStack > 0 then return maxStack end
+	end
+	return nil
+end
+
+local function LootBagCount(itemId)
+	itemId = tonumber(itemId)
+	if not itemId or not GetItemCount then return 0 end
+	local ok, n = pcall(GetItemCount, itemId, false)
+	if ok and type(n) == "number" then return n end
+	return 0
+end
+
+--- How many this loot line added (…|h[Silk Cloth]|h|rx2 → 2). Default 1.
+local function LootQtyFromMessage(msg)
+	local q = msg:match("|h|rx(%d+)")
+		or msg:match("|h%[.-%]|h|rx(%d+)")
+		or msg:match("|h%[.-%]|hx(%d+)")
+		or msg:match("|r%s*x(%d+)")
+		or msg:match("%]x(%d+)")
+	return tonumber(q) or 1
+end
+
+local function FilterLootStackTotal(_, _event, msg, ...)
+	EnsureDB()
+	if not db.lootStackTotal then return false end
+	if type(msg) ~= "string" or msg:find("%(%d+%s+total%)") then return false end
+	local itemId = tonumber(msg:match("|Hitem:(%d+)"))
+	if not itemId then return false end
+	local maxStack = LootItemMaxStack(itemId)
+	-- Gear / uniques: skip. Unknown stack: only if we hold/loot enough to stack.
+	if maxStack and maxStack < 2 then return false end
+	local bag = LootBagCount(itemId)
+	local qty = LootQtyFromMessage(msg)
+	-- CHAT_MSG_LOOT fires before bags update here — GetItemCount is still pre-loot.
+	local total = bag + qty
+	if total <= 0 then return false end
+	if not maxStack and total < 2 then return false end
+	return false, msg .. string.format(" |cffaaaaaa(%d total)|r", total), ...
+end
+
+local function EnsureLootStackFilter()
+	if lootStackFilterHooked then return end
+	if not ChatFrame_AddMessageEventFilter then return end
+	ChatFrame_AddMessageEventFilter("CHAT_MSG_LOOT", FilterLootStackTotal)
+	lootStackFilterHooked = true
+end
+
+local function ColVisible(key)
+	EnsureDB()
+	return db.cols[key] ~= false
+end
+
+local function SafeNumber(v)
+	if type(v) ~= "number" then return nil end
+	if issecretvalue and issecretvalue(v) then return nil end
+	return v
+end
+
+local function PlayerLevel()
+	return SafeNumber(UnitLevel("player")) or 1
+end
+
+local function MarkKey(questId)
+	if questId == nil then return nil end
+	return tostring(questId)
+end
+
+--- Returns "hard", "skip", or nil.
+--- "hard" sticks until you clear it, or you gain HARD_CLEAR_LEVELS since marking
+--- (do NOT clear just because you're already at the quest level — that's when you mark it).
+local HARD_CLEAR_LEVELS = 3
+
+local function GetQuestMark(questId, questLevel)
+	EnsureDB()
+	local key = MarkKey(questId)
+	if not key then return nil end
+	local m = db.marks[key]
+	if not m then return nil end
+	local kind, atLevel, markedQuestLevel
+	if type(m) == "string" then
+		kind, atLevel = m, nil
+	elseif type(m) == "table" then
+		kind, atLevel, markedQuestLevel = m.kind, m.atLevel, m.questLevel
+	else
+		return nil
+	end
+	if kind == "hard" then
+		local pl = PlayerLevel()
+		local at = SafeNumber(atLevel)
+		local qlv = SafeNumber(questLevel) or SafeNumber(markedQuestLevel)
+		-- Marked while underleveled, and you've now reached the quest level → retry
+		if at and qlv and at < qlv and pl >= qlv then
+			db.marks[key] = nil
+			return nil
+		end
+		-- Same-level / blocked path: retry after a few levels
+		if at and pl >= at + HARD_CLEAR_LEVELS then
+			db.marks[key] = nil
+			return nil
+		end
+	end
+	if kind == "hard" or kind == "skip" then return kind end
+	return nil
+end
+
+local function SetQuestMark(questId, kind, title, questLevel)
+	EnsureDB()
+	local key = MarkKey(questId)
+	if not key then return end
+	if not kind then
+		db.marks[key] = nil
+		return
+	end
+	db.marks[key] = {
+		kind = kind,
+		atLevel = PlayerLevel(),
+		questLevel = SafeNumber(questLevel),
+		title = title,
+	}
+end
+
+local function ToggleQuestMark(questId, kind, title, questLevel)
+	EnsureDB()
+	-- Raw mark check (don't auto-expire while toggling off)
+	local key = MarkKey(questId)
+	local raw = key and db.marks[key]
+	local cur
+	if type(raw) == "string" then
+		cur = raw
+	elseif type(raw) == "table" then
+		cur = raw.kind
+	end
+	if cur == kind then
+		SetQuestMark(questId, nil)
+		Print((kind == "hard" and "too hard" or "skip") .. " cleared: " .. tostring(title or questId))
+		return nil
+	end
+	SetQuestMark(questId, kind, title, questLevel)
+	if kind == "hard" then
+		Print("marked too hard: " .. tostring(title or questId) .. " — shelved until +" .. HARD_CLEAR_LEVELS .. " levels or you click H again")
+	else
+		Print("skipped: " .. tostring(title or questId) .. " (stays out until you click S again)")
+	end
+	return kind
+end
+
+-- ---------------------------------------------------------------------------
+-- Manual priority (promote / demote in the route table)
+-- ---------------------------------------------------------------------------
+
+local function EnsurePriority()
+	EnsureDB()
+	if type(db.priority) ~= "table" then db.priority = {} end
+end
+
+local function PriorityRank(questId)
+	EnsurePriority()
+	local key = MarkKey(questId)
+	if not key then return nil end
+	for i, id in ipairs(db.priority) do
+		if tostring(id) == key then return i end
+	end
+	return nil
+end
+
+local function PriorityRemove(questId)
+	EnsurePriority()
+	local key = MarkKey(questId)
+	if not key then return end
+	for i = #db.priority, 1, -1 do
+		if tostring(db.priority[i]) == key then
+			table.remove(db.priority, i)
+		end
+	end
+end
+
+--- Left-click: add as #1, or bump one slot toward #1. Shift: force #1.
+local function PriorityPromote(questId, toTop)
+	EnsurePriority()
+	local key = MarkKey(questId)
+	if not key then return nil end
+	local rank = PriorityRank(questId)
+	if not rank then
+		table.insert(db.priority, 1, key)
+		return 1
+	end
+	if toTop or rank <= 1 then
+		PriorityRemove(questId)
+		table.insert(db.priority, 1, key)
+		return 1
+	end
+	db.priority[rank], db.priority[rank - 1] = db.priority[rank - 1], db.priority[rank]
+	return rank - 1
+end
+
+--- Right-click: bump toward end of priority list; off the list when last.
+local function PriorityDemote(questId)
+	EnsurePriority()
+	local rank = PriorityRank(questId)
+	if not rank then return nil end
+	if rank >= #db.priority then
+		PriorityRemove(questId)
+		return nil
+	end
+	db.priority[rank], db.priority[rank + 1] = db.priority[rank + 1], db.priority[rank]
+	return rank + 1
+end
+
+-- ---------------------------------------------------------------------------
+-- Questie bridge
+-- ---------------------------------------------------------------------------
+
+local function QuestieReady()
+	return Questie and Questie.API and Questie.API.isReady and QuestieLoader
+end
+
+Import = function(name)
+	if not QuestieLoader then return nil end
+	local ok, mod = pcall(function()
+		return QuestieLoader:ImportModule(name)
+	end)
+	if ok then return mod end
+	return nil
+end
+
+local function ObjectiveProgress(quest)
+	local need, have = 0, 0
+	for _, objective in pairs(quest.Objectives or {}) do
+		if objective.Needed and objective.Needed > 0 then
+			need = need + objective.Needed
+			have = have + math.min(objective.Collected or 0, objective.Needed)
+		end
+	end
+	for _, objective in pairs(quest.SpecialObjectives or {}) do
+		if objective.Needed and objective.Needed > 0 then
+			need = need + objective.Needed
+			have = have + math.min(objective.Collected or 0, objective.Needed)
+		end
+	end
+	if need <= 0 then
+		-- No counted objectives: treat complete quests as done, else mid.
+		local complete = quest.IsComplete and quest:IsComplete()
+		if complete == 1 or quest.isComplete then return 1 end
+		return 0.35
+	end
+	return have / need
+end
+
+local function IsTurnIn(quest)
+	if not quest then return false end
+	local complete = quest.IsComplete and quest:IsComplete()
+	return complete == 1 or quest.isComplete == true
+end
+
+local function QuestLevel(quest)
+	local level = quest.level or quest.questLevel
+	if type(level) == "number" and level > 0 then return level end
+	return PlayerLevel()
+end
+
+-- Pathing band: do nearby quests up through +2; harder ones need a reason.
+local ULTRA_LOCAL_YARDS = 500  -- under your feet — always beats a distant cluster
+local NEARBY_YARDS = 1200   -- "you're basically there"
+local LOCAL_YARDS = 2500    -- same zone / short hop
+local CLUSTER_YARDS = 2000  -- other objectives that share this stop's neighborhood
+local AT_HUB_YARDS = 700   -- standing at a flight master / town hub
+
+local function LevelGapCost(quest, playerLevel)
+	local gap = QuestLevel(quest) - playerLevel
+	-- Soft penalty only past +2; +1/+2 are intentionally allowed
+	if gap > 2 then return 55 * (gap - 2) end
+	if gap < -7 then return 25 end
+	return 0
+end
+
+--- Quest/NPC difficulty for pathing: elite tags, dungeon, elite NPC ranks vs your level.
+--- Returns table attached to each route row.
+local function AssessQuestDifficulty(quest, questId, playerLevel)
+	local info = {
+		tagId = nil,
+		tagName = nil,
+		eliteQuest = false,
+		dungeon = false,
+		raid = false,
+		eliteNpc = false,
+		npcRank = 0,
+		npcLevel = nil,
+		npcName = nil,
+		severity = 0, -- 0 ok · 1 caution · 2 hard · 3 skip-for-now
+		reason = nil,
+	}
+	playerLevel = playerLevel or PlayerLevel()
+	local qLevel = QuestLevel(quest)
+	local gap = qLevel - playerLevel
+
+	local QuestieDB = Import and Import("QuestieDB")
+	if QuestieDB and questId then
+		if QuestieDB.GetQuestTagInfo then
+			local ok, tagId, tagName = pcall(QuestieDB.GetQuestTagInfo, questId)
+			if ok then
+				info.tagId = tagId
+				info.tagName = tagName
+			end
+		end
+		if QuestieDB.IsGroupQuest and QuestieDB.IsGroupQuest(questId) then
+			info.eliteQuest = true
+		end
+		if QuestieDB.IsDungeonQuest and QuestieDB.IsDungeonQuest(questId) then
+			info.dungeon = true
+		end
+		if QuestieDB.IsRaidQuest and QuestieDB.IsRaidQuest(questId) then
+			info.raid = true
+		end
+		-- Fallback: tag id 1 = Elite in Questie enum
+		if info.tagId == 1 then info.eliteQuest = true end
+		if info.tagId == 81 then info.dungeon = true end
+		if info.tagId == 62 or info.tagId == 88 or info.tagId == 89 then info.raid = true end
+	end
+
+	-- Scan objective NPCs. Important: collect quests often list a rare elite
+	-- (e.g. Zalas Witherbark) alongside normal farm mobs — that optional rare
+	-- must NOT mark the whole quest "too hard to solo."
+	-- Per objective: if any normal (rank 0) source exists, treat that objective
+	-- as soloable; only required elites/bosses raise severity.
+	local requiredElite = {
+		rank = 0,
+		level = nil,
+		name = nil,
+	}
+
+	local function npcMeta(npcId)
+		npcId = tonumber(npcId)
+		if not npcId or not QuestieDB or not QuestieDB.QueryNPCSingle then return nil end
+		local okR, rank = pcall(QuestieDB.QueryNPCSingle, npcId, "rank")
+		rank = okR and tonumber(rank) or 0
+		local okMax, maxLv = pcall(QuestieDB.QueryNPCSingle, npcId, "maxLevel")
+		maxLv = okMax and tonumber(maxLv) or nil
+		local okMin, minLv = pcall(QuestieDB.QueryNPCSingle, npcId, "minLevel")
+		minLv = okMin and tonumber(minLv) or maxLv
+		local okN, nName = pcall(QuestieDB.QueryNPCSingle, npcId, "name")
+		return {
+			rank = rank or 0,
+			level = maxLv or minLv,
+			name = (okN and nName) or nil,
+		}
+	end
+
+	local function noteRequiredElite(meta)
+		if not meta then return end
+		-- rank: 1 elite, 2 rare elite, 3 boss, 4 rare (non-elite)
+		if meta.rank ~= 1 and meta.rank ~= 2 and meta.rank ~= 3 then return end
+		if meta.rank > (requiredElite.rank or 0)
+			or (meta.rank == requiredElite.rank and meta.level and (not requiredElite.level or meta.level > requiredElite.level))
+		then
+			requiredElite.rank = meta.rank
+			requiredElite.level = meta.level
+			requiredElite.name = meta.name
+		end
+	end
+
+	--- Score one objective's NPC set. Returns whether a normal farm source exists.
+	local function scoreObjectiveNpcs(npcIds)
+		local hasNormal = false
+		local elites = {}
+		for _, npcId in ipairs(npcIds) do
+			local meta = npcMeta(npcId)
+			if meta then
+				if meta.rank == 0 or meta.rank == 4 then
+					-- Normal or non-elite rare: viable solo farm
+					hasNormal = true
+				elseif meta.rank == 1 or meta.rank == 2 or meta.rank == 3 then
+					elites[#elites + 1] = meta
+				end
+			end
+		end
+		if hasNormal then
+			-- Optional elites/rares on this objective (Zalas for tusks) — ignore
+			return
+		end
+		for _, meta in ipairs(elites) do
+			noteRequiredElite(meta)
+		end
+	end
+
+	local function scanObj(obj)
+		if type(obj) ~= "table" then return end
+		local ids = {}
+		local otype = tostring(obj.Type or obj.type or ""):lower()
+		if otype == "monster" or otype == "npc" or otype == "killcredit" then
+			local id = obj.Id or obj.id
+			if id then ids[#ids + 1] = id end
+		end
+		if obj.spawnList then
+			for npcId in pairs(obj.spawnList) do
+				ids[#ids + 1] = npcId
+			end
+		end
+		if #ids > 0 then
+			scoreObjectiveNpcs(ids)
+		end
+	end
+
+	if quest then
+		if quest.Objectives then
+			for _, obj in pairs(quest.Objectives) do scanObj(obj) end
+		end
+		if quest.SpecialObjectives then
+			for _, obj in pairs(quest.SpecialObjectives) do scanObj(obj) end
+		end
+		if quest.ObjectiveData then
+			for _, obj in ipairs(quest.ObjectiveData) do scanObj(obj) end
+		end
+	end
+
+	if requiredElite.rank > 0 then
+		info.eliteNpc = true
+		info.npcRank = requiredElite.rank
+		info.npcLevel = requiredElite.level
+		info.npcName = requiredElite.name
+	end
+
+	-- Severity vs your level
+	if info.raid then
+		info.severity = 3
+		info.reason = "Raid quest"
+	elseif info.dungeon then
+		info.severity = 3
+		info.reason = "Dungeon quest"
+	elseif info.eliteNpc then
+		local mobLv = info.npcLevel or qLevel
+		local mobGap = mobLv - playerLevel
+		local rankLabel = (info.npcRank == 3 and "Boss")
+			or (info.npcRank == 2 and "Rare elite")
+			or "Elite"
+		if mobGap >= 2 or (info.npcRank >= 2 and mobGap >= 0) then
+			info.severity = 3
+			info.reason = string.format("%s %s (lv%s) — tough to solo at %d",
+				rankLabel, tostring(info.npcName or "mob"), tostring(mobLv), playerLevel)
+		elseif mobGap >= 0 or gap >= 1 then
+			info.severity = 2
+			info.reason = string.format("%s %s (lv%s)",
+				rankLabel, tostring(info.npcName or "mob"), tostring(mobLv))
+		else
+			info.severity = 1
+			info.reason = string.format("%s objective (on-level)", rankLabel)
+		end
+	elseif info.eliteQuest then
+		if gap >= 2 then
+			info.severity = 3
+			info.reason = string.format("Elite quest +%d vs you", gap)
+		elseif gap >= 0 then
+			info.severity = 2
+			info.reason = "Elite / group quest"
+		else
+			info.severity = 1
+			info.reason = "Elite / group quest (below your level)"
+		end
+	elseif gap >= 4 then
+		info.severity = 2
+		info.reason = string.format("Quest level +%d vs you", gap)
+	elseif gap >= 3 then
+		info.severity = 1
+		info.reason = string.format("Quest level +%d vs you", gap)
+	end
+
+	return info
+end
+
+local function DifficultyCost(diff)
+	if not diff then return 0 end
+	local s = diff.severity or 0
+	if s >= 3 then return 320 end -- deprioritize hard elites / dungeons
+	if s == 2 then return 160 end
+	if s == 1 then return 55 end
+	return 0
+end
+
+--- Prefer local on-level / slightly-above quests so we don't walk past a +1
+--- for a distant turn-in (e.g. Sentry Point while heading across Dustwallow).
+--- scale (0–1) dampens this when a denser cluster exists elsewhere.
+local function NearbyLevelBonus(gap, yards, scale)
+	yards = SafeNumber(yards)
+	if not yards then return 0 end
+	scale = scale or 1
+	-- Too hard even if close: allow turn-ins elsewhere, not fresh combat at +4
+	if gap > 2 then return 0 end
+	local bonus = 0
+	if yards <= NEARBY_YARDS then
+		if gap >= 0 and gap <= 2 then
+			bonus = 130 - 15 * gap
+		else
+			bonus = 70
+		end
+	elseif yards <= LOCAL_YARDS and gap >= -2 and gap <= 2 then
+		bonus = 45 - 10 * math.max(0, gap)
+	end
+	return bonus * scale
+end
+
+--- Turn-ins are good, but a far turn-in should not outrank a nearby +1 objective.
+local function TurnInBonus(yards)
+	yards = SafeNumber(yards)
+	if not yards then return 70 end
+	if yards <= NEARBY_YARDS then return 130 end
+	if yards <= LOCAL_YARDS then return 75 end
+	if yards <= 4500 then return 35 end
+	return 10
+end
+
+--- Unfinished kill/collect still on the ground near `fromWorld` (not ready to turn in).
+--- Used so we finish the pack before a town round-trip.
+local function CountLocalIncomplete(fromWorld, pool)
+	local n, nearest = 0, nil
+	if not fromWorld or not pool or not QuestRouteFlight or not QuestRouteFlight.Distance then
+		return 0, nil
+	end
+	for _, row in ipairs(pool) do
+		if not row.turnIn and not row.far and row.world then
+			local d = QuestRouteFlight.Distance(fromWorld, row.world)
+			if d and d <= CLUSTER_YARDS then
+				n = n + 1
+				if not nearest or d < nearest then nearest = d end
+			end
+		end
+	end
+	return n, nearest
+end
+
+--- How many other active objectives sit in this stop's neighborhood.
+local function PrecomputeClusters(candidates)
+	if not QuestRouteFlight or not QuestRouteFlight.Distance then
+		for _, row in ipairs(candidates) do row.cluster = 0 end
+		return
+	end
+	for _, row in ipairs(candidates) do
+		local n = 0
+		if row.world and not row.far then
+			for _, other in ipairs(candidates) do
+				if other ~= row and other.world and not other.far and other.id ~= row.id then
+					local d = QuestRouteFlight.Distance(row.world, other.world)
+					if d and d <= CLUSTER_YARDS then
+						n = n + 1
+					end
+				end
+			end
+		end
+		row.cluster = n
+	end
+end
+
+--- Best cluster size among candidates (for dampening lonely nearby pulls).
+local function MaxCluster(candidates)
+	local best = 0
+	for _, row in ipairs(candidates or {}) do
+		if (row.cluster or 0) > best then best = row.cluster end
+	end
+	return best
+end
+
+--- Player / chain origin is next to a learned flight master.
+local function HubContext(fromWorld)
+	if not fromWorld or not QuestRouteFlight or not QuestRouteFlight.AtHub then
+		return { atHub = false }
+	end
+	local at, hub, dist = QuestRouteFlight.AtHub(fromWorld, AT_HUB_YARDS)
+	return {
+		atHub = at and true or false,
+		hub = hub,
+		hubDist = dist,
+		hubName = hub and hub.node and hub.node.taxi,
+	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Combat focus — target mob matched to an active quest objective (any zone)
+-- ---------------------------------------------------------------------------
+
+local function ParseCreatureId(guid)
+	if type(guid) ~= "string" then return nil end
+	-- Creature-0-server-instance-zone-NPCID-spawn
+	local id = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+	if not id then
+		id = guid:match("^Creature%-%d+%-%d+%-%d+%-(%d+)%-")
+	end
+	if not id then
+		id = guid:match("Creature%-.-%-(%d+)%-%x+$")
+	end
+	return tonumber(id)
+end
+
+local function QuestObjectiveMatchesTarget(quest, npcId, npcName)
+	if not quest then return false end
+	local nameLower = npcName and tostring(npcName):lower() or nil
+
+	local function checkObj(obj)
+		if type(obj) ~= "table" then return false end
+		local otype = tostring(obj.Type or obj.type or ""):lower()
+		local oid = tonumber(obj.Id or obj.id)
+		if npcId and oid and oid == npcId then
+			if otype == "" or otype == "monster" or otype == "npc" or otype == "killcredit" or otype == "item" then
+				return true
+			end
+		end
+		if npcId and obj.spawnList and obj.spawnList[npcId] then
+			return true
+		end
+		local text = obj.Description or obj.description or obj.Text or obj.text or obj.Name
+		if type(text) == "function" then
+			local ok, v = pcall(text, obj)
+			if ok then text = v end
+		end
+		if type(text) == "string" and nameLower and #nameLower > 2 then
+			if text:lower():find(nameLower, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	if quest.ObjectiveData then
+		for _, obj in ipairs(quest.ObjectiveData) do
+			if checkObj(obj) then return true end
+		end
+	end
+	if quest.Objectives then
+		for _, obj in pairs(quest.Objectives) do
+			if checkObj(obj) then return true end
+		end
+	end
+	if quest.SpecialObjectives then
+		for _, obj in pairs(quest.SpecialObjectives) do
+			if checkObj(obj) then return true end
+		end
+	end
+	return false
+end
+
+local function FindQuestForTarget(npcId, npcName)
+	-- Prefer matching against the current route rows first (fast + shelved-aware)
+	if npcName and #lastRoute > 0 then
+		local lower = npcName:lower()
+		for _, row in ipairs(lastRoute) do
+			if not row.mark and row.targetName and row.targetName:lower():find(lower, 1, true) then
+				return row.id, row.title, row
+			end
+		end
+	end
+
+	local ActiveQuests = Import and Import("ActiveQuests")
+	if not ActiveQuests or not ActiveQuests.Iterate then return nil end
+	for questId, acceptance in ActiveQuests.Iterate() do
+		local quest = acceptance and acceptance.quest
+		if quest and QuestObjectiveMatchesTarget(quest, npcId, npcName) then
+			if GetQuestMark(questId, QuestLevel(quest)) then
+				-- shelved — still report match but caller may ignore
+				return questId, quest.name or quest.Name, nil, true
+			end
+			local row
+			for _, r in ipairs(lastRoute) do
+				if r.id == questId then row = r break end
+			end
+			return questId, quest.name or quest.Name or ("Quest " .. tostring(questId)), row, false
+		end
+	end
+	return nil
+end
+
+local function ClearCombatFocus(silent)
+	local had = combatFocus.questId
+	combatFocus.questId = nil
+	combatFocus.title = nil
+	combatFocus.npcName = nil
+	combatFocus.announced = nil
+	if had and not silent and UpdateCombatFocusUI then
+		UpdateCombatFocusUI()
+	end
+end
+
+local function ApplyCombatFocus(questId, title, row, shelved)
+	if shelved or not questId then return end
+	local changed = combatFocus.questId ~= questId
+	combatFocus.questId = questId
+	combatFocus.title = title
+	if changed then
+		combatFocus.announced = nil
+	end
+	-- Promote arrow only when waypoints are on and nothing is manually pinned
+	if WaypointsEnabled() and not arrowManual then
+		if row then
+			SetArrow(row, true, false, false)
+		elseif lastRoute then
+			for _, r in ipairs(lastRoute) do
+				if r.id == questId and not r.mark then
+					SetArrow(r, true, false, false)
+					break
+				end
+			end
+		end
+	end
+	if changed and not combatFocus.announced then
+		combatFocus.announced = true
+		local msg = "|cff55ff88ON TASK|r " .. tostring(title)
+		Print(msg .. " — holding route on this pack")
+		if UIErrorsFrame and UIErrorsFrame.AddMessage then
+			UIErrorsFrame:AddMessage(msg, 0.45, 1, 0.8)
+		end
+	end
+	if UpdateCombatFocusUI then UpdateCombatFocusUI() end
+end
+
+local function EvaluateCombatFocus()
+	if not UnitExists("target") or UnitIsDead("target") then
+		-- Keep focus through combat even if you tab off briefly
+		if combatFocus.questId and UnitAffectingCombat("player") then
+			if UpdateCombatFocusUI then UpdateCombatFocusUI() end
+			return
+		end
+		ClearCombatFocus(false)
+		return
+	end
+	if UnitIsFriend("player", "target") then
+		return
+	end
+	local guid = UnitGUID("target")
+	local npcId = ParseCreatureId(guid)
+	local npcName = SafeString(UnitName("target"))
+	combatFocus.npcName = npcName
+	local questId, title, row, shelved = FindQuestForTarget(npcId, npcName)
+	if questId and not shelved then
+		ApplyCombatFocus(questId, title, row, false)
+	elseif UnitAffectingCombat("player") and combatFocus.questId then
+		-- Still fighting but tabbed onto something unrelated — keep prior focus
+		if UpdateCombatFocusUI then UpdateCombatFocusUI() end
+	else
+		ClearCombatFocus(false)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rewards (XP / gold / item) via Questie XP DB + quest log reward APIs
+-- ---------------------------------------------------------------------------
+
+local function FormatXP(xp)
+	xp = SafeNumber(xp) or 0
+	if xp <= 0 then return "—" end
+	if xp >= 10000 then return string.format("%.1fk", xp / 1000) end
+	if xp >= 1000 then return string.format("%.2fk", xp / 1000) end
+	return tostring(math.floor(xp + 0.5))
+end
+
+local function FormatMoney(copper)
+	copper = SafeNumber(copper) or 0
+	if copper <= 0 then return "—" end
+	local g = math.floor(copper / 10000)
+	local s = math.floor((copper % 10000) / 100)
+	local c = copper % 100
+	if g > 0 then
+		if s > 0 then return string.format("%dg %ds", g, s) end
+		return string.format("%dg", g)
+	end
+	if s > 0 then
+		if c > 0 then return string.format("%ds %dc", s, c) end
+		return string.format("%ds", s)
+	end
+	return string.format("%dc", c)
+end
+
+--- True when a "name" is just a bare item id (uncached tooltip data).
+local function LooksLikeBareItemId(name, itemId)
+	if name == nil then return true end
+	if type(name) == "number" then return true end
+	if type(name) ~= "string" then return true end
+	local trimmed = name:match("^%s*(.-)%s*$") or name
+	if trimmed == "" then return true end
+	if trimmed:match("^#?%d+$") then return true end
+	if itemId and trimmed == tostring(itemId) then return true end
+	return false
+end
+
+--- Resolve item id → name / link / icon via client cache, QuestieDB, AllTheThings.
+--- onLoaded(meta) fires once if the client loads the item asynchronously.
+local function ResolveItemMeta(itemId, onLoaded)
+	itemId = tonumber(itemId)
+	if not itemId or itemId <= 0 then return nil end
+
+	local function pack(name, link, quality, tex, source)
+		if LooksLikeBareItemId(name, itemId) then name = nil end
+		if not name and not tex and not link then return nil end
+		return {
+			id = itemId,
+			name = name,
+			link = link,
+			quality = SafeNumber(quality),
+			tex = tex,
+			source = source,
+			label = name or ("Item #" .. tostring(itemId)),
+		}
+	end
+
+	-- 1) Live client cache
+	if GetItemInfo then
+		local ok, name, link, quality, _, _, _, _, _, _, tex = pcall(GetItemInfo, itemId)
+		if ok and name and not LooksLikeBareItemId(name, itemId) then
+			return pack(name, link, quality, tex, "api")
+		end
+	end
+	if C_Item and C_Item.GetItemInfo then
+		local ok, name, link, quality, _, _, _, _, _, _, tex = pcall(C_Item.GetItemInfo, itemId)
+		if ok and name and not LooksLikeBareItemId(name, itemId) then
+			return pack(name, link, quality, tex, "c_item")
+		end
+	end
+	if GetItemInfoInstant then
+		local ok, name, _, quality, _, _, _, _, _, tex = pcall(GetItemInfoInstant, itemId)
+		if ok and name and not LooksLikeBareItemId(name, itemId) then
+			return pack(name, nil, quality, tex, "instant")
+		end
+	end
+	if C_Item and C_Item.GetItemNameByID then
+		local ok, name = pcall(C_Item.GetItemNameByID, itemId)
+		if ok and name and not LooksLikeBareItemId(name, itemId) then
+			local tex
+			if C_Item.GetItemIconByID then
+				local ok2, t = pcall(C_Item.GetItemIconByID, itemId)
+				if ok2 then tex = t end
+			end
+			return pack(name, nil, nil, tex, "name_by_id")
+		end
+	end
+
+	-- 2) Questie item DB (Forever-aware)
+	local QuestieDB = Import and Import("QuestieDB")
+	if QuestieDB and QuestieDB.GetItem then
+		local ok, item = pcall(function() return QuestieDB:GetItem(itemId) end)
+		if ok and item and item.name and not LooksLikeBareItemId(item.name, itemId) then
+			local tex
+			if GetItemIcon then
+				local ok2, t = pcall(GetItemIcon, itemId)
+				if ok2 then tex = t end
+			end
+			return pack(item.name, nil, nil, tex, "questie")
+		end
+	end
+
+	-- 3) AllTheThings search
+	local att = AllTheThings
+	if att and att.SearchForObject then
+		local ok, obj = pcall(att.SearchForObject, "itemID", itemId, "field")
+		if (not ok or not obj) and att.SearchForObject then
+			ok, obj = pcall(att.SearchForObject, "itemID", itemId, "key")
+		end
+		if ok and type(obj) == "table" then
+			local name = obj.name or obj.text or obj.link
+			if type(name) == "function" then
+				local ok2, v = pcall(name, obj)
+				if ok2 then name = v end
+			end
+			if type(name) == "string" and not LooksLikeBareItemId(name, itemId) then
+				-- strip color codes / link wrappers for display
+				name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h%[(.-)%]|h", "%1"):gsub("%[", ""):gsub("%]", "")
+				local tex = obj.icon or obj.texture
+				return pack(name, obj.link, obj.quality or obj.rarity, tex, "att")
+			end
+		end
+	end
+
+	-- 4) Ask client to load, then refresh caller
+	if onLoaded then
+		if Item and Item.CreateFromItemID then
+			local ok, itemObj = pcall(Item.CreateFromItemID, Item, itemId)
+			if ok and itemObj and itemObj.ContinueOnItemLoad then
+				pcall(function()
+					itemObj:ContinueOnItemLoad(function()
+						local meta = ResolveItemMeta(itemId, nil)
+						if meta and onLoaded then onLoaded(meta) end
+					end)
+				end)
+			end
+		elseif C_Item and C_Item.RequestLoadItemDataByID then
+			pcall(C_Item.RequestLoadItemDataByID, itemId)
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0.35, function()
+					local meta = ResolveItemMeta(itemId, nil)
+					if meta and meta.name and onLoaded then onLoaded(meta) end
+				end)
+			end
+		end
+	end
+
+	-- Icon-only fallback so the row still shows something
+	local tex
+	if C_Item and C_Item.GetItemIconByID then
+		local ok, t = pcall(C_Item.GetItemIconByID, itemId)
+		if ok then tex = t end
+	elseif GetItemIcon then
+		local ok, t = pcall(GetItemIcon, itemId)
+		if ok then tex = t end
+	end
+	return pack(nil, nil, nil, tex, "id")
+end
+
+--- First item reward (fixed) or first choice item. Returns texture, name, itemId, isChoice.
+local function GetQuestItemReward(questId)
+	if not questId then return nil end
+	local n = 0
+	if GetNumQuestLogRewards then
+		local ok, v = pcall(GetNumQuestLogRewards, questId)
+		if ok then n = SafeNumber(v) or 0 end
+	end
+	if n > 0 and GetQuestLogRewardInfo then
+		local ok, tex, name, _, _, _, itemId = pcall(GetQuestLogRewardInfo, 1, questId)
+		if ok and (tex or itemId) then
+			return tex, name, itemId, false
+		end
+	end
+	local nc = 0
+	if GetNumQuestLogChoices then
+		local ok, v = pcall(GetNumQuestLogChoices, questId)
+		if ok then nc = SafeNumber(v) or 0 end
+	end
+	if nc > 0 and GetQuestLogChoiceInfo then
+		local ok, tex, name, _, _, _, itemId = pcall(GetQuestLogChoiceInfo, 1, questId)
+		if ok and (tex or itemId) then
+			return tex, name, itemId, true
+		end
+	end
+	return nil
+end
+
+local function GetQuestRewards(questId)
+	local xp, money = 0, 0
+	local QuestXP = Import("QuestXP")
+	if QuestXP and QuestXP.GetQuestLogRewardXP then
+		local ok, v = pcall(function()
+			return QuestXP:GetQuestLogRewardXP(questId, false)
+		end)
+		if ok then xp = SafeNumber(v) or 0 end
+	elseif GetQuestLogRewardXP then
+		local ok, v = pcall(GetQuestLogRewardXP, questId)
+		if ok then xp = SafeNumber(v) or 0 end
+	end
+
+	if QuestXP and QuestXP.GetQuestRewardMoney then
+		local ok, v = pcall(QuestXP.GetQuestRewardMoney, questId)
+		if ok then money = SafeNumber(v) or 0 end
+	elseif GetQuestLogRewardMoney then
+		local ok, v = pcall(GetQuestLogRewardMoney, questId)
+		if ok then money = SafeNumber(v) or 0 end
+	end
+
+	local tex, itemName, itemId, isChoice = GetQuestItemReward(questId)
+	local meta = itemId and ResolveItemMeta(itemId, nil)
+	if meta then
+		if meta.name then itemName = meta.name end
+		if meta.tex then tex = meta.tex end
+		if meta.link then
+			-- keep link on the side via caller AttachRewards
+		end
+	elseif LooksLikeBareItemId(itemName, itemId) then
+		itemName = nil
+	end
+	if not tex and itemId and C_Item and C_Item.GetItemIconByID then
+		local ok, t = pcall(C_Item.GetItemIconByID, itemId)
+		if ok then tex = t end
+	end
+	if not tex and itemId and GetItemIcon then
+		local ok, t = pcall(GetItemIcon, itemId)
+		if ok then tex = t end
+	end
+
+	return {
+		xp = xp,
+		money = money,
+		itemTex = tex,
+		itemName = itemName,
+		itemId = itemId,
+		itemLink = meta and meta.link or nil,
+		itemChoice = isChoice and true or false,
+		hasItem = tex ~= nil or itemId ~= nil,
+	}
+end
+
+local function AttachRewards(row)
+	if not row or not row.id then return row end
+	local r = GetQuestRewards(row.id)
+	row.xp = r.xp
+	row.money = r.money
+	row.itemTex = r.itemTex
+	row.itemName = r.itemName
+	row.itemId = r.itemId
+	row.itemLink = r.itemLink
+	row.itemChoice = r.itemChoice
+	row.hasItem = r.hasItem
+	return row
+end
+
+--- Score a leg from `fromWorld` to this candidate.
+--- ctx: { atHub, maxCluster, firstLeg } — abstract hub/cluster bias (any zone).
+local function ScoreLeg(fromWorld, row, playerLevel, ctx)
+	ctx = ctx or {}
+	local travelYards = row.rawDist
+	local travelMode, travelVia = "walk", nil
+	local walkYards, flyYards = travelYards, nil
+
+	if row.far then
+		return 5000 + LevelGapCost({ level = row.level }, playerLevel), nil, "far", nil, nil, nil
+	end
+
+	if fromWorld and row.world and QuestRouteFlight and QuestRouteFlight.Estimate then
+		local est = QuestRouteFlight.Estimate(fromWorld, row.world)
+		if est and est.yards then
+			travelYards = est.yards
+			travelMode = est.mode or "walk"
+			travelVia = est.via
+			walkYards = est.walkYards
+			flyYards = est.flyYards
+		end
+	elseif row.world and fromWorld and QuestRouteFlight and QuestRouteFlight.Distance then
+		local d = QuestRouteFlight.Distance(fromWorld, row.world)
+		if d then
+			travelYards = d
+			walkYards = d
+		end
+	end
+
+	local qLevel = row.level or playerLevel
+	local gap = qLevel - playerLevel
+	local yards = travelYards or 50000
+	local walk = walkYards or yards
+	local cluster = row.cluster or 0
+	local maxCluster = ctx.maxCluster or 0
+
+	-- When a rich cluster exists elsewhere, don't let a lonely mid-range pin win —
+	-- but NEVER dampen something under your feet (was sending people past 13yd stops).
+	local nearbyScale = 1
+	local underfoot = walk and walk <= ULTRA_LOCAL_YARDS
+	if underfoot then
+		nearbyScale = 1
+	elseif maxCluster >= 2 and cluster == 0 and walk and walk <= LOCAL_YARDS then
+		nearbyScale = 0.35
+	elseif maxCluster >= 1 and cluster == 0 and walk and walk <= NEARBY_YARDS then
+		nearbyScale = 0.55
+	end
+
+	-- Lower cost = do sooner
+	local cost = yards / 50
+	cost = cost + LevelGapCost({ level = qLevel }, playerLevel)
+	cost = cost + DifficultyCost(row.difficulty)
+	cost = cost - NearbyLevelBonus(gap, walk, nearbyScale)
+	cost = cost - 70 * (row.progress or 0)
+	-- Incomplete hard elites: don't lead the route just because XP looks good
+	if row.difficulty and (row.difficulty.severity or 0) >= 2 and not row.turnIn then
+		cost = cost + 40
+	end
+
+	-- Standing on it / next block over: always before a cross-zone pack
+	if underfoot then
+		cost = cost - 300
+		if walk <= 150 then
+			cost = cost - 150
+		elseif walk <= 300 then
+			cost = cost - 80
+		end
+	end
+
+	-- Density: one trip covers several objectives in the same neighborhood
+	-- (skipped as a reason to leave ultra-local work — underfoot bonus already wins)
+	if cluster > 0 and not underfoot then
+		cost = cost - 40 * cluster
+		if cluster >= 2 then
+			cost = cost - 30 -- extra pull toward real packs
+		end
+	elseif cluster > 0 and underfoot then
+		cost = cost - 20 * cluster -- still nice, but not the main signal
+	end
+
+	-- You're fighting this quest's mobs right now — keep it as the live focus
+	if combatFocus.questId and row.id == combatFocus.questId then
+		cost = cost - 250
+	end
+
+	local localInc = ctx.localIncomplete or 0
+
+	if row.turnIn then
+		cost = cost - TurnInBonus(yards)
+		if gap > 2 then
+			cost = cost - LevelGapCost({ level = qLevel }, playerLevel)
+		end
+		-- Still have kill/collect next to you: don't yo-yo to town and back
+		if localInc > 0 and walk and walk > NEARBY_YARDS then
+			cost = cost + 110 + 35 * math.min(localInc, 3)
+		elseif localInc > 0 and walk and walk > 500 then
+			cost = cost + 50
+		end
+	elseif localInc > 0 and walk and walk <= CLUSTER_YARDS then
+		-- Finish field work in this neighborhood before any turn-in trip
+		cost = cost - (75 + 20 * math.min(localInc, 3))
+		-- Low-level leftovers next to you still beat leaving for a turn-in
+		if gap < 0 and walk <= NEARBY_YARDS then
+			cost = cost - 40
+		end
+	end
+
+	-- At a flight hub / town: grab local pickups & turn-ins before leaving,
+	-- then prefer dense packs over a lonely short walk the other direction.
+	if ctx.atHub and ctx.firstLeg then
+		if walk and walk <= AT_HUB_YARDS + 500 then
+			-- Yellow ! / town NPC right next to the flight master
+			cost = cost - 180
+		end
+		-- Don't fly out to a pack while something underfoot is unfinished
+		if underfoot then
+			-- already heavily boosted above
+		elseif travelMode == "fly" and cluster >= 1 then
+			cost = cost - (90 + 20 * cluster)
+		elseif travelMode == "walk" and cluster >= 2 then
+			-- Same-hub zones (e.g. Theramore → west Dustwallow): no second FP,
+			-- but the dense pack still beats a lonely south pin.
+			cost = cost - (70 + 25 * cluster)
+		elseif travelMode == "walk" and cluster == 0 and walk and walk > AT_HUB_YARDS and walk <= LOCAL_YARDS then
+			cost = cost + 55 -- lonely spur away from hub
+		end
+	elseif travelMode == "fly" and cluster >= 1 and not underfoot then
+		-- Even mid-route: flying into a pack is worth more than flying to a loner
+		cost = cost - (40 + 15 * cluster)
+	end
+
+	return cost, travelYards, travelMode, travelVia, walkYards, flyYards
+end
+
+--- Greedy chain: always pick the best next stop from where the previous stop left you.
+--- Uses cluster density + flight-hub context (zone-agnostic).
+local function ChainOrder(candidates, startWorld, playerLevel)
+	EnsureDB()
+	PrecomputeClusters(candidates)
+	local maxCl = MaxCluster(candidates)
+
+	local function scoreAll(fromWorld, firstLeg, pool)
+		local hub = HubContext(fromWorld)
+		local localInc = CountLocalIncomplete(fromWorld, pool or candidates)
+		local ctx = {
+			atHub = hub.atHub,
+			maxCluster = maxCl,
+			firstLeg = firstLeg and true or false,
+			hubName = hub.hubName,
+			localIncomplete = localInc,
+		}
+		return ctx
+	end
+
+	if db.chain == false then
+		local ctx = scoreAll(startWorld, true, candidates)
+		for _, row in ipairs(candidates) do
+			local cost, yards, mode, via, walk, fly = ScoreLeg(startWorld, row, playerLevel, ctx)
+			row.cost = cost
+			row.dist = yards
+			row.travelMode = mode
+			row.travelVia = via
+			row.walkYards = walk
+			row.flyYards = fly
+		end
+		table.sort(candidates, function(a, b) return (a.cost or 0) < (b.cost or 0) end)
+		return candidates
+	end
+
+	local pool = {}
+	for i = 1, #candidates do pool[i] = candidates[i] end
+	local ordered = {}
+	local cur = startWorld
+
+	while #pool > 0 do
+		local firstLeg = (#ordered == 0)
+		-- Recompute clusters among remaining pool so density stays accurate
+		PrecomputeClusters(pool)
+		local ctx = scoreAll(cur, firstLeg, pool)
+		ctx.maxCluster = MaxCluster(pool)
+
+		local bestI, bestCost, bestYards, bestMode, bestVia, bestWalk, bestFly
+		for i = 1, #pool do
+			local cost, yards, mode, via, walk, fly = ScoreLeg(cur, pool[i], playerLevel, ctx)
+			if not bestCost or cost < bestCost then
+				bestI, bestCost = i, cost
+				bestYards, bestMode, bestVia = yards, mode, via
+				bestWalk, bestFly = walk, fly
+			end
+		end
+		local pick = table.remove(pool, bestI)
+		pick.cost = bestCost
+		pick.dist = bestYards
+		pick.travelMode = bestMode or pick.travelMode
+		pick.travelVia = bestVia
+		pick.walkYards = bestWalk
+		pick.flyYards = bestFly
+		pick.cluster = pick.cluster or 0
+		pick.legIndex = #ordered + 1
+		ordered[#ordered + 1] = pick
+		if pick.world then
+			cur = pick.world
+		end
+	end
+	return ordered
+end
+
+--- Manual promotes first (db.priority order), then ChainOrder the rest from there.
+local function ApplyManualPriority(active, playerWorld, playerLevel)
+	EnsurePriority()
+	local byId = {}
+	for _, row in ipairs(active) do
+		local k = MarkKey(row.id)
+		if k then byId[k] = row end
+		row.priority = nil
+	end
+	-- Drop finished / shelved / missing ids
+	local cleaned = {}
+	for _, id in ipairs(db.priority) do
+		local k = tostring(id)
+		if byId[k] then cleaned[#cleaned + 1] = k end
+	end
+	db.priority = cleaned
+	if #cleaned == 0 then
+		return ChainOrder(active, playerWorld, playerLevel)
+	end
+
+	local head, rest, inHead = {}, {}, {}
+	for i, id in ipairs(cleaned) do
+		local row = byId[id]
+		if row then
+			row.priority = i
+			head[#head + 1] = row
+			inHead[id] = true
+		end
+	end
+	for _, row in ipairs(active) do
+		local k = MarkKey(row.id)
+		if not k or not inHead[k] then
+			rest[#rest + 1] = row
+		end
+	end
+
+	PrecomputeClusters(active)
+	local maxCl = MaxCluster(active)
+	local cur = playerWorld
+	for i, row in ipairs(head) do
+		local hub = HubContext(cur)
+		local ctx = {
+			atHub = hub.atHub,
+			maxCluster = maxCl,
+			firstLeg = (i == 1),
+			hubName = hub.hubName,
+			localIncomplete = CountLocalIncomplete(cur, active),
+		}
+		local cost, yards, mode, via, walk, fly = ScoreLeg(cur, row, playerLevel, ctx)
+		row.cost = cost
+		row.dist = yards
+		row.travelMode = mode or row.travelMode
+		row.travelVia = via
+		row.walkYards = walk
+		row.flyYards = fly
+		row.cluster = row.cluster or 0
+		row.legIndex = i
+		if row.world then cur = row.world end
+	end
+
+	local tail = ChainOrder(rest, cur, playerLevel)
+	for _, row in ipairs(tail) do
+		head[#head + 1] = row
+	end
+	return head
+end
+
+--- Build scored rows from Questie ActiveQuests (walk vs fly aware, chained path).
+local function BuildRouteQuestie()
+	local ActiveQuests = Import("ActiveQuests")
+	local DistanceUtils = Import("DistanceUtils")
+	local ZoneDB = Import("ZoneDB")
+	if not ActiveQuests or not DistanceUtils then
+		return nil, "Questie modules not available yet — wait a few seconds after login"
+	end
+
+	local playerLevel = PlayerLevel()
+	local playerWorld = QuestRouteFlight and QuestRouteFlight.PlayerWorld and QuestRouteFlight.PlayerWorld()
+	local rows = {}
+
+	for questId, acceptance in ActiveQuests.Iterate() do
+		local quest = acceptance and acceptance.quest
+		if quest then
+			local ok, spawn, zone, name, dist = pcall(DistanceUtils.GetNearestSpawnForQuest, quest)
+			if ok and spawn and dist and dist < 400000 then
+				local progress = ObjectiveProgress(quest)
+				local qLevel = QuestLevel(quest)
+				local turnIn = IsTurnIn(quest)
+				local difficulty = AssessQuestDifficulty(quest, questId, playerLevel)
+
+				local objWorld
+				local uiMap
+				if QuestRouteFlight and ZoneDB and spawn and zone then
+					uiMap = ZoneDB:GetUiMapIdByAreaId(zone)
+					objWorld = uiMap and QuestRouteFlight.WorldFromMap(uiMap, spawn[1], spawn[2])
+				end
+
+				local zoneName
+				if ZoneDB and zone then
+					uiMap = uiMap or ZoneDB:GetUiMapIdByAreaId(zone)
+					if uiMap and C_Map and C_Map.GetMapInfo then
+						local info = C_Map.GetMapInfo(uiMap)
+						zoneName = info and info.name
+					end
+				end
+
+				rows[#rows + 1] = AttachRewards({
+					id = questId,
+					title = quest.name or quest.Name or ("Quest " .. tostring(questId)),
+					rawDist = SafeNumber(dist),
+					world = objWorld,
+					level = qLevel,
+					progress = progress,
+					turnIn = turnIn,
+					spawn = spawn,
+					zone = zone,
+					uiMapId = uiMap,
+					targetName = name,
+					zoneName = zoneName,
+					difficulty = difficulty,
+				})
+			elseif ok and dist and dist >= 400000 then
+				rows[#rows + 1] = AttachRewards({
+					id = questId,
+					title = quest.name or quest.Name or ("Quest " .. tostring(questId)),
+					rawDist = SafeNumber(dist),
+					level = QuestLevel(quest),
+					progress = ObjectiveProgress(quest),
+					turnIn = IsTurnIn(quest),
+					far = true,
+					travelMode = "far",
+					difficulty = AssessQuestDifficulty(quest, questId, playerLevel),
+				})
+			end
+		end
+	end
+
+	-- Apply marks: hard/skip stay listed at the bottom but never enter the path
+	local active, shelved = {}, {}
+	for _, row in ipairs(rows) do
+		local mark = GetQuestMark(row.id, row.level)
+		row.mark = mark
+		if mark then
+			row.shelved = true
+			shelved[#shelved + 1] = row
+		else
+			active[#active + 1] = row
+		end
+	end
+
+	local ordered = ApplyManualPriority(active, playerWorld, playerLevel)
+	-- Annotate true distance-from-you (Dist column was showing chain-leg yards and
+	-- looked like "13 yd away" when that was only 13 yd from the previous stop).
+	if playerWorld and QuestRouteFlight then
+		for _, row in ipairs(ordered) do
+			if row.world then
+				local est = QuestRouteFlight.Estimate and QuestRouteFlight.Estimate(playerWorld, row.world)
+				if est and (est.walkYards or est.yards) then
+					row.fromYouYards = est.walkYards or est.yards
+					row.fromYouMode = est.mode
+					row.fromYouTravel = est.yards
+				elseif QuestRouteFlight.Distance then
+					row.fromYouYards = QuestRouteFlight.Distance(playerWorld, row.world)
+				end
+			elseif SafeNumber(row.rawDist) then
+				row.fromYouYards = SafeNumber(row.rawDist)
+			end
+		end
+	end
+	table.sort(shelved, function(a, b)
+		if a.mark ~= b.mark then return (a.mark or "") < (b.mark or "") end
+		return (a.title or "") < (b.title or "")
+	end)
+	for _, row in ipairs(shelved) do
+		ordered[#ordered + 1] = row
+	end
+	return ordered
+end
+
+-- Fallback without Questie: quest log titles + level only.
+local function BuildRouteFallback()
+	local playerLevel = PlayerLevel()
+	local active, shelved = {}, {}
+	local n = GetNumQuestLogEntries and GetNumQuestLogEntries() or 0
+	for i = 1, n do
+		local title, level, _, isHeader, _, isComplete, _, questID = GetQuestLogTitle(i)
+		if title and not isHeader and questID then
+			level = level or playerLevel
+			local gap = level - playerLevel
+			local cost = 100
+			if gap > 3 then cost = cost + 80 * (gap - 3) end
+			if gap < -7 then cost = cost + 25 end
+			if isComplete == 1 then cost = cost - 120 end
+			local mark = GetQuestMark(questID, level)
+			local row = AttachRewards({
+				id = questID,
+				title = title,
+				cost = cost,
+				level = level,
+				progress = isComplete == 1 and 1 or 0,
+				turnIn = isComplete == 1,
+				noCoords = true,
+				mark = mark,
+				shelved = mark and true or nil,
+			})
+			if mark then
+				shelved[#shelved + 1] = row
+			else
+				active[#active + 1] = row
+			end
+		end
+	end
+	table.sort(active, function(a, b) return a.cost < b.cost end)
+	active = ApplyManualPriority(active, nil, playerLevel)
+	for _, row in ipairs(shelved) do
+		active[#active + 1] = row
+	end
+	return active
+end
+
+local function PlayerHasWorldCoords()
+	local pw = QuestRouteFlight and QuestRouteFlight.PlayerWorld and QuestRouteFlight.PlayerWorld()
+	return pw ~= nil
+end
+
+local function PlayerOnTaxi()
+	return UnitOnTaxi and UnitOnTaxi("player") and true or false
+end
+
+--- True while the client hides your map position (flight path, some loading).
+local function WaitingOnCoords()
+	return PlayerOnTaxi() or not PlayerHasWorldCoords()
+end
+
+local function BuildRoute()
+	EnsureDB()
+	if QuestieReady() then
+		local rows, err = BuildRouteQuestie()
+		-- Empty while flying is normal: Questie distance needs your position.
+		if rows and #rows == 0 and WaitingOnCoords() then
+			local fb = BuildRouteFallback()
+			if #fb > 0 then
+				return fb, PlayerOnTaxi() and "taxi" or "no-coords"
+			end
+		end
+		if rows then
+			local mode = (db.chain ~= false) and "chain" or "questie"
+			if WaitingOnCoords() and #rows > 0 then
+				-- Had some spawns but no self-position for Dist / chaining
+				mode = PlayerOnTaxi() and "taxi" or "no-coords"
+			end
+			return rows, mode
+		end
+		return BuildRouteFallback(), "fallback:" .. tostring(err)
+	end
+	if WaitingOnCoords() then
+		return BuildRouteFallback(), PlayerOnTaxi() and "taxi" or "no-coords"
+	end
+	return BuildRouteFallback(), "fallback"
+end
+
+-- ---------------------------------------------------------------------------
+-- TomTom
+-- ---------------------------------------------------------------------------
+
+local qrWritingTomTom = false -- true while we AddWaypoint (so yield-hook ignores us)
+local tomtomYieldHooked = false
+
+local function WaypointIsLive(uid)
+	if not uid or not TomTom then return false end
+	if TomTom.IsValidWaypoint then
+		local ok, valid = pcall(function() return TomTom:IsValidWaypoint(uid) end)
+		return ok and valid and true or false
+	end
+	return false
+end
+
+local function ForgetArrowState()
+	lastWaypoint = nil
+	lastArrowKey = nil
+	lastArrowQuestId = nil
+	arrowManual = false
+end
+
+local function ClearArrow()
+	if lastWaypoint and TomTom and TomTom.RemoveWaypoint and WaypointIsLive(lastWaypoint) then
+		pcall(function() TomTom:RemoveWaypoint(lastWaypoint) end)
+	end
+	ForgetArrowState()
+end
+
+--- You (or another addon) placed a TomTom pin — stop overwriting it on auto-refresh.
+local function YieldTomTomToUser()
+	EnsureDB()
+	if not WaypointsEnabled() then return end
+	-- Remove only our pin; leave theirs alone
+	if lastWaypoint and TomTom and TomTom.RemoveWaypoint and WaypointIsLive(lastWaypoint) then
+		qrWritingTomTom = true
+		pcall(function() TomTom:RemoveWaypoint(lastWaypoint) end)
+		qrWritingTomTom = false
+	end
+	ForgetArrowState()
+	db.setArrow = false
+	if UpdatePinChrome then UpdatePinChrome() end
+	if settingsUI and settingsUI.arrowCb then
+		settingsUI.arrowCb:SetChecked(false)
+	end
+	Print("waypoints paused — kept your TomTom pin (press Arrow to resume)")
+end
+
+local function EnsureTomTomYieldHook()
+	if tomtomYieldHooked then return end
+	if not (TomTom and TomTom.AddWaypoint) then return end
+	tomtomYieldHooked = true
+	hooksecurefunc(TomTom, "AddWaypoint", function()
+		if qrWritingTomTom then return end
+		if not WaypointsEnabled() then return end
+		YieldTomTomToUser()
+	end)
+end
+
+--- Drop our bookkeeping if the player wiped TomTom pins manually.
+local function SanitizeArrowState()
+	if lastWaypoint and not WaypointIsLive(lastWaypoint) then
+		-- Pin gone, but remember which quest we were following so we can re-add #1 / pin
+		lastWaypoint = nil
+		lastArrowKey = nil
+	end
+end
+
+--- Set TomTom crazy arrow. quiet=true skips chat (used by auto-refresh).
+--- force=true always recreates even if we think we already point there.
+--- manual=true marks a user pick (right-click /go) so auto-sync won't steal until that quest leaves.
+SetArrow = function(row, quiet, force, manual)
+	EnsureTomTomYieldHook()
+	SanitizeArrowState()
+	-- Auto population respects pause; right-click /go (manual) still allowed
+	if not manual and not WaypointsEnabled() then
+		return false
+	end
+	-- Manual route pick while paused: turn waypoints back on for this pin
+	if manual and not WaypointsEnabled() then
+		EnsureDB()
+		db.setArrow = true
+		if settingsUI and settingsUI.arrowCb then
+			settingsUI.arrowCb:SetChecked(true)
+		end
+	end
+	if not row or not row.spawn or not row.zone then
+		if not quiet then
+			Print("no coordinates for that quest — open Questie map or pick another")
+		end
+		return false
+	end
+	if not (TomTom and TomTom.AddWaypoint) then
+		if not quiet then
+			Print("TomTom not loaded — list only. Enable TomTom for the arrow.")
+		end
+		return false
+	end
+	local key = ArrowKey(row)
+	if not force and key and key == lastArrowKey and lastWaypoint and WaypointIsLive(lastWaypoint) then
+		lastArrowQuestId = row.id
+		if manual then arrowManual = true end
+		if UpdatePinChrome then UpdatePinChrome() end
+		return true -- already pointing here; don't spam chat / TomTom
+	end
+	local ZoneDB = Import("ZoneDB")
+	local uiMapId = ZoneDB and ZoneDB:GetUiMapIdByAreaId(row.zone)
+	if not uiMapId then
+		if not quiet then
+			Print("could not map zone id " .. tostring(row.zone))
+		end
+		return false
+	end
+	-- Remove old pin without wiping manual/auto intent mid-set
+	if lastWaypoint and TomTom and TomTom.RemoveWaypoint and WaypointIsLive(lastWaypoint) then
+		qrWritingTomTom = true
+		pcall(function() TomTom:RemoveWaypoint(lastWaypoint) end)
+		qrWritingTomTom = false
+	end
+	lastWaypoint = nil
+	lastArrowKey = nil
+
+	local x = row.spawn[1] / 100
+	local y = row.spawn[2] / 100
+	local title = (row.turnIn and "Turn in: " or "") .. row.title
+	if row.targetName then title = title .. " (" .. row.targetName .. ")" end
+	qrWritingTomTom = true
+	local ok, uid = pcall(function()
+		return TomTom:AddWaypoint(uiMapId, x, y, {
+			title = title,
+			crazy = true,
+			persistent = false,
+			minimap = true,
+			world = true,
+			silent = true, -- never announce into chat frame
+			from = "QuestRoute",
+		})
+	end)
+	qrWritingTomTom = false
+	if ok and uid then
+		lastWaypoint = uid
+		lastArrowKey = key
+		lastArrowQuestId = row.id
+		arrowManual = manual and true or false
+		if not quiet then
+			Print("arrow → " .. title)
+		end
+		if UpdatePinChrome then UpdatePinChrome() end
+		return true
+	end
+	if not quiet then
+		Print("TomTom waypoint failed")
+	end
+	return false
+end
+
+--- true when a manual row pick should survive quest-log / route rebuilds
+local function PinShouldStick()
+	EnsureDB()
+	return arrowManual and db.pinSticky ~= false
+end
+
+local function FirstActiveRouteRow()
+	for _, row in ipairs(lastRoute or {}) do
+		if row and not row.shelved and not row.mark then
+			return row
+		end
+	end
+	return nil
+end
+
+--- After route rebuild: drop stale pins, retarget moved objectives, or advance to #1.
+--- force=true always recreates the #1 pin (Refresh / /route after wiping TomTom).
+--- Sticky pin (option): keep row pick through updates. Soft pin: updates return to #1.
+local function SyncWaypointAfterRoute(force)
+	EnsureDB()
+	SanitizeArrowState()
+	-- Paused: never touch TomTom (even if we used to own a pin)
+	if not WaypointsEnabled() then
+		return
+	end
+
+	if not lastRoute or #lastRoute == 0 then
+		ClearArrow()
+		if detailUI and detailUI:IsShown() then detailUI:Hide() end
+		return
+	end
+
+	local target
+	local pinnedStillThere = false
+	-- Sticky mode: keep the user-chosen row (unless they Hard/Skip'd it). Soft mode / force: follow #1.
+	if not force and PinShouldStick() and lastArrowQuestId then
+		for _, row in ipairs(lastRoute) do
+			if row.id == lastArrowQuestId and not row.shelved and not row.mark then
+				target = row
+				pinnedStillThere = true
+				break
+			end
+		end
+	end
+	-- In combat on a matched quest: hold that focus over auto #1
+	if not target and not force and combatFocus.questId and UnitAffectingCombat("player") then
+		for _, row in ipairs(lastRoute) do
+			if row.id == combatFocus.questId and not row.shelved and not row.mark then
+				target = row
+				break
+			end
+		end
+	end
+	-- Quest finished / abandoned / marked / soft pin → first active suggestion
+	if not target then
+		arrowManual = false
+		target = FirstActiveRouteRow()
+	end
+	if not target then
+		ClearArrow()
+		return
+	end
+
+	-- Details panel: keep open while that quest exists (content refresh happens in ShowRoute)
+	if detailUI and detailUI:IsShown() and detailUI.row and detailUI.row.id then
+		local still = false
+		for _, row in ipairs(lastRoute) do
+			if row.id == detailUI.row.id then
+				detailUI.row = row
+				still = true
+				break
+			end
+		end
+		if not still then
+			detailUI.stickyOpen = nil
+			detailUI:Hide()
+		end
+	end
+
+	local keyChanged = ArrowKey(target) ~= lastArrowKey
+	local questChanged = target.id ~= lastArrowQuestId
+	local needForce = force or not pinnedStillThere or questChanged or keyChanged or not WaypointIsLive(lastWaypoint)
+	if needForce then
+		lastArrowKey = nil
+	end
+	-- Auto-follow never marks manual; preserve pin flag only when sticky + still on that quest
+	SetArrow(target, not force, needForce, pinnedStillThere and PinShouldStick())
+	if UpdatePinChrome then UpdatePinChrome() end
+end
+
+-- ---------------------------------------------------------------------------
+-- Display (column table)
+-- ---------------------------------------------------------------------------
+
+local ui
+local settingsUI
+-- Lua 5.1: locals used before their definition must be forward-declared
+local BuildUI, BuildSettings, ShowQuestDetails, ShowRoute, EnsureRefreshHook, HideRoute, HideQuestDetails
+
+local ROW_H = 26
+local HEADER_H = 18
+local MAX_ROWS = 12
+local BASE_W = 280 -- # + quest + padding; optional cols add on
+local COL = {
+	numW = 28,
+	questLeft = 34,
+	pad = 6,
+	gap = 4,
+}
+-- Optional columns (right side). width + label + justify
+local COL_DEFS = {
+	{ key = "lv", label = "Lv", width = 28, justify = "RIGHT" },
+	{ key = "prog", label = "Prog", width = 52, justify = "CENTER" },
+	{ key = "dist", label = "Dist", width = 78, justify = "RIGHT" },
+	{ key = "xp", label = "XP", width = 52, justify = "RIGHT" },
+	{ key = "gold", label = "Gold", width = 72, justify = "RIGHT" },
+	{ key = "item", label = "Item", width = 28, justify = "CENTER" },
+	{ key = "prio", label = "Prio", width = 36, justify = "CENTER", prio = true },
+	{ key = "hard", label = "Hard", width = 36, justify = "CENTER", mark = "hard" },
+	{ key = "skip", label = "Skip", width = 36, justify = "CENTER", mark = "skip" },
+}
+
+local function YardsText(d)
+	if not d then return "?" end
+	if d >= 1000 then return string.format("%.1fk", d / 1000) end
+	return string.format("%.0f", d)
+end
+
+local function DistText(row)
+	if row.far or row.travelMode == "far" then return "far" end
+	if row.noCoords then return "?" end
+	-- From you (not chain-leg) so "walk 13" means 13 yd from where you stand
+	local yards = row.fromYouYards or row.dist
+	if not yards then return "?" end
+	local mode = row.fromYouMode or row.travelMode
+	if mode == "fly" then
+		return "fly " .. YardsText(row.fromYouTravel or yards)
+	end
+	return "walk " .. YardsText(yards)
+end
+
+local function ProgText(row)
+	if row.turnIn then return "TURN" end
+	return string.format("%d%%", math.floor((row.progress or 0) * 100))
+end
+
+local function FormatChatRow(i, row)
+	local tag = row.turnIn and "|cff55ff55TURN|r" or string.format("|cffffff88%d%%|r", math.floor((row.progress or 0) * 100))
+	local item = row.hasItem and " [item]" or ""
+	return string.format(
+		"|cffaaaaaa%2d.|r %s  |cffcccccc%d|r  %s  |cff88aaff%s|r  |cff88ff88%s xp|r  |cffffd100%s|r%s",
+		i, row.title, row.level or 0, tag, DistText(row), FormatXP(row.xp), FormatMoney(row.money), item
+	)
+end
+
+--- Visible optional columns from the right: { key, width, rightEdge }
+local function VisibleColLayout()
+	local layout = {}
+	local x = COL.pad
+	for i = #COL_DEFS, 1, -1 do
+		local def = COL_DEFS[i]
+		if ColVisible(def.key) then
+			layout[#layout + 1] = {
+				key = def.key,
+				label = def.label,
+				width = def.width,
+				justify = def.justify,
+				right = -x,
+			}
+			x = x + def.width + COL.gap
+		end
+	end
+	-- reverse so left-to-right order among visible
+	local ordered = {}
+	for i = #layout, 1, -1 do
+		ordered[#ordered + 1] = layout[i]
+	end
+	local totalExtra = x - COL.pad
+	if #layout > 0 then totalExtra = totalExtra - COL.gap end
+	return ordered, totalExtra
+end
+
+local function FrameWidthForCols()
+	local _, extra = VisibleColLayout()
+	return math.max(BASE_W + extra + 40, 360)
+end
+
+local function LayoutColumns()
+	if not ui then return end
+	local ordered = VisibleColLayout()
+	ui:SetWidth(FrameWidthForCols())
+
+	-- Header labels
+	if ui.headerLabels then
+		for _, fs in pairs(ui.headerLabels) do fs:Hide() end
+	end
+	ui.headerLabels = ui.headerLabels or {}
+	local byKey = {}
+	for _, def in ipairs(COL_DEFS) do
+		local fs = ui.headerLabels[def.key]
+		if not fs then
+			fs = ui.header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+			fs:SetTextColor(0.55, 0.7, 0.85)
+			ui.headerLabels[def.key] = fs
+		end
+		byKey[def.key] = fs
+		fs:Hide()
+	end
+	for _, col in ipairs(ordered) do
+		local fs = byKey[col.key]
+		fs:ClearAllPoints()
+		fs:SetText(col.label)
+		fs:SetJustifyH(col.justify)
+		fs:SetWidth(col.width)
+		fs:SetPoint("RIGHT", col.right, 0)
+		fs:Show()
+	end
+
+	-- Row cells
+	for _, btn in ipairs(ui.rows) do
+		local questRight
+		for _, def in ipairs(COL_DEFS) do
+			local cell = btn.cells and btn.cells[def.key]
+			if cell then
+				if cell.text then cell.text:Hide() end
+				if cell.icon then cell.icon:Hide() end
+				if cell.empty then cell.empty:Hide() end
+				if cell.btn then cell.btn:Hide() end
+			end
+		end
+		for _, col in ipairs(ordered) do
+			local cell = btn.cells[col.key]
+			if cell then
+				if col.key == "item" then
+					-- Anchor inside the Item column (col.right), not the row's far-right edge
+					local cx = col.right - col.width / 2
+					if cell.btn then
+						cell.btn:ClearAllPoints()
+						cell.btn:SetPoint("CENTER", btn, "RIGHT", cx, 0)
+						cell.btn:SetSize(math.max(col.width, 22), 22)
+						cell.btn:SetFrameLevel((btn:GetFrameLevel() or 1) + 6)
+						cell.btn:Show()
+					elseif cell.icon then
+						cell.icon:ClearAllPoints()
+						cell.icon:SetPoint("CENTER", btn, "RIGHT", cx, 0)
+					end
+					if cell.empty then
+						cell.empty:ClearAllPoints()
+						cell.empty:SetJustifyH("CENTER")
+						cell.empty:SetWidth(col.width)
+						cell.empty:SetPoint("CENTER", btn, "RIGHT", cx, 0)
+					end
+				elseif col.key == "hard" or col.key == "skip" then
+					if cell.btn then
+						cell.btn:ClearAllPoints()
+						cell.btn:SetPoint("RIGHT", col.right + 2, 0)
+						cell.btn:SetWidth(col.width - 2)
+						cell.btn:SetFrameLevel((btn:GetFrameLevel() or 1) + 5)
+						cell.btn:Show()
+					end
+				elseif cell.text then
+					cell.text:ClearAllPoints()
+					cell.text:SetJustifyH(col.justify)
+					cell.text:SetWidth(col.width)
+					cell.text:SetPoint("RIGHT", col.right, 0)
+					cell.text:Show()
+				end
+				local leftEdge = col.right - col.width
+				if not questRight or leftEdge < questRight then
+					questRight = leftEdge
+				end
+			end
+		end
+		-- Quest fills until leftmost optional column
+		btn.quest:ClearAllPoints()
+		btn.quest:SetPoint("LEFT", COL.questLeft, 0)
+		if questRight then
+			btn.quest:SetPoint("RIGHT", questRight - 8, 0)
+		else
+			btn.quest:SetPoint("RIGHT", -COL.pad, 0)
+		end
+	end
+end
+
+local function PaintRow(btn, index, row)
+	btn.index = index
+	btn.row = row
+	if not row then
+		btn:Hide()
+		return
+	end
+	btn:Show()
+	btn.num:SetText(tostring(index))
+	local title = row.title or "?"
+	local prio = row.priority or PriorityRank(row.id)
+	row.priority = prio
+	if prio then
+		title = string.format("|cff7dffb0[P%d]|r %s", prio, title)
+	end
+	if row.difficulty and (row.difficulty.severity or 0) >= 3 and not row.turnIn then
+		title = "|cffff6655[Hard]|r " .. title
+	elseif row.difficulty and (row.difficulty.severity or 0) >= 2 and not row.turnIn then
+		title = "|cffffaa55[Elite]|r " .. title
+	end
+	btn.quest:SetText(title)
+
+	local cells = btn.cells
+	if cells.lv and cells.lv.text then
+		cells.lv.text:SetText(tostring(row.level or "?"))
+	end
+	if cells.prog and cells.prog.text then
+		cells.prog.text:SetText(ProgText(row))
+		if row.turnIn then
+			cells.prog.text:SetTextColor(0.4, 1, 0.45)
+		else
+			cells.prog.text:SetTextColor(1, 0.92, 0.45)
+		end
+	end
+	if cells.dist and cells.dist.text then
+		cells.dist.text:SetText(DistText(row))
+		if row.travelMode == "fly" then
+			cells.dist.text:SetTextColor(0.45, 0.95, 0.65)
+		else
+			cells.dist.text:SetTextColor(0.55, 0.75, 1)
+		end
+	end
+	if cells.xp and cells.xp.text then
+		cells.xp.text:SetText(FormatXP(row.xp))
+	end
+	if cells.gold and cells.gold.text then
+		cells.gold.text:SetText(FormatMoney(row.money))
+	end
+	if cells.item then
+		if ColVisible("item") then
+			local hasIcon = row.hasItem and row.itemTex
+			if cells.item.btn then
+				cells.item.btn.row = row
+				cells.item.btn.itemId = row.itemId
+				cells.item.btn.itemLink = row.itemLink
+				cells.item.btn.itemName = row.itemName
+				if hasIcon and cells.item.icon then
+					cells.item.icon:SetTexture(row.itemTex)
+					cells.item.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+					cells.item.icon:Show()
+					cells.item.empty:Hide()
+					cells.item.btn:Show()
+					cells.item.btn:Enable()
+				else
+					if cells.item.icon then cells.item.icon:Hide() end
+					cells.item.empty:Show()
+					cells.item.btn:Show()
+					cells.item.btn:Enable() -- still opens details even with no icon
+				end
+			elseif cells.item.icon then
+				if hasIcon then
+					cells.item.icon:SetTexture(row.itemTex)
+					cells.item.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+					cells.item.icon:Show()
+					cells.item.empty:Hide()
+				else
+					cells.item.icon:Hide()
+					cells.item.empty:Show()
+				end
+			end
+		end
+	end
+
+	local mark = row.mark or GetQuestMark(row.id, row.level)
+	row.mark = mark
+	if cells.prio and cells.prio.btn and cells.prio.label then
+		if prio then
+			cells.prio.label:SetText(tostring(prio))
+			cells.prio.label:SetTextColor(0.45, 1, 0.7)
+			cells.prio.bg:SetColorTexture(0.08, 0.32, 0.22, 0.95)
+		else
+			cells.prio.label:SetText("↑")
+			cells.prio.label:SetTextColor(0.45, 0.5, 0.55)
+			cells.prio.bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+		end
+		cells.prio.btn.row = row
+	end
+	if cells.hard and cells.hard.btn and cells.hard.label then
+		local on = mark == "hard"
+		cells.hard.label:SetText("H")
+		if on then
+			cells.hard.label:SetTextColor(1, 0.45, 0.35)
+			cells.hard.bg:SetColorTexture(0.45, 0.12, 0.08, 0.95)
+		else
+			cells.hard.label:SetTextColor(0.45, 0.5, 0.55)
+			cells.hard.bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+		end
+		cells.hard.btn.row = row
+	end
+	if cells.skip and cells.skip.btn and cells.skip.label then
+		local on = mark == "skip"
+		cells.skip.label:SetText("S")
+		if on then
+			cells.skip.label:SetTextColor(0.85, 0.75, 0.35)
+			cells.skip.bg:SetColorTexture(0.35, 0.28, 0.08, 0.95)
+		else
+			cells.skip.label:SetTextColor(0.45, 0.5, 0.55)
+			cells.skip.bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+		end
+		cells.skip.btn.row = row
+	end
+
+	local pinned = arrowManual and row.id and lastArrowQuestId and row.id == lastArrowQuestId
+	local onTask = combatFocus.questId and row.id == combatFocus.questId
+	if onTask then
+		-- Cyan = you're fighting this quest's mobs right now
+		btn.bg:SetColorTexture(0.08, 0.28, 0.32, 0.95)
+		btn.quest:SetTextColor(0.55, 1, 0.85)
+	elseif pinned then
+		-- Amber = manual pin (overrides or soft-overrides auto #1)
+		btn.bg:SetColorTexture(0.32, 0.22, 0.08, 0.95)
+	elseif prio then
+		btn.bg:SetColorTexture(0.08, 0.22, 0.16, 0.9)
+		btn.quest:SetTextColor(0.85, 1, 0.92)
+	elseif mark == "hard" then
+		btn.bg:SetColorTexture(0.22, 0.08, 0.08, 0.85)
+		btn.quest:SetTextColor(0.75, 0.55, 0.5)
+	elseif mark == "skip" then
+		btn.bg:SetColorTexture(0.18, 0.16, 0.08, 0.85)
+		btn.quest:SetTextColor(0.7, 0.65, 0.45)
+	elseif index == 1 then
+		btn.bg:SetColorTexture(0.12, 0.26, 0.20, 0.9)
+		btn.quest:SetTextColor(1, 1, 1)
+	else
+		btn.bg:SetColorTexture(0.09, 0.11, 0.15, index % 2 == 0 and 0.65 or 0.4)
+		btn.quest:SetTextColor(1, 1, 1)
+	end
+end
+
+UpdateCombatFocusUI = function()
+	if not ui then return end
+	if ui.focusBanner then
+		if combatFocus.questId and combatFocus.title then
+			local mob = combatFocus.npcName and (" · " .. combatFocus.npcName) or ""
+			ui.focusBanner:SetText("|cff55ff88ON TASK|r  " .. combatFocus.title .. mob)
+			ui.focusBanner:Show()
+		else
+			ui.focusBanner:SetText("")
+			ui.focusBanner:Hide()
+		end
+	end
+	-- Repaint rows so cyan highlight tracks the fight
+	local n = math.min(db and db.topN or 8, #lastRoute, MAX_ROWS)
+	for i = 1, MAX_ROWS do
+		local btn = ui.rows and ui.rows[i]
+		if btn and btn.row then
+			PaintRow(btn, i, btn.row)
+		end
+	end
+end
+
+local pendingMarkRow -- for Hard popup
+local hardDialog
+local AbandonQuestById, AfterMarkChange, ShowHardDialog
+
+local function HideHardDialog()
+	if hardDialog then hardDialog:Hide() end
+	pendingMarkRow = nil
+end
+
+local function BuildHardDialog()
+	if hardDialog then return hardDialog end
+	local f = CreateFrame("Frame", "QuestRouteHardDialog", UIParent, "BackdropTemplate")
+	f:SetSize(420, 210)
+	f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+	f:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 12,
+		insets = { left = 3, right = 3, top = 3, bottom = 3 },
+	})
+	f:SetBackdropColor(0.05, 0.07, 0.11, 0.98)
+	f:SetBackdropBorderColor(0.35, 0.65, 0.85, 1)
+	f:SetFrameStrata("DIALOG")
+	f:SetFrameLevel(250)
+	f:SetClampedToScreen(true)
+	f:EnableMouse(true)
+	f:Hide()
+
+	local brand = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	brand:SetPoint("TOPLEFT", 16, -12)
+	brand:SetTextColor(0.49, 0.78, 1)
+	brand:SetText("Quest Route")
+
+	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	title:SetPoint("TOPLEFT", 16, -32)
+	title:SetPoint("RIGHT", -16, 0)
+	title:SetJustifyH("LEFT")
+	title:SetTextColor(1, 0.55, 0.45)
+	title:SetText("Hard")
+	f.title = title
+
+	local body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	body:SetPoint("TOPLEFT", 16, -62)
+	body:SetPoint("RIGHT", -16, 0)
+	body:SetJustifyH("LEFT")
+	body:SetJustifyV("TOP")
+	body:SetWordWrap(true)
+	body:SetSpacing(3)
+	body:SetTextColor(0.85, 0.88, 0.92)
+	f.body = body
+
+	local function MakeBtn(text, width)
+		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		b:SetSize(width, 24)
+		b:SetText(text)
+		return b
+	end
+
+	local abandon = MakeBtn("Abandon", 100)
+	abandon:SetPoint("BOTTOMLEFT", 16, 14)
+	abandon:SetScript("OnClick", function()
+		local r = pendingMarkRow
+		HideHardDialog()
+		if not r then return end
+		SetQuestMark(r.id, "hard", r.title, r.level)
+		AbandonQuestById(r.id, r.title)
+		HideQuestDetails()
+		AfterMarkChange(r)
+	end)
+	f.abandon = abandon
+
+	local hideBtn = MakeBtn("Hide from route", 130)
+	hideBtn:SetPoint("LEFT", abandon, "RIGHT", 8, 0)
+	hideBtn:SetScript("OnClick", function()
+		local r = pendingMarkRow
+		HideHardDialog()
+		if not r then return end
+		ToggleQuestMark(r.id, "hard", r.title, r.level)
+		AfterMarkChange(r)
+		Print("hidden from route: " .. tostring(r.title) .. " (still in quest log / on map)")
+	end)
+	f.hideBtn = hideBtn
+
+	local cancel = MakeBtn("Cancel", 90)
+	cancel:SetPoint("BOTTOMRIGHT", -16, 14)
+	cancel:SetScript("OnClick", HideHardDialog)
+	f.cancel = cancel
+
+	hardDialog = f
+	return f
+end
+
+ShowHardDialog = function(row)
+	if not row then return end
+	pendingMarkRow = row
+	local f = BuildHardDialog()
+	f.title:SetText("Hard · " .. tostring(row.title or "quest"))
+	f.body:SetText(
+		"|cffffffffAbandon|r removes it from your log and Questie map.\n\n"
+			.. "|cffffffffHide from route|r keeps the quest but drops it from Quest Route "
+			.. "(and stops the TomTom arrow for it).\n\n"
+			.. "|cff8899aaYou can unhide later by clicking H again.|r"
+	)
+	f:Show()
+	f:Raise()
+end
+
+AbandonQuestById = function(questId, title)
+	questId = tonumber(questId) or questId
+	if not questId then
+		Print("can't abandon — missing quest id")
+		return false
+	end
+	local idx = FindQuestLogIndex(questId)
+	if not idx then
+		Print("quest not in log: " .. tostring(title or questId))
+		return false
+	end
+	-- Classic-style first (Forever is Classic-based)
+	if SelectQuestLogEntry and SetAbandonQuest and AbandonQuest then
+		local ok = pcall(function()
+			SelectQuestLogEntry(idx)
+			SetAbandonQuest()
+			AbandonQuest()
+		end)
+		if ok then
+			SetQuestMark(questId, nil)
+			PriorityRemove(questId)
+			Print("abandoned: " .. tostring(title or questId))
+			return true
+		end
+	end
+	if C_QuestLog and C_QuestLog.AbandonQuest then
+		local ok = pcall(function()
+			if C_QuestLog.SetSelectedQuest then C_QuestLog.SetSelectedQuest(questId) end
+			if C_QuestLog.SetAbandonQuest then C_QuestLog.SetAbandonQuest() end
+			C_QuestLog.AbandonQuest()
+		end)
+		if ok then
+			SetQuestMark(questId, nil)
+			PriorityRemove(questId)
+			Print("abandoned: " .. tostring(title or questId))
+			return true
+		end
+	end
+	Print("abandon failed — use the quest log Abandon button")
+	return false
+end
+
+AfterMarkChange = function(row)
+	if not row then return end
+	if lastArrowQuestId == row.id or (arrowManual and lastArrowQuestId == row.id) then
+		arrowManual = false
+		lastArrowKey = nil
+		ClearArrow()
+	end
+	if ShowRoute then
+		ShowRoute(true)
+	end
+end
+
+local function AfterPriorityChange(row, note)
+	if note then Print(note) end
+	if ShowRoute then
+		-- Rebuild order; put arrow on new #1 unless paused
+		arrowManual = false
+		ShowRoute(WaypointsEnabled() and true or false)
+	end
+end
+
+local function ApplyPriorityClick(row, button)
+	if not row or not row.id then return end
+	if row.mark or row.shelved then
+		Print("un-Hard / un-Skip that quest before promoting it")
+		return
+	end
+	local shift = IsShiftKeyDown and IsShiftKeyDown()
+	if button == "RightButton" then
+		if shift then
+			PriorityRemove(row.id)
+			AfterPriorityChange(row, "priority cleared: " .. tostring(row.title or row.id))
+		else
+			local rank = PriorityDemote(row.id)
+			if rank then
+				AfterPriorityChange(row, string.format("priority P%d: %s", rank, tostring(row.title or row.id)))
+			else
+				AfterPriorityChange(row, "priority cleared: " .. tostring(row.title or row.id))
+			end
+		end
+		return
+	end
+	local rank = PriorityPromote(row.id, shift and true or false)
+	AfterPriorityChange(row, string.format("priority P%d: %s", rank or 1, tostring(row.title or row.id)))
+end
+
+--- Skip = hide from route only. Hard = ask: abandon (clears map) or just hide.
+local function ApplyQuestMarkToggle(row, kind)
+	if not row or not row.id then
+		Print("can't mark — no quest on that row")
+		return
+	end
+
+	-- Turning an existing mark off
+	local cur = GetQuestMark(row.id, row.level)
+	if cur == kind then
+		ToggleQuestMark(row.id, kind, row.title, row.level)
+		AfterMarkChange(row)
+		return
+	end
+
+	if kind == "skip" then
+		ToggleQuestMark(row.id, "skip", row.title, row.level)
+		AfterMarkChange(row)
+		return
+	end
+
+	-- Hard: Quest Route branded choice dialog (not Blizzard StaticPopup)
+	ShowHardDialog(row)
+end
+
+UpdatePinChrome = function()
+	if not ui then return end
+	EnsureDB()
+	local wpOn = WaypointsEnabled()
+	if ui.hint then
+		if not wpOn then
+			ui.hint:SetText("Waypoints paused  ·  TomTom is yours  ·  press Arrow to resume")
+		elseif arrowManual and lastArrowQuestId then
+			local mode = db.pinSticky ~= false and "sticky" or "until next update"
+			ui.hint:SetText("Pinned (" .. mode .. ")  ·  Right-click pin again or Auto to clear")
+		else
+			ui.hint:SetText("Click = details  ·  Right-click = pin  ·  ↑ = promote")
+		end
+	end
+	if ui.arrowBtn then
+		ui.arrowBtn:SetText(wpOn and "Arrow" or "Paused")
+	end
+	if ui.autoBtn then
+		ui.autoBtn:SetEnabled(wpOn and arrowManual and true or false)
+		ui.autoBtn:SetText("Auto")
+	end
+	for i = 1, MAX_ROWS do
+		local btn = ui.rows[i]
+		if btn and btn:IsShown() and btn.row then
+			PaintRow(btn, i, btn.row)
+		end
+	end
+end
+
+SetWaypointsEnabled = function(on, quiet)
+	EnsureDB()
+	local want = on and true or false
+	if (db.setArrow ~= false) == want and quiet then
+		UpdatePinChrome()
+		return
+	end
+	db.setArrow = want
+	if not want then
+		arrowManual = false
+		ClearArrow()
+		if not quiet then
+			Print("waypoints paused — set your own TomTom for the side task, then press Arrow")
+		end
+	else
+		if not quiet then
+			Print("waypoints on — arrow follows the route")
+		end
+		SyncWaypointAfterRoute(true)
+	end
+	if ui and ui.sub then
+		local chainNote = db.chain ~= false and "chained path" or "from you"
+		local pinNote = want and "" or " · |cffffaa55waypoints paused|r"
+		ui.sub:SetText(string.format("%d quests · %s%s", #lastRoute, chainNote, pinNote))
+	end
+	UpdatePinChrome()
+end
+
+--- Drop a manual row pin and retarget TomTom to route #1.
+ClearManualPin = function(quiet)
+	EnsureDB()
+	if not WaypointsEnabled() then
+		arrowManual = false
+		if not quiet then Print("waypoints are paused — press Arrow to resume") end
+		UpdatePinChrome()
+		return
+	end
+	if not arrowManual and not lastArrowQuestId then
+		if not quiet then Print("already on auto (#1)") end
+		UpdatePinChrome()
+		return
+	end
+	arrowManual = false
+	lastArrowKey = nil
+	local first = FirstActiveRouteRow()
+	if first then
+		SetArrow(first, quiet and true or false, true, false)
+		if not quiet then Print("pin cleared → auto #1") end
+	else
+		ClearArrow()
+		if not quiet then Print("pin cleared") end
+	end
+	UpdatePinChrome()
+end
+
+--- Active path rows; Hard/Skip only if showShelved is on.
+local function VisibleRouteRows()
+	EnsureDB()
+	local cap = math.min(db.topN or 8, MAX_ROWS)
+	local active, shelved = {}, {}
+	for _, r in ipairs(lastRoute or {}) do
+		if r.mark then
+			shelved[#shelved + 1] = r
+		else
+			active[#active + 1] = r
+		end
+	end
+	local out = {}
+	for i = 1, math.min(cap, #active) do
+		out[#out + 1] = active[i]
+	end
+	if db.showShelved then
+		for i = 1, #shelved do
+			if #out >= MAX_ROWS then break end
+			out[#out + 1] = shelved[i]
+		end
+	end
+	return out
+end
+
+local function RefreshUI(mode)
+	if not ui then return end
+	EnsureDB()
+	LayoutColumns()
+	local visible = VisibleRouteRows()
+	local n = #visible
+	local chainNote = db.chain ~= false and "chained path" or "from you"
+	if mode == "taxi" then
+		chainNote = "|cffffcc66on flight path — no coords yet|r"
+	elseif mode == "no-coords" then
+		chainNote = "|cffffcc66waiting for your map position|r"
+	end
+	local pinNote = ""
+	if not WaypointsEnabled() then
+		pinNote = " · |cffffaa55waypoints paused|r"
+	elseif arrowManual and lastArrowQuestId then
+		pinNote = db.pinSticky ~= false and " · pinned" or " · soft pin"
+	end
+	local shelved = 0
+	for _, r in ipairs(lastRoute) do
+		if r.mark then shelved = shelved + 1 end
+	end
+	local markNote = shelved > 0 and string.format(" · %d shelved", shelved) or ""
+	ui.sub:SetText(string.format("%s · %d quests · %s%s%s", tostring(mode or "route"), #lastRoute, chainNote, pinNote, markNote))
+	for i = 1, MAX_ROWS do
+		PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
+	end
+	local height = 66 + HEADER_H + (n * ROW_H) + 36
+	ui:SetHeight(math.max(140, height))
+	ui:Show()
+	UpdatePinChrome()
+	UpdateCombatFocusUI()
+end
+
+local SETTINGS_W = 220
+local SETTINGS_H = 414
+
+--- Place options beside/above/below the route window using free screen space.
+local function PlaceSettingsPanel(anchor)
+	if not settingsUI or not anchor then return end
+	settingsUI:ClearAllPoints()
+	local pad = 6
+	local needW = SETTINGS_W + pad
+	local needH = SETTINGS_H + pad
+
+	local aLeft = anchor:GetLeft() or 0
+	local aRight = anchor:GetRight() or 0
+	local aTop = anchor:GetTop() or 0
+	local aBottom = anchor:GetBottom() or 0
+	local screenLeft = (UIParent and UIParent:GetLeft()) or 0
+	local screenRight = (UIParent and UIParent:GetRight()) or 0
+	local screenTop = (UIParent and UIParent:GetTop()) or 0
+	local screenBottom = (UIParent and UIParent:GetBottom()) or 0
+
+	local spaceLeft = aLeft - screenLeft
+	local spaceRight = screenRight - aRight
+	local spaceBelow = aBottom - screenBottom
+	local spaceAbove = screenTop - aTop
+
+	-- Prefer left (near the gear), then right, then below, then above.
+	if spaceLeft >= needW then
+		settingsUI:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -pad, 0)
+	elseif spaceRight >= needW then
+		settingsUI:SetPoint("TOPLEFT", anchor, "TOPRIGHT", pad, 0)
+	elseif spaceBelow >= needH then
+		settingsUI:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -pad)
+	elseif spaceAbove >= needH then
+		settingsUI:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, pad)
+	elseif spaceBelow >= spaceAbove then
+		settingsUI:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -pad)
+	else
+		settingsUI:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, pad)
+	end
+	settingsUI:SetSize(SETTINGS_W, SETTINGS_H)
+end
+
+local function ToggleSettings()
+	EnsureDB()
+	BuildUI()
+	if not settingsUI and ui then
+		BuildSettings(ui)
+	end
+	if not settingsUI then return end
+	local show = not settingsUI:IsShown()
+	if show then
+		PlaceSettingsPanel(ui)
+		settingsUI:Show()
+		settingsUI:Raise()
+	else
+		settingsUI:Hide()
+	end
+end
+
+HideQuestDetails = function()
+	if detailUI then
+		detailUI.stickyOpen = nil
+		detailUI:Hide()
+	end
+end
+
+local function PlaceDetailPanel(anchor)
+	if not detailUI or not anchor then return end
+	detailUI:ClearAllPoints()
+	local uiRight = anchor:GetRight() or 0
+	local parentRight = (UIParent and UIParent:GetRight()) or 0
+	local spaceRight = parentRight - uiRight
+	if spaceRight >= 400 then
+		detailUI:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 6, 0)
+	else
+		local uiLeft = anchor:GetLeft() or 0
+		if uiLeft >= 400 then
+			detailUI:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -6, 0)
+		else
+			detailUI:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -6)
+		end
+	end
+end
+
+--- Open the world map on the objective and drop a TomTom pin so it isn't buried under !.
+local function OpenObjectiveOnMap(row)
+	if not row then return end
+	local ZoneDB = Import and Import("ZoneDB")
+	local uiMapId = row.uiMapId
+	if not uiMapId and ZoneDB and row.zone then
+		uiMapId = ZoneDB:GetUiMapIdByAreaId(row.zone)
+	end
+	if not uiMapId and row.world and row.world.map then
+		uiMapId = row.world.map
+	end
+	if not uiMapId then
+		Print("no map coordinates for that quest yet")
+		return
+	end
+
+	if C_Map and C_Map.OpenWorldMap then
+		pcall(C_Map.OpenWorldMap, uiMapId)
+	elseif WorldMapFrame then
+		if not WorldMapFrame:IsShown() then
+			if ShowUIPanel then
+				ShowUIPanel(WorldMapFrame)
+			else
+				WorldMapFrame:Show()
+			end
+		end
+		if WorldMapFrame.SetMapID then
+			pcall(function() WorldMapFrame:SetMapID(uiMapId) end)
+		end
+	end
+
+	-- Pin through pause so the objective isn't lost under yellow !
+	if row.spawn and row.zone then
+		SetArrow(row, false, true, true)
+	end
+
+	local where = row.zoneName or ("map " .. tostring(uiMapId))
+	if row.spawn and row.spawn[1] and row.spawn[2] then
+		where = string.format("%s (%.1f, %.1f)", where, row.spawn[1], row.spawn[2])
+	end
+	Print("map → " .. where .. " · TomTom on objective")
+	if UIErrorsFrame and UIErrorsFrame.AddMessage then
+		UIErrorsFrame:AddMessage("|cff7ec8ffMap|r " .. where, 0.5, 0.85, 1)
+	end
+end
+
+local DETAIL_INNER_W = 332
+local DETAIL_LABEL_W = 108
+local DETAIL_VALUE_W = DETAIL_INNER_W - DETAIL_LABEL_W - 8
+
+local function DetailClearRows(d)
+	if not d or not d.rows then return end
+	for _, row in ipairs(d.rows) do
+		row:Hide()
+		if row.itemBtn then row.itemBtn:Hide() end
+	end
+	d._y = 0
+	d._used = 0
+end
+
+local function DetailAcquireRow(d)
+	d.rows = d.rows or {}
+	d._used = (d._used or 0) + 1
+	local i = d._used
+	local row = d.rows[i]
+	if not row then
+		row = CreateFrame("Frame", nil, d.content)
+		row:SetWidth(DETAIL_INNER_W)
+
+		row.header = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		row.header:SetPoint("TOPLEFT", 0, 0)
+		row.header:SetPoint("RIGHT", 0, 0)
+		row.header:SetJustifyH("LEFT")
+		row.header:SetTextColor(0.49, 0.78, 1)
+
+		row.label = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.label:SetPoint("TOPLEFT", 0, 0)
+		row.label:SetWidth(DETAIL_LABEL_W)
+		row.label:SetJustifyH("LEFT")
+		row.label:SetJustifyV("TOP")
+		row.label:SetWordWrap(false)
+
+		row.value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.value:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
+		row.value:SetWidth(DETAIL_VALUE_W)
+		row.value:SetJustifyH("LEFT")
+		row.value:SetJustifyV("TOP")
+		row.value:SetWordWrap(true)
+
+		row.full = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.full:SetPoint("TOPLEFT", 0, 0)
+		row.full:SetWidth(DETAIL_INNER_W)
+		row.full:SetJustifyH("LEFT")
+		row.full:SetJustifyV("TOP")
+		row.full:SetWordWrap(true)
+
+		local itemIcon = row:CreateTexture(nil, "ARTWORK")
+		itemIcon:SetSize(18, 18)
+		itemIcon:Hide()
+		row.itemIcon = itemIcon
+
+		local itemBtn = CreateFrame("Button", nil, row)
+		itemBtn:SetSize(DETAIL_VALUE_W, 18)
+		itemBtn:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
+		itemBtn:Hide()
+		itemBtn:SetScript("OnEnter", function(self)
+			if not self.itemId then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			if self.itemLink then
+				GameTooltip:SetHyperlink(self.itemLink)
+			elseif GameTooltip.SetItemByID then
+				GameTooltip:SetItemByID(self.itemId)
+			else
+				GameTooltip:SetText(self.itemName or ("Item #" .. tostring(self.itemId)), 1, 1, 1)
+			end
+			GameTooltip:Show()
+		end)
+		itemBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		row.itemBtn = itemBtn
+
+		d.rows[i] = row
+	end
+	row:ClearAllPoints()
+	row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -(d._y or 0))
+	row:Show()
+	row.header:Hide()
+	row.label:Hide()
+	row.value:Hide()
+	row.full:Hide()
+	if row.itemIcon then row.itemIcon:Hide() end
+	if row.itemBtn then
+		row.itemBtn:Hide()
+		row.itemBtn.itemId = nil
+		row.itemBtn.itemLink = nil
+		row.itemBtn.itemName = nil
+	end
+	return row
+end
+
+local function DetailPushY(d, h)
+	d._y = (d._y or 0) + (h or 0)
+end
+
+local function DetailAddHeader(d, text)
+	local row = DetailAcquireRow(d)
+	row.header:SetText(text)
+	row.header:Show()
+	row:SetHeight(18)
+	DetailPushY(d, 20)
+end
+
+local function DetailAddKV(d, key, value, r, g, b)
+	if value == nil or value == "" then return end
+	local row = DetailAcquireRow(d)
+	row.label:SetText(tostring(key))
+	row.label:Show()
+	row.value:SetText(tostring(value))
+	if r then
+		row.value:SetTextColor(r, g or r, b or r)
+	else
+		row.value:SetTextColor(1, 1, 1)
+	end
+	row.value:Show()
+	local vh = row.value:GetStringHeight() or 12
+	local h = math.max(14, vh)
+	row:SetHeight(h)
+	DetailPushY(d, h + 3)
+end
+
+local function DetailAddFull(d, text, r, g, b)
+	if not text or text == "" then return end
+	local row = DetailAcquireRow(d)
+	row.full:SetText(tostring(text))
+	if r then
+		row.full:SetTextColor(r, g or r, b or r)
+	else
+		row.full:SetTextColor(0.85, 0.85, 0.88)
+	end
+	row.full:Show()
+	local vh = row.full:GetStringHeight() or 12
+	row:SetHeight(math.max(14, vh))
+	DetailPushY(d, (row:GetHeight() or 14) + 3)
+end
+
+local function DetailAddSpacer(d, px)
+	DetailPushY(d, px or 8)
+end
+
+local function DetailAddItemKV(d, key, itemId, itemName, itemLink, itemTex)
+	if not itemId and not itemName then return end
+	local row = DetailAcquireRow(d)
+	row.label:SetText(tostring(key))
+	row.label:Show()
+	local label = itemName or ("Item #" .. tostring(itemId or "?"))
+
+	local iconW = 0
+	if row.itemIcon then
+		local tex = itemTex
+		if not tex and itemId then
+			if C_Item and C_Item.GetItemIconByID then
+				local ok, t = pcall(C_Item.GetItemIconByID, itemId)
+				if ok then tex = t end
+			elseif GetItemIcon then
+				local ok, t = pcall(GetItemIcon, itemId)
+				if ok then tex = t end
+			end
+		end
+		if tex then
+			row.itemIcon:ClearAllPoints()
+			row.itemIcon:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
+			row.itemIcon:SetTexture(tex)
+			row.itemIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+			row.itemIcon:Show()
+			iconW = 22
+		else
+			row.itemIcon:Hide()
+		end
+	end
+
+	row.value:ClearAllPoints()
+	row.value:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6 + iconW, 0)
+	row.value:SetWidth(DETAIL_VALUE_W - iconW)
+	row.value:SetText(label)
+	row.value:SetTextColor(0.9, 0.82, 1)
+	row.value:Show()
+	if row.itemBtn and itemId then
+		row.itemBtn.itemId = itemId
+		row.itemBtn.itemLink = itemLink
+		row.itemBtn.itemName = label
+		row.itemBtn:ClearAllPoints()
+		row.itemBtn:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
+		row.itemBtn:SetWidth(DETAIL_VALUE_W)
+		row.itemBtn:SetHeight(math.max(18, row.value:GetStringHeight() or 18))
+		row.itemBtn:Show()
+	end
+	local h = math.max(18, row.value:GetStringHeight() or 14)
+	row:SetHeight(h)
+	DetailPushY(d, h + 3)
+end
+
+local function BuildDetailPanel()
+	if detailUI then return detailUI end
+	-- Parent UIParent so we are never clipped by the list frame
+	local d = CreateFrame("Frame", "QuestRouteDetails", UIParent, "BackdropTemplate")
+	d:SetSize(380, 520)
+	d:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 12,
+		insets = { left = 3, right = 3, top = 3, bottom = 3 },
+	})
+	d:SetBackdropColor(0.05, 0.07, 0.11, 0.98)
+	d:SetBackdropBorderColor(0.35, 0.65, 0.85, 1)
+	d:SetFrameStrata("DIALOG")
+	d:SetFrameLevel(200)
+	d:SetClampedToScreen(true)
+	d:EnableMouse(true)
+	d:Hide()
+	d.rows = {}
+
+	local close = CreateFrame("Button", nil, d, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", 2, 2)
+	close:SetScript("OnClick", HideQuestDetails)
+
+	local title = d:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	title:SetPoint("TOPLEFT", 14, -12)
+	title:SetPoint("RIGHT", -28, 0)
+	title:SetJustifyH("LEFT")
+	title:SetTextColor(0.55, 0.85, 1)
+	d.title = title
+
+	local sub = d:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
+	sub:SetPoint("RIGHT", -14, 0)
+	sub:SetJustifyH("LEFT")
+	d.sub = sub
+
+	local scroll = CreateFrame("ScrollFrame", nil, d)
+	scroll:SetPoint("TOPLEFT", 12, -48)
+	scroll:SetPoint("BOTTOMRIGHT", -12, 128)
+
+	local content = CreateFrame("Frame", nil, scroll)
+	content:SetWidth(DETAIL_INNER_W)
+	content:SetHeight(1)
+	scroll:SetScrollChild(content)
+	d.scroll = scroll
+	d.content = content
+
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta)
+		local cur = scroll:GetVerticalScroll() or 0
+		local max = math.max(0, (content:GetHeight() or 0) - (scroll:GetHeight() or 0))
+		scroll:SetVerticalScroll(math.min(max, math.max(0, cur - delta * 28)))
+	end)
+
+	local whLabel = d:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	whLabel:SetPoint("BOTTOMLEFT", 14, 102)
+	whLabel:SetTextColor(0.55, 0.7, 0.85)
+	whLabel:SetText("Wowhead Forever (select + Ctrl+C)")
+
+	local urlBox = CreateFrame("EditBox", nil, d, "InputBoxTemplate")
+	urlBox:SetPoint("BOTTOMLEFT", 14, 78)
+	urlBox:SetPoint("BOTTOMRIGHT", -14, 78)
+	urlBox:SetHeight(20)
+	urlBox:SetAutoFocus(false)
+	urlBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	urlBox:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+	d.urlBox = urlBox
+
+	local mapBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	mapBtn:SetSize(70, 22)
+	mapBtn:SetPoint("BOTTOMLEFT", 14, 42)
+	mapBtn:SetText("Map")
+	mapBtn:SetScript("OnClick", function()
+		if d.row then OpenObjectiveOnMap(d.row) end
+	end)
+	mapBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Open map", 1, 1, 1)
+		GameTooltip:AddLine("Opens the zone map on this objective and drops a TomTom pin so it isn’t buried under yellow ! marks.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	d.mapBtn = mapBtn
+
+	local arrowBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	arrowBtn:SetSize(88, 22)
+	arrowBtn:SetPoint("LEFT", mapBtn, "RIGHT", 4, 0)
+	arrowBtn:SetText("Set Arrow")
+	arrowBtn:SetScript("OnClick", function()
+		if d.row then SetArrow(d.row, false, true, true) end
+	end)
+	d.arrowBtn = arrowBtn
+
+	local hardBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	hardBtn:SetSize(58, 22)
+	hardBtn:SetPoint("BOTTOMLEFT", 14, 12)
+	hardBtn:SetText("Hard")
+	hardBtn:SetScript("OnClick", function()
+		if d.row then ApplyQuestMarkToggle(d.row, "hard") end
+	end)
+	d.hardBtn = hardBtn
+
+	local skipBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	skipBtn:SetSize(58, 22)
+	skipBtn:SetPoint("LEFT", hardBtn, "RIGHT", 4, 0)
+	skipBtn:SetText("Skip")
+	skipBtn:SetScript("OnClick", function()
+		if d.row then ApplyQuestMarkToggle(d.row, "skip") end
+	end)
+	d.skipBtn = skipBtn
+
+	local dropBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	dropBtn:SetSize(72, 22)
+	dropBtn:SetPoint("LEFT", skipBtn, "RIGHT", 4, 0)
+	dropBtn:SetText("Abandon")
+	dropBtn:SetScript("OnClick", function()
+		if not d.row then return end
+		ApplyQuestMarkToggle(d.row, "hard")
+	end)
+	d.dropBtn = dropBtn
+
+	local chatBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	chatBtn:SetSize(52, 22)
+	chatBtn:SetPoint("LEFT", dropBtn, "RIGHT", 4, 0)
+	chatBtn:SetText("Link")
+	chatBtn:SetScript("OnClick", function()
+		local url = d.url
+		if url then
+			Print("|cff71d5ff" .. url .. "|r")
+			Print("Wowhead page for this Forever quest (paste into a browser).")
+		end
+	end)
+
+	detailUI = d
+	return d
+end
+
+local function FillQuestDetails(d, row, skipAsync)
+	DetailClearRows(d)
+
+	local infoOk, info = pcall(CollectQuestDetails, row)
+	if not infoOk or type(info) ~= "table" then
+		info = { description = {}, objectives = {}, starter = nil, finisher = nil }
+	end
+
+	-- Refresh reward meta (item name may have been a bare id)
+	if row.itemId then
+		local meta = ResolveItemMeta(row.itemId, (not skipAsync) and function(loaded)
+			if not detailUI or not detailUI:IsShown() then return end
+			if not detailUI.row or detailUI.row.id ~= row.id then return end
+			if loaded.name then detailUI.row.itemName = loaded.name end
+			if loaded.link then detailUI.row.itemLink = loaded.link end
+			if loaded.tex then detailUI.row.itemTex = loaded.tex end
+			FillQuestDetails(detailUI, detailUI.row, true)
+		end or nil)
+		if meta then
+			if meta.name then row.itemName = meta.name end
+			if meta.link then row.itemLink = meta.link end
+			if meta.tex then row.itemTex = meta.tex end
+		end
+	end
+
+	if info.description and #info.description > 0 then
+		DetailAddHeader(d, "DESCRIPTION")
+		for _, line in ipairs(info.description) do
+			DetailAddFull(d, line, 0.82, 0.82, 0.86)
+		end
+		DetailAddSpacer(d, 10)
+	end
+
+	DetailAddHeader(d, "WHAT TO DO")
+	if row.turnIn then
+		DetailAddKV(d, "Status", "Ready to turn in", 0.35, 1, 0.4)
+		if info.finisher then
+			DetailAddKV(d, "Turn in to", info.finisher)
+		elseif row.targetName then
+			DetailAddKV(d, "Turn in at", row.targetName)
+		end
+	elseif info.objectives and #info.objectives > 0 then
+		for _, line in ipairs(info.objectives) do
+			DetailAddFull(d, line, 1, 1, 1)
+		end
+	else
+		local retry = ObjectivesFromQuestLog(row.id)
+		if #retry > 0 then
+			for _, line in ipairs(retry) do
+				DetailAddFull(d, line, 1, 1, 1)
+			end
+		else
+			DetailAddFull(d, "Could not read objectives from the quest log.", 1, 0.4, 0.4)
+			if row.targetName then
+				DetailAddKV(d, "Nearest", row.targetName)
+			end
+		end
+	end
+
+	local diff = row.difficulty
+	if diff and (diff.severity or 0) > 0 then
+		DetailAddSpacer(d, 8)
+		DetailAddHeader(d, "DIFFICULTY")
+		local sev = diff.severity
+		local toneR, toneG, toneB = 1, 0.85, 0.35
+		local label = "Caution"
+		if sev >= 3 then
+			label = "Too hard to solo right now"
+			toneR, toneG, toneB = 1, 0.4, 0.35
+		elseif sev == 2 then
+			label = "Hard for your level"
+			toneR, toneG, toneB = 1, 0.55, 0.3
+		end
+		DetailAddKV(d, "Rating", label, toneR, toneG, toneB)
+		if diff.reason then
+			DetailAddKV(d, "Why", diff.reason, toneR, toneG, toneB)
+		end
+		if diff.eliteNpc or diff.eliteQuest then
+			DetailAddFull(d, "Tip: mark Hard if you want it shelved until you’re stronger.", 0.7, 0.75, 0.8)
+		end
+	end
+
+	DetailAddSpacer(d, 10)
+	DetailAddHeader(d, "HOW TO GET THERE")
+	DetailAddKV(d, "Zone", row.zoneName)
+	if row.spawn and row.spawn[1] and row.spawn[2] then
+		DetailAddKV(d, "Map coords", string.format("%.1f, %.1f", row.spawn[1], row.spawn[2]))
+	end
+	if row.targetName and not row.turnIn then
+		DetailAddKV(d, "Nearest", row.targetName)
+	end
+	DetailAddFull(d, "Press Map to open the zone and pin the objective (avoids ! clutter).", 0.55, 0.7, 0.85)
+
+	local fromYou
+	if QuestRouteFlight and row.world then
+		local pw = QuestRouteFlight.PlayerWorld and QuestRouteFlight.PlayerWorld()
+		if pw then
+			fromYou = QuestRouteFlight.Estimate(pw, row.world)
+		end
+	end
+	if fromYou and fromYou.mode == "fly" then
+		DetailAddKV(d, "Suggestion", "FLY", 0.35, 1, 0.55)
+		if fromYou.arriveName then
+			DetailAddKV(d, "Fly to", fromYou.arriveName, 0.35, 1, 0.55)
+		end
+		if fromYou.plan then
+			DetailAddKV(d, "Plan", fromYou.plan)
+		elseif fromYou.via then
+			DetailAddKV(d, "Route", tostring(fromYou.via))
+		end
+		if fromYou.arriveYards then
+			DetailAddKV(d, "Then walk", YardsText(fromYou.arriveYards) .. " yd from the flight point")
+		end
+		if fromYou.walkYards then
+			DetailAddKV(d, "Walk-only", YardsText(fromYou.walkYards) .. " yd")
+		end
+	elseif fromYou and fromYou.walkYards then
+		local nFly = QuestRouteFlight and QuestRouteFlight.LearnedCount() or 0
+		local walkY = fromYou.walkYards or 0
+		local nearby = walkY <= 2000
+		local far = walkY > 3500
+		if nFly <= 0 then
+			DetailAddKV(d, "Suggestion", "walk")
+			DetailAddFull(d, "No flight points learned yet — open a flight master once.", 1, 0.7, 0.35)
+			DetailAddKV(d, "Walk distance", YardsText(walkY) .. " yd")
+		elseif nearby then
+			-- Darkshire → north STV (~800 yd): just walk; don't pitch Stormwind
+			DetailAddKV(d, "Suggestion", "walk — you're close", 0.55, 0.95, 0.75)
+			DetailAddKV(d, "Walk distance", YardsText(walkY) .. " yd")
+			if fromYou.usefulFly and fromYou.plan and not fromYou.sameHub then
+				DetailAddKV(d, "Alt fly", fromYou.plan, 0.65, 0.7, 0.75)
+			end
+		elseif fromYou.usefulFly and fromYou.plan and far then
+			DetailAddKV(d, "Suggestion", "FLY (cross-zone)", 0.35, 1, 0.55)
+			if fromYou.arriveName then
+				DetailAddKV(d, "Fly to", fromYou.arriveName, 0.35, 1, 0.55)
+			end
+			DetailAddKV(d, "Plan", fromYou.plan)
+			if fromYou.arriveYards then
+				DetailAddKV(d, "Then walk", YardsText(fromYou.arriveYards) .. " yd from the flight point")
+			end
+			DetailAddKV(d, "Walk-only", YardsText(walkY) .. " yd")
+		elseif fromYou.usefulFly and fromYou.plan and not fromYou.sameHub then
+			DetailAddKV(d, "Suggestion", "walk from here")
+			DetailAddKV(d, "Alt fly", fromYou.plan)
+			DetailAddKV(d, "Walk distance", YardsText(walkY) .. " yd")
+		else
+			DetailAddKV(d, "Suggestion", "walk")
+			DetailAddKV(d, "Walk distance", YardsText(walkY) .. " yd")
+			if fromYou.nearestHubName then
+				DetailAddFull(
+					d,
+					string.format(
+						"Nearest FP (%s) is still %.0f yd from the objective — walking straight is better.",
+						fromYou.nearestHubName,
+						fromYou.nearestHubYards or 0
+					),
+					0.65,
+					0.7,
+					0.75
+				)
+			end
+		end
+	else
+		DetailAddKV(d, "Travel", DistText(row))
+	end
+	if row.fromYouYards then
+		DetailAddKV(d, "From you", YardsText(row.fromYouYards) .. " yd", 0.55, 0.95, 0.75)
+	end
+	if row.legIndex and row.legIndex > 1 and row.dist then
+		DetailAddKV(d, "Next leg", YardsText(row.dist) .. " yd (chained)", 0.7, 0.85, 1)
+	end
+
+	DetailAddSpacer(d, 10)
+	DetailAddHeader(d, "REWARDS")
+	DetailAddKV(d, "XP", FormatXP(row.xp), 0.45, 0.95, 0.45)
+	DetailAddKV(d, "Gold", FormatMoney(row.money), 1, 0.85, 0.25)
+	if row.hasItem or row.itemId then
+		DetailAddItemKV(
+			d,
+			row.itemChoice and "Choice" or "Item",
+			row.itemId,
+			row.itemName,
+			row.itemLink,
+			row.itemTex
+		)
+		if row.itemId then
+			DetailAddKV(d, "Item ID", tostring(row.itemId), 0.55, 0.6, 0.65)
+		end
+	else
+		DetailAddKV(d, "Item", "—")
+	end
+
+	if info.starter or info.finisher then
+		DetailAddSpacer(d, 10)
+		DetailAddHeader(d, "NPCS")
+		DetailAddKV(d, "Starts", info.starter)
+		DetailAddKV(d, "Ends", info.finisher)
+	end
+
+	DetailAddSpacer(d, 8)
+	DetailAddFull(d, "Hover the item name for a tooltip. Wowhead URL is below.", 0.55, 0.6, 0.65)
+
+	d.content:SetWidth(DETAIL_INNER_W)
+	d.content:SetHeight(math.max((d._y or 0) + 8, 200))
+	d.scroll:SetVerticalScroll(0)
+end
+
+--- Keep an open details panel in sync with live quest log / route rebuilds (any quest).
+local function RefreshOpenQuestDetails()
+	if not detailUI or not detailUI:IsShown() or not detailUI.row or not detailUI.row.id then
+		return
+	end
+	local qid = detailUI.row.id
+	local fresh
+	for _, row in ipairs(lastRoute or {}) do
+		if row.id == qid then
+			fresh = row
+			break
+		end
+	end
+	if not fresh then
+		detailUI.stickyOpen = nil
+		detailUI:Hide()
+		return
+	end
+
+	local scrollPos = 0
+	if detailUI.scroll then
+		scrollPos = detailUI.scroll:GetVerticalScroll() or 0
+	end
+
+	detailUI.row = fresh
+	detailUI.title:SetText(fresh.title or "Quest")
+	local status = fresh.turnIn and "|cff55ff55Ready to turn in|r"
+		or string.format("|cffffff88%d%% complete|r", math.floor((fresh.progress or 0) * 100))
+	detailUI.sub:SetText(
+		string.format("Lv %s  ·  %s  ·  id %s", tostring(fresh.level or "?"), status, tostring(fresh.id or "?"))
+	)
+	FillQuestDetails(detailUI, fresh, true)
+
+	if detailUI.scroll then
+		local maxScroll = 0
+		if detailUI.scroll.GetVerticalScrollRange then
+			maxScroll = detailUI.scroll:GetVerticalScrollRange() or 0
+		end
+		detailUI.scroll:SetVerticalScroll(math.min(scrollPos, maxScroll))
+	end
+	if detailUI.stickyOpen then
+		detailUI:Raise()
+	end
+end
+
+--- opts: { noArrow=true } when opening from the Item cell (keep panel, don't yank TomTom)
+ShowQuestDetails = function(row, opts)
+	if not row then return end
+	opts = opts or {}
+	local ok, err = pcall(function()
+		EnsureDB()
+		BuildUI()
+		local d = BuildDetailPanel()
+		d.row = row
+		d.stickyOpen = true
+		d.title:SetText(row.title or "Quest")
+
+		local status = row.turnIn and "|cff55ff55Ready to turn in|r" or string.format("|cffffff88%d%% complete|r", math.floor((row.progress or 0) * 100))
+		d.sub:SetText(string.format("Lv %s  ·  %s  ·  id %s", tostring(row.level or "?"), status, tostring(row.id or "?")))
+
+		FillQuestDetails(d, row)
+
+		local url = WowheadQuestURL(row.id, row.title)
+		d.url = url
+		d.urlBox:SetText(url or "")
+		d.urlBox:SetCursorPosition(0)
+
+		PlaceDetailPanel(ui)
+		d:Show()
+		d:Raise()
+		if not opts.noArrow and not row.mark and not row.shelved then
+			SetArrow(row, true, true, false)
+		end
+	end)
+	if not ok then
+		Print("details failed: " .. tostring(err))
+	end
+end
+
+BuildSettings = function(parent)
+	if settingsUI then return settingsUI end
+	local s = CreateFrame("Frame", "QuestRouteSettings", parent, "BackdropTemplate")
+	s:SetSize(SETTINGS_W, SETTINGS_H)
+	s:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 10,
+		insets = { left = 2, right = 2, top = 2, bottom = 2 },
+	})
+	s:SetBackdropColor(0.06, 0.08, 0.12, 0.97)
+	s:SetBackdropBorderColor(0.35, 0.65, 0.85, 0.95)
+	s:SetFrameStrata("DIALOG")
+	s:SetClampedToScreen(true)
+	s:EnableMouse(true)
+	s:Hide()
+
+	local title = s:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	title:SetPoint("TOPLEFT", 12, -10)
+	title:SetTextColor(0.55, 0.85, 1)
+	title:SetText("Options")
+
+	local close = CreateFrame("Button", nil, s, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", 2, 2)
+	close:SetScript("OnClick", function()
+		s:Hide()
+	end)
+
+	local y = -32
+	for _, def in ipairs(COL_DEFS) do
+		local cb = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
+		cb:SetPoint("TOPLEFT", 10, y)
+		cb:SetChecked(ColVisible(def.key))
+		local label = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+		label:SetText(def.label)
+		cb:SetScript("OnClick", function(self)
+			EnsureDB()
+			db.cols[def.key] = self:GetChecked() and true or false
+			if ui and ui:IsShown() then
+				LayoutColumns()
+				RefreshUI("questie")
+			end
+		end)
+		y = y - 24
+	end
+
+	local chain = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
+	chain:SetPoint("TOPLEFT", 10, y - 4)
+	chain:SetChecked(db.chain ~= false)
+	local chainLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	chainLabel:SetPoint("LEFT", chain, "RIGHT", 2, 0)
+	chainLabel:SetText("Chained path")
+	chain:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.chain = self:GetChecked() and true or false
+		if parent.OnRefresh then parent.OnRefresh() end
+	end)
+	chain:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Chained path", 1, 1, 1)
+		GameTooltip:AddLine("Orders stops from the previous one, so nearby walk legs stay together instead of ranking everything only from you.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	chain:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.chain = chain
+
+	y = y - 28
+	local arrowCb = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
+	arrowCb:SetPoint("TOPLEFT", 10, y - 4)
+	arrowCb:SetChecked(db.setArrow ~= false)
+	local arrowLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	arrowLabel:SetPoint("LEFT", arrowCb, "RIGHT", 2, 0)
+	arrowLabel:SetText("TomTom waypoints")
+	arrowCb:SetScript("OnClick", function(self)
+		SetWaypointsEnabled(self:GetChecked() and true or false, false)
+	end)
+	arrowCb:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("TomTom waypoints", 1, 1, 1)
+		GameTooltip:AddLine("Off: Quest Route stops writing TomTom so you can do a side task with your own arrow.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("On: arrow follows the route (and combat on-task).", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	arrowCb:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.arrowCb = arrowCb
+
+	y = y - 28
+	local pinSticky = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
+	pinSticky:SetPoint("TOPLEFT", 10, y - 4)
+	pinSticky:SetChecked(db.pinSticky ~= false)
+	local pinLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	pinLabel:SetPoint("LEFT", pinSticky, "RIGHT", 2, 0)
+	pinLabel:SetText("Pin overrides auto")
+	pinSticky:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.pinSticky = self:GetChecked() and true or false
+		if db.pinSticky then
+			Print("pin sticky — row pick keeps the arrow through quest updates")
+		else
+			Print("pin soft — quest updates return the arrow to #1")
+			if arrowManual then
+				ClearManualPin(true)
+			end
+		end
+		UpdatePinChrome()
+	end)
+	pinSticky:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Pin overrides auto", 1, 1, 1)
+		GameTooltip:AddLine("On: right-click a row and that destination sticks until you clear it or finish the quest.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off: a row pick is temporary — the next quest update puts the arrow back on #1.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Clear a pin: right-click the amber row again, or press Auto.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	pinSticky:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.pinSticky = pinSticky
+
+	y = y - 28
+	local lootTotal = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
+	lootTotal:SetPoint("TOPLEFT", 10, y - 4)
+	lootTotal:SetChecked(db.lootStackTotal == true)
+	local lootLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	lootLabel:SetPoint("LEFT", lootTotal, "RIGHT", 2, 0)
+	lootLabel:SetText("Loot stack totals")
+	lootTotal:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.lootStackTotal = self:GetChecked() and true or false
+		EnsureLootStackFilter()
+		Print("loot stack totals " .. (db.lootStackTotal and "on" or "off"))
+	end)
+	lootTotal:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Loot stack totals", 1, 1, 1)
+		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows how many you now hold — e.g. Silk Cloth x2 (47 total).", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off by default. Useful while farming quest reagents.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	lootTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.lootTotal = lootTotal
+
+	s:SetScript("OnShow", function()
+		EnsureDB()
+		chain:SetChecked(db.chain ~= false)
+		arrowCb:SetChecked(db.setArrow ~= false)
+		pinSticky:SetChecked(db.pinSticky ~= false)
+		lootTotal:SetChecked(db.lootStackTotal == true)
+	end)
+
+	settingsUI = s
+	return s
+end
+
+BuildUI = function()
+	if ui then return end
+	EnsureDB()
+	local f = CreateFrame("Frame", "QuestRouteFrame", UIParent, "BackdropTemplate")
+	f:SetSize(FrameWidthForCols(), 200)
+	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
+	f:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 12,
+		insets = { left = 3, right = 3, top = 3, bottom = 3 },
+	})
+	f:SetBackdropColor(0.05, 0.07, 0.11, 0.96)
+	f:SetBackdropBorderColor(0.35, 0.65, 0.85, 0.95)
+	f:EnableMouse(true)
+	f:SetMovable(true)
+	f:RegisterForDrag("LeftButton")
+	f:SetScript("OnDragStart", f.StartMoving)
+	f:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local point, _, rel, x, y = self:GetPoint(1)
+		db.point, db.rel, db.x, db.y = point, rel, x, y
+	end)
+	f:SetFrameStrata("HIGH")
+	f:SetClampedToScreen(true)
+	f:Hide()
+	-- Mark open while visible; never clear here (unload OnHide would break restore)
+	f:HookScript("OnShow", function()
+		EnsureDB()
+		db.shown = true
+	end)
+
+	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	title:SetPoint("TOPLEFT", 14, -10)
+	title:SetTextColor(0.55, 0.85, 1)
+	title:SetText("Quest Route")
+	f.title = title
+
+	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -1)
+	sub:SetPoint("RIGHT", -36, 0)
+	sub:SetJustifyH("LEFT")
+	f.sub = sub
+
+	local focusBanner = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	focusBanner:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -2)
+	focusBanner:SetPoint("RIGHT", -36, 0)
+	focusBanner:SetJustifyH("LEFT")
+	focusBanner:SetTextColor(0.45, 1, 0.8)
+	focusBanner:Hide()
+	f.focusBanner = focusBanner
+
+	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+	close:SetPoint("TOPRIGHT", 2, 2)
+	close:SetScript("OnClick", function()
+		HideRoute()
+	end)
+
+	-- Options gear — left of close (close's hitbox is ~32px; keep clear of it)
+	local optsBtn = CreateFrame("Button", nil, f)
+	optsBtn:SetSize(24, 24)
+	optsBtn:SetPoint("TOPRIGHT", -28, -4)
+	optsBtn:EnableMouse(true)
+	optsBtn:RegisterForClicks("LeftButtonUp")
+	optsBtn:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
+	local optsTex = optsBtn:CreateTexture(nil, "ARTWORK")
+	optsTex:SetAllPoints()
+	optsTex:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+	optsBtn.icon = optsTex
+	local optsHi = optsBtn:CreateTexture(nil, "HIGHLIGHT")
+	optsHi:SetAllPoints()
+	optsHi:SetTexture("Interface\\Buttons\\UI-Common-MouseHilight")
+	optsHi:SetBlendMode("ADD")
+	optsBtn:SetScript("OnClick", function()
+		ToggleSettings()
+	end)
+	optsBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Options", 1, 1, 1)
+		GameTooltip:AddLine("Columns, pathing, waypoints, and loot stack totals.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	optsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	f.optsBtn = optsBtn
+
+	local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	refresh:SetSize(70, 22)
+	refresh:SetPoint("BOTTOMRIGHT", -12, 8)
+	refresh:SetText("Refresh")
+	refresh:SetScript("OnClick", function()
+		if f.OnRefresh then f.OnRefresh() end
+	end)
+	f.refresh = refresh
+
+	local autoBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	autoBtn:SetSize(50, 22)
+	autoBtn:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
+	autoBtn:SetText("Auto")
+	autoBtn:SetScript("OnClick", function()
+		ClearManualPin(false)
+	end)
+	autoBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Return to auto", 1, 1, 1)
+		GameTooltip:AddLine("Clears a manual row pin and puts the TomTom arrow back on route #1.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	autoBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	autoBtn:Disable()
+	f.autoBtn = autoBtn
+
+	local arrowBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	arrowBtn:SetSize(58, 22)
+	arrowBtn:SetPoint("RIGHT", autoBtn, "LEFT", -6, 0)
+	arrowBtn:SetText(WaypointsEnabled() and "Arrow" or "Paused")
+	arrowBtn:SetScript("OnClick", function()
+		SetWaypointsEnabled(not WaypointsEnabled(), false)
+		if settingsUI and settingsUI.arrowCb then
+			settingsUI.arrowCb:SetChecked(WaypointsEnabled())
+		end
+	end)
+	arrowBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("TomTom waypoints", 1, 1, 1)
+		if WaypointsEnabled() then
+			GameTooltip:AddLine("Click to pause — Quest Route stops writing TomTom so you can do a side task.", 0.8, 0.8, 0.8, true)
+		else
+			GameTooltip:AddLine("Click to resume — arrow follows the route again.", 0.8, 0.8, 0.8, true)
+		end
+		GameTooltip:Show()
+	end)
+	arrowBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	f.arrowBtn = arrowBtn
+
+	local hint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	hint:SetPoint("BOTTOMLEFT", 14, 12)
+	hint:SetPoint("RIGHT", arrowBtn, "LEFT", -8, 0)
+	hint:SetJustifyH("LEFT")
+	hint:SetText("Click = details  ·  Right-click = pin  ·  ↑ / Prio = promote")
+	f.hint = hint
+
+	local header = CreateFrame("Frame", nil, f)
+	header:SetPoint("TOPLEFT", 10, -58)
+	header:SetPoint("TOPRIGHT", -10, -58)
+	header:SetHeight(HEADER_H)
+	local hBg = header:CreateTexture(nil, "BACKGROUND")
+	hBg:SetAllPoints()
+	hBg:SetColorTexture(0.12, 0.18, 0.26, 0.95)
+
+	local hNum = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	hNum:SetPoint("LEFT", COL.pad, 0)
+	hNum:SetWidth(COL.numW)
+	hNum:SetJustifyH("CENTER")
+	hNum:SetTextColor(0.55, 0.7, 0.85)
+	hNum:SetText("#")
+
+	local hQuest = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	hQuest:SetPoint("LEFT", COL.questLeft, 0)
+	hQuest:SetTextColor(0.55, 0.7, 0.85)
+	hQuest:SetText("Quest")
+
+	f.header = header
+	f.headerLabels = {}
+	f.rows = {}
+
+	local function MakeText(parent, template, justify, r, g, b)
+		local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+		fs:SetJustifyH(justify or "LEFT")
+		fs:SetWordWrap(false)
+		if r then fs:SetTextColor(r, g, b) end
+		return fs
+	end
+
+	for i = 1, MAX_ROWS do
+		local btn = CreateFrame("Button", nil, f)
+		btn:SetHeight(ROW_H - 1)
+		btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
+		btn:SetPoint("TOPRIGHT", -10, -58 - HEADER_H - (i - 1) * ROW_H)
+
+		local bg = btn:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		btn.bg = bg
+
+		btn.num = MakeText(btn, "GameFontNormal", "CENTER", 0.55, 0.85, 1)
+		btn.num:SetPoint("LEFT", COL.pad, 0)
+		btn.num:SetWidth(COL.numW)
+
+		btn.quest = MakeText(btn, "GameFontHighlight", "LEFT")
+		btn.quest:SetPoint("LEFT", COL.questLeft, 0)
+
+		btn.cells = {}
+		for _, def in ipairs(COL_DEFS) do
+			local cell = {}
+			if def.key == "item" then
+				local itemHit = CreateFrame("Button", nil, btn)
+				itemHit:SetSize(22, 22)
+				itemHit:EnableMouse(true)
+				itemHit:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+				itemHit:SetFrameLevel((btn:GetFrameLevel() or 1) + 6)
+				local icon = itemHit:CreateTexture(nil, "ARTWORK")
+				icon:SetSize(18, 18)
+				icon:SetPoint("CENTER")
+				icon:Hide()
+				cell.btn = itemHit
+				cell.icon = icon
+				cell.empty = MakeText(btn, "GameFontDisableSmall", "CENTER")
+				cell.empty:SetText("—")
+				itemHit:SetScript("OnClick", function(self, button)
+					local row = self.row or (self:GetParent() and self:GetParent().row)
+					if not row then return end
+					-- Item cell: open/keep details popped (don't yank TomTom for a reward peek)
+					ShowQuestDetails(row, { noArrow = true })
+					if detailUI then
+						detailUI:Show()
+						detailUI:Raise()
+					end
+				end)
+				itemHit:SetScript("OnEnter", function(self)
+					local row = self.row
+					GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+					if self.itemId then
+						if self.itemLink then
+							GameTooltip:SetHyperlink(self.itemLink)
+						elseif GameTooltip.SetItemByID then
+							GameTooltip:SetItemByID(self.itemId)
+						else
+							GameTooltip:SetText(self.itemName or ("Item #" .. tostring(self.itemId)), 1, 1, 1)
+						end
+						GameTooltip:AddLine(" ")
+						GameTooltip:AddLine("Click: open quest details (stays open)", 0.55, 0.85, 1)
+					elseif row then
+						GameTooltip:SetText(row.title or "Quest", 1, 1, 1)
+						GameTooltip:AddLine("No item reward cached", 0.7, 0.7, 0.7)
+						GameTooltip:AddLine("Click: open quest details", 0.55, 0.85, 1)
+					end
+					GameTooltip:Show()
+				end)
+				itemHit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			elseif def.key == "prio" then
+				local prioBtn = CreateFrame("Button", nil, btn)
+				prioBtn:SetSize(32, 22)
+				prioBtn:EnableMouse(true)
+				prioBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+				prioBtn:SetFrameLevel((btn:GetFrameLevel() or 1) + 5)
+				local bg = prioBtn:CreateTexture(nil, "BACKGROUND")
+				bg:SetAllPoints()
+				bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+				local label = prioBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+				label:SetPoint("CENTER")
+				label:SetText("↑")
+				label:SetTextColor(0.45, 0.5, 0.55)
+				prioBtn:SetScript("OnClick", function(self, button)
+					local row = self.row or (self:GetParent() and self:GetParent().row)
+					if not row then
+						Print("can't promote — refresh the route list first")
+						return
+					end
+					ApplyPriorityClick(row, button)
+				end)
+				prioBtn:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					GameTooltip:SetText("Priority", 0.55, 1, 0.75)
+					GameTooltip:AddLine("Click: promote (first click = do next).", 0.8, 0.8, 0.8, true)
+					GameTooltip:AddLine("Shift+click: force #1 priority.", 0.8, 0.8, 0.8, true)
+					GameTooltip:AddLine("Right-click: demote one step (clears when last).", 0.8, 0.8, 0.8, true)
+					GameTooltip:AddLine("Shift+right-click: clear priority.", 0.8, 0.8, 0.8, true)
+					GameTooltip:Show()
+				end)
+				prioBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				cell.btn = prioBtn
+				cell.bg = bg
+				cell.label = label
+			elseif def.key == "hard" or def.key == "skip" then
+				local markBtn = CreateFrame("Button", nil, btn)
+				markBtn:SetSize(32, 22)
+				markBtn:EnableMouse(true)
+				markBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+				markBtn:SetFrameLevel((btn:GetFrameLevel() or 1) + 5)
+				local bg = markBtn:CreateTexture(nil, "BACKGROUND")
+				bg:SetAllPoints()
+				bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+				local label = markBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+				label:SetPoint("CENTER")
+				label:SetText(def.key == "hard" and "H" or "S")
+				label:SetTextColor(0.45, 0.5, 0.55)
+				markBtn.markKind = def.mark
+				markBtn:SetScript("OnClick", function(self, button)
+					local row = self.row or (self:GetParent() and self:GetParent().row)
+					if not row then
+						Print("can't mark — refresh the route list first")
+						return
+					end
+					ApplyQuestMarkToggle(row, self.markKind or def.mark)
+				end)
+				markBtn:SetScript("OnEnter", function(self)
+					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					if def.mark == "hard" then
+						GameTooltip:SetText("Too hard", 1, 0.55, 0.4)
+						GameTooltip:AddLine("Opens a choice: Abandon (off your map) or Hide from the route only.", 0.8, 0.8, 0.8, true)
+					else
+						GameTooltip:SetText("Skip", 1, 0.9, 0.45)
+						GameTooltip:AddLine("Hide from the route but keep it in your quest log.", 0.8, 0.8, 0.8, true)
+					end
+					GameTooltip:Show()
+				end)
+				markBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				cell.btn = markBtn
+				cell.bg = bg
+				cell.label = label
+			else
+				cell.text = MakeText(btn, "GameFontHighlightSmall", def.justify)
+				if def.key == "xp" then cell.text:SetTextColor(0.55, 0.95, 0.55) end
+				if def.key == "gold" then cell.text:SetTextColor(1, 0.85, 0.25) end
+				if def.key == "lv" then cell.text:SetTextColor(0.75, 0.75, 0.8) end
+			end
+			btn.cells[def.key] = cell
+		end
+
+		btn:SetScript("OnEnter", function(self)
+			if self.index == 1 then
+				self.bg:SetColorTexture(0.18, 0.35, 0.28, 0.95)
+			else
+				self.bg:SetColorTexture(0.16, 0.20, 0.28, 0.92)
+			end
+			local r = self.row
+			if not r then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:AddLine(r.title or "Quest", 1, 1, 1)
+			local pinned = arrowManual and r.id and lastArrowQuestId and r.id == lastArrowQuestId
+			if pinned then
+				GameTooltip:AddLine("Pinned · Right-click again to return to auto #1", 1, 0.85, 0.4)
+			else
+				GameTooltip:AddLine("Click: details  ·  Right-click: pin arrow", 0.6, 0.85, 1)
+			end
+			GameTooltip:AddLine("Prio (↑) = promote  ·  Hard (H) / Skip (S) = shelve", 0.75, 0.75, 0.8)
+			if r.priority then
+				GameTooltip:AddLine("Manual priority P" .. tostring(r.priority) .. " — done before auto pathing", 0.45, 1, 0.7)
+			end
+			if r.mark == "hard" then
+				GameTooltip:AddLine("Shelved: too hard (click H again, or +" .. HARD_CLEAR_LEVELS .. " levels)", 1, 0.5, 0.4)
+			elseif r.mark == "skip" then
+				GameTooltip:AddLine("Shelved: skipped (click S again to restore)", 1, 0.9, 0.45)
+			end
+			if r.zoneName or r.targetName then
+				GameTooltip:AddLine((r.zoneName or "") .. (r.targetName and (" · " .. r.targetName) or ""), 0.7, 0.7, 0.75)
+			end
+			if r.turnIn then
+				GameTooltip:AddLine("Ready to turn in", 0.4, 1, 0.4)
+			end
+			if r.difficulty and (r.difficulty.severity or 0) > 0 then
+				local sev = r.difficulty.severity
+				local cR, cG, cB = 1, 0.85, 0.35
+				if sev >= 3 then cR, cG, cB = 1, 0.4, 0.35
+				elseif sev == 2 then cR, cG, cB = 1, 0.55, 0.3 end
+				GameTooltip:AddLine(r.difficulty.reason or "Hard for your level", cR, cG, cB)
+			end
+			GameTooltip:AddLine(" ")
+			if r.fromYouYards then
+				GameTooltip:AddDoubleLine("From you", YardsText(r.fromYouYards) .. " yd", 0.7, 0.7, 0.7, 0.55, 0.95, 0.75)
+			end
+			if r.legIndex and r.legIndex > 1 and r.dist then
+				GameTooltip:AddDoubleLine("Next leg (chain)", YardsText(r.dist) .. " yd", 0.7, 0.7, 0.7, 0.7, 0.85, 1)
+			end
+			GameTooltip:AddDoubleLine("XP", FormatXP(r.xp), 0.7, 0.7, 0.7, 0.5, 1, 0.5)
+			GameTooltip:AddDoubleLine("Gold", FormatMoney(r.money), 0.7, 0.7, 0.7, 1, 0.85, 0.25)
+			if r.hasItem then
+				local label = r.itemChoice and "Choice item" or "Reward item"
+				GameTooltip:AddDoubleLine(label, r.itemName or ("item " .. tostring(r.itemId or "?")), 0.7, 0.7, 0.7, 0.9, 0.85, 1)
+			end
+			if r.walkYards then
+				GameTooltip:AddDoubleLine("Walk", YardsText(r.walkYards) .. " yd", 0.7, 0.7, 0.7, 0.8, 0.8, 0.8)
+			end
+			if r.flyYards then
+				GameTooltip:AddDoubleLine("Fly", YardsText(r.flyYards) .. " equiv." .. (r.travelVia and (" · " .. r.travelVia) or ""), 0.7, 0.7, 0.7, 0.5, 0.9, 0.6)
+			elseif QuestRouteFlight and QuestRouteFlight.LearnedCount() == 0 then
+				GameTooltip:AddLine("Open a flight master to teach flight points", 1, 0.85, 0.4)
+			end
+			if (r.cluster or 0) > 0 then
+				GameTooltip:AddLine(
+					string.format("Cluster: %d other quest(s) nearby — preferred pack", r.cluster),
+					0.55, 0.9, 0.65
+				)
+			end
+			GameTooltip:Show()
+		end)
+		btn:SetScript("OnLeave", function(self)
+			if self.row then PaintRow(self, self.index, self.row) end
+			GameTooltip:Hide()
+		end)
+		btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		btn:EnableMouse(true)
+		btn:SetScript("OnClick", function(self, button)
+			if not self.row then return end
+			if button == "RightButton" then
+				-- Toggle: pin this row, or clear pin if it's already selected
+				if arrowManual and lastArrowQuestId and self.row.id == lastArrowQuestId then
+					ClearManualPin(false)
+				else
+					SetArrow(self.row, false, true, true)
+					UpdatePinChrome()
+				end
+			else
+				ShowQuestDetails(self.row)
+			end
+		end)
+
+		btn:Hide()
+		f.rows[i] = btn
+	end
+
+	BuildSettings(f)
+	BuildDetailPanel()
+	ui = f
+	LayoutColumns()
+end
+
+HideRoute = function()
+	EnsureDB()
+	db.shown = false
+	if ui then ui:Hide() end
+	if settingsUI then settingsUI:Hide() end
+	HideQuestDetails()
+end
+
+--- Persist whether the list was open — call on logout/reload before SV flush.
+--- Do not clear shown from OnHide (frame hide during unload would wipe it).
+local function SyncShownForSave()
+	EnsureDB()
+	if ui and ui:IsShown() then
+		db.shown = true
+	end
+end
+
+--- Rebuild route into lastRoute without forcing the window open.
+local function RebuildRouteQuiet()
+	EnsureDB()
+	local rows = BuildRoute()
+	lastRoute = rows or {}
+	return lastRoute
+end
+
+--- setArrow: true = set arrow, false = list only, "auto" = quiet retarget, "restore" = reopen after reload (no chat spam)
+ShowRoute = function(setArrow)
+	EnsureDB()
+	BuildUI()
+	db.shown = true
+	local restoring = setArrow == "restore"
+	if Questie and not QuestieReady() and not restoring then
+		Print("Questie is still loading — try again in a few seconds")
+	end
+	local rows, mode = BuildRoute()
+	lastRoute = rows or {}
+	local waitingCoords = mode == "taxi" or mode == "no-coords" or WaitingOnCoords()
+	if #lastRoute == 0 then
+		-- Flying without coords is expected — don't treat it as a failure.
+		if not restoring and not waitingCoords then
+			Print("no quests to route (empty log, or Questie has no coords yet)")
+		end
+		if ui then
+			if waitingCoords then
+				ui.sub:SetText(PlayerOnTaxi()
+					and "on flight path — route pauses until you land"
+					or "no map position yet — will retry when coords return")
+			else
+				ui.sub:SetText("no quests to route")
+			end
+			for i = 1, MAX_ROWS do PaintRow(ui.rows[i], i, nil) end
+			ui:Show()
+			UpdatePinChrome()
+		end
+		if WaypointsEnabled() and not waitingCoords then
+			SyncWaypointAfterRoute()
+		end
+		return
+	end
+
+	RefreshUI(mode)
+
+	if db.chat and not restoring and not waitingCoords then
+		local n = math.min(db.topN or 8, #lastRoute)
+		Print(string.format("suggested order (%s) — top %d of %d:", tostring(mode), n, #lastRoute))
+		for i = 1, n do
+			Print(FormatChatRow(i, lastRoute[i]))
+		end
+	end
+
+	SanitizeArrowState()
+	if waitingCoords then
+		-- Don't invent TomTom pins from bad/missing self-position mid-flight.
+		UpdatePinChrome()
+	elseif not WaypointsEnabled() then
+		-- List only — leave TomTom alone for side tasks
+		UpdatePinChrome()
+	elseif setArrow == "auto" then
+		-- Pathing may have reordered; follow #1 unless user manually pinned
+		SyncWaypointAfterRoute(false)
+	elseif setArrow == "restore" then
+		SyncWaypointAfterRoute(true)
+	elseif setArrow ~= false then
+		-- /route and Refresh: always put arrow on first active (not Hard/Skip) stop
+		arrowManual = false
+		ForgetArrowState()
+		local first = FirstActiveRouteRow()
+		if first then
+			SetArrow(first, false, true, false)
+		else
+			ClearArrow()
+			Print("all quests are Hard/Skip — unmark one to path again")
+		end
+	else
+		SyncWaypointAfterRoute(false)
+	end
+	RefreshOpenQuestDetails()
+	EvaluateCombatFocus()
+end
+
+-- Wire refresh after ShowRoute exists
+EnsureRefreshHook = function()
+	BuildUI()
+	ui.OnRefresh = function()
+		arrowManual = false
+		SanitizeArrowState()
+		if WaypointsEnabled() then
+			ForgetArrowState()
+			ShowRoute(true)
+		else
+			ShowRoute(false)
+		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Auto-refresh when the quest log changes (turn-in / accept / abandon / progress)
+-- ---------------------------------------------------------------------------
+
+local refreshPending = false
+local questieHooked = false
+
+local function UIIsOpen()
+	return ui and ui:IsShown()
+end
+
+local function DetailsIsOpen()
+	return detailUI and detailUI:IsShown() and detailUI.row and detailUI.row.id
+end
+
+local function HasLiveWaypoint()
+	return lastWaypoint ~= nil or lastArrowQuestId ~= nil
+end
+
+--- Debounced refresh so a turn-in (many events) only rebuilds once, after Questie catches up.
+--- Also runs when the window is closed if we still own a TomTom pin (so completed quests don't keep a stale arrow).
+--- Open details alone still refresh so objective counts / % stay live.
+local function ScheduleAutoRefresh(reason)
+	EnsureDB()
+	if not db.autoRefresh then return end
+	if not UIIsOpen() and not DetailsIsOpen() and not HasLiveWaypoint() and not db.setArrow then return end
+	if refreshPending then return end
+	refreshPending = true
+	local delay = 0.75
+	if reason == "QUEST_TURNED_IN" or reason == "QUEST_REMOVED" or reason == "QUEST_COMPLETE" then
+		delay = 1.1 -- Questie needs a beat to drop finished quests
+	end
+	if C_Timer and C_Timer.After then
+		C_Timer.After(delay, function()
+			refreshPending = false
+			if not db.autoRefresh then return end
+			if UIIsOpen() then
+				ShowRoute("auto")
+			else
+				RebuildRouteQuiet()
+				RefreshOpenQuestDetails()
+				SyncWaypointAfterRoute()
+			end
+		end)
+	else
+		refreshPending = false
+		if UIIsOpen() then
+			ShowRoute("auto")
+		else
+			RebuildRouteQuiet()
+			RefreshOpenQuestDetails()
+			SyncWaypointAfterRoute()
+		end
+	end
+end
+
+local function HookQuestieUpdates()
+	if questieHooked then return end
+	if not (Questie and Questie.API and Questie.API.RegisterForQuestUpdates) then return end
+	local ok = pcall(function()
+		Questie.API.RegisterForQuestUpdates(function(_questId, _objectiveIndex, _reason)
+			ScheduleAutoRefresh("questie")
+		end)
+	end)
+	if ok then questieHooked = true end
+end
+
+-- ---------------------------------------------------------------------------
+-- Events / slash
+-- ---------------------------------------------------------------------------
+
+local frame = CreateFrame("Frame")
+frame:RegisterEvent("ADDON_LOADED")
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("PLAYER_LOGOUT")
+frame:RegisterEvent("QUEST_TURNED_IN")
+frame:RegisterEvent("QUEST_ACCEPTED")
+frame:RegisterEvent("QUEST_REMOVED")
+frame:RegisterEvent("QUEST_COMPLETE")
+frame:RegisterEvent("UNIT_QUEST_LOG_CHANGED")
+frame:RegisterEvent("TAXIMAP_OPENED")
+frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+frame:RegisterEvent("PLAYER_REGEN_DISABLED")
+frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+frame:RegisterEvent("PLAYER_CONTROL_GAINED")
+frame:RegisterEvent("PLAYER_CONTROL_LOST")
+pcall(function() frame:RegisterEvent("QUEST_LOG_UPDATE") end)
+pcall(function() frame:RegisterUnitEvent("UNIT_TARGET", "player") end)
+pcall(function() frame:RegisterEvent("PLAYER_LEAVING_WORLD") end)
+
+local restoreTried = false
+
+local function RestoreWindow()
+	EnsureDB()
+	if not db.shown then return end
+	if ui and ui:IsShown() then return end
+	ShowRoute("restore")
+end
+
+local function ScheduleRestore()
+	EnsureDB()
+	if not db.shown then return end
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0.5, RestoreWindow)
+		C_Timer.After(1.5, RestoreWindow)
+		C_Timer.After(3.0, RestoreWindow)
+	else
+		RestoreWindow()
+	end
+end
+
+frame:SetScript("OnEvent", function(_, event, arg1)
+	if event == "ADDON_LOADED" then
+		if arg1 == ADDON then
+			EnsureDB()
+		elseif arg1 == "TomTom" then
+			EnsureTomTomYieldHook()
+		end
+		return
+	end
+	if event == "PLAYER_LOGOUT" or event == "PLAYER_LEAVING_WORLD" then
+		SyncShownForSave()
+		return
+	end
+	if event == "PLAYER_LOGIN" then
+		EnsureDB()
+		EnsureRefreshHook()
+		EnsureLootStackFilter()
+		EnsureTomTomYieldHook()
+		if Questie and Questie.API and Questie.API.RegisterOnReady then
+			pcall(function()
+				Questie.API.RegisterOnReady(function()
+					HookQuestieUpdates()
+					RestoreWindow()
+				end)
+			end)
+		end
+		HookQuestieUpdates()
+		local nFly = QuestRouteFlight and QuestRouteFlight.LearnedCount() or 0
+		if QuestieReady() then
+			Print(string.format("loaded · /route · %d flight points", nFly))
+		else
+			Print("loaded · /route · waiting for Questie")
+		end
+		ScheduleRestore()
+		return
+	end
+	if event == "PLAYER_ENTERING_WORLD" then
+		if not restoreTried then
+			restoreTried = true
+			ScheduleRestore()
+		end
+		return
+	end
+	if event == "PLAYER_CONTROL_LOST" then
+		-- Taxi takeoff: coords often vanish — soft refresh so the UI explains itself
+		if UIIsOpen() or db.shown then
+			ScheduleAutoRefresh("taxi_start")
+		end
+		return
+	end
+	if event == "PLAYER_CONTROL_GAINED" then
+		-- Landed (or regained control): coords return — rebuild real distances
+		if UIIsOpen() or db.shown or HasLiveWaypoint() then
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0.4, function()
+					ScheduleAutoRefresh("landed")
+				end)
+				C_Timer.After(1.2, function()
+					ScheduleAutoRefresh("landed")
+				end)
+			else
+				ScheduleAutoRefresh("landed")
+			end
+		end
+		return
+	end
+	if event == "PLAYER_TARGET_CHANGED" or event == "UNIT_TARGET" or event == "PLAYER_REGEN_DISABLED" then
+		EvaluateCombatFocus()
+		return
+	end
+	if event == "PLAYER_REGEN_ENABLED" then
+		-- Fight over — clear focus shortly, then refresh progress
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0.6, function()
+				ClearCombatFocus(false)
+				ScheduleAutoRefresh("combat_end")
+			end)
+		else
+			ClearCombatFocus(false)
+			ScheduleAutoRefresh("combat_end")
+		end
+		return
+	end
+	if event == "TAXIMAP_OPENED" then
+		-- Classic often fires this twice per open; only announce real new FPs
+		local now = (GetTime and GetTime()) or 0
+		if (now - (lastTaxiLearnAt or 0)) < 2.5 then
+			return
+		end
+		lastTaxiLearnAt = now
+		if QuestRouteFlight and QuestRouteFlight.LearnFromTaxiMap then
+			local newly = QuestRouteFlight.LearnFromTaxiMap()
+			if newly and newly > 0 then
+				Print(string.format("learned %d new flight point(s) · total %d", newly, QuestRouteFlight.LearnedCount()))
+				ScheduleAutoRefresh("taxi")
+			end
+		end
+		return
+	end
+	if event == "UNIT_QUEST_LOG_CHANGED" and arg1 ~= "player" then
+		return
+	end
+	-- Don't yank the route mid-fight on a matched pack
+	if combatFocus.questId and UnitAffectingCombat("player") then
+		if event == "QUEST_LOG_UPDATE" or event == "UNIT_QUEST_LOG_CHANGED" then
+			-- progress tick is fine; keep focus, light refresh only
+			EvaluateCombatFocus()
+			return
+		end
+	end
+	-- Quest log events while the window is open
+	if event == "QUEST_TURNED_IN"
+		or event == "QUEST_ACCEPTED"
+		or event == "QUEST_REMOVED"
+		or event == "QUEST_COMPLETE"
+		or event == "UNIT_QUEST_LOG_CHANGED"
+		or event == "QUEST_LOG_UPDATE"
+	then
+		ScheduleAutoRefresh(event)
+	end
+end)
+
+local function Help()
+	Print("/route — open list, refresh order, arrow on #1")
+	Print("/route list — refresh UI without moving the arrow")
+	Print("/route go [n] — pin arrow to row n   ·  /route unpin — back to auto")
+	Print("/route pin sticky|soft — keep row pick, or let updates retarget #1")
+	Print("/route top <n> · /route flights · /route options · /route reset")
+	Print("/route arrow on|off — pause/resume TomTom (or press Arrow on the panel)")
+	Print("/route auto|chain|chat on|off — toggles")
+	Print("UI: Arrow = waypoints · H/S = Hard/Skip · click = details · right-click = pin")
+end
+
+SLASH_QUESTROUTE1 = "/route"
+SLASH_QUESTROUTE2 = "/qr"
+SLASH_QUESTROUTE3 = "/questroute"
+SlashCmdList.QUESTROUTE = function(msg)
+	EnsureDB()
+	EnsureRefreshHook()
+	msg = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local cmd, rest = msg:match("^(%S+)%s*(.*)$")
+	cmd = cmd and cmd:lower() or ""
+
+	if cmd == "" then
+		ShowRoute(true)
+	elseif cmd == "list" then
+		ShowRoute(false)
+	elseif cmd == "go" then
+		if #lastRoute == 0 then ShowRoute(false) end
+		local n = tonumber(rest) or 1
+		local row = lastRoute[n]
+		if not row then
+			Print("no suggestion #" .. tostring(n) .. " — run /route first")
+			return
+		end
+		SetArrow(row, false, true, true)
+		UpdatePinChrome()
+	elseif cmd == "unpin" or cmd == "clearpin" then
+		ClearManualPin(false)
+	elseif cmd == "hard" or cmd == "skip" then
+		if #lastRoute == 0 then ShowRoute(false) end
+		local n = tonumber(rest) or 1
+		local row = lastRoute[n]
+		if not row then
+			Print("no suggestion #" .. tostring(n) .. " — run /route first")
+			return
+		end
+		ApplyQuestMarkToggle(row, cmd)
+	elseif cmd == "shelved" then
+		db.showShelved = not db.showShelved
+		Print("shelved rows " .. (db.showShelved and "shown" or "hidden"))
+		if #lastRoute > 0 then RefreshUI("questie") end
+	elseif cmd == "pin" then
+		local sub = (rest or ""):lower()
+		if sub == "sticky" or sub == "on" or sub == "override" then
+			db.pinSticky = true
+			Print("pin sticky — row pick overrides quest updates")
+		elseif sub == "soft" or sub == "off" or sub == "auto" then
+			db.pinSticky = false
+			Print("pin soft — quest updates override row pick")
+			if arrowManual then ClearManualPin(true) end
+		elseif sub == "clear" or sub == "unpin" then
+			ClearManualPin(false)
+		else
+			Print("pin is " .. (db.pinSticky ~= false and "sticky (row overrides auto)" or "soft (updates override row)"))
+			Print("usage: /route pin sticky|soft   or   /route unpin")
+		end
+		UpdatePinChrome()
+	elseif cmd == "top" then
+		local n = tonumber(rest)
+		if not n or n < 1 or n > MAX_ROWS then
+			Print("usage: /route top 8  (max " .. MAX_ROWS .. ")")
+			return
+		end
+		db.topN = n
+		Print("showing top " .. n)
+		if #lastRoute > 0 then RefreshUI("questie") end
+	elseif cmd == "arrow" or cmd == "wp" or cmd == "waypoints" then
+		local sub = (rest or ""):lower()
+		if sub == "on" then
+			SetWaypointsEnabled(true, false)
+		elseif sub == "off" or sub == "pause" then
+			SetWaypointsEnabled(false, false)
+		else
+			SetWaypointsEnabled(not WaypointsEnabled(), false)
+		end
+	elseif cmd == "auto" then
+		local sub = (rest or ""):lower()
+		if sub == "on" then db.autoRefresh = true
+		elseif sub == "off" then db.autoRefresh = false
+		else db.autoRefresh = not db.autoRefresh end
+		Print("auto refresh " .. (db.autoRefresh and "on" or "off"))
+	elseif cmd == "flights" or cmd == "fp" then
+		local n = QuestRouteFlight and QuestRouteFlight.LearnedCount() or 0
+		Print(string.format("%d learned flight point(s). Open a flight master map to teach more.", n))
+		if n == 0 then
+			Print("Until then, routes assume walking only.")
+		end
+	elseif cmd == "chat" then
+		local sub = (rest or ""):lower()
+		if sub == "on" then db.chat = true
+		elseif sub == "off" then db.chat = false
+		else db.chat = not db.chat end
+		Print("chat list " .. (db.chat and "on" or "off"))
+	elseif cmd == "chain" then
+		local sub = (rest or ""):lower()
+		if sub == "on" then db.chain = true
+		elseif sub == "off" then db.chain = false
+		else db.chain = not db.chain end
+		Print("chained path " .. (db.chain and "on" or "off"))
+		ShowRoute(false)
+	elseif cmd == "cols" or cmd == "columns" or cmd == "settings" or cmd == "options" then
+		BuildUI()
+		if not ui:IsShown() then ShowRoute(false) end
+		ToggleSettings()
+	elseif cmd == "reset" then
+		db.point, db.rel, db.x, db.y = "CENTER", "CENTER", 280, 80
+		if ui then
+			ui:ClearAllPoints()
+			ui:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
+		end
+		Print("window position reset")
+	elseif cmd == "help" or cmd == "?" then
+		Help()
+	else
+		Help()
+	end
+end

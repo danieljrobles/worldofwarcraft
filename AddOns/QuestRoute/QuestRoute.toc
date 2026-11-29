@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Quest Route
+## Notes: Smart quest order for Forever — Map button, elite difficulty, fly plans.
+## Author: Burro
+## Version: 1.8.21
+## OptionalDeps: Questie, QuestieDB, TomTom, AllTheThings
+## SavedVariables: QuestRouteDB
+
+FlightData.lua
+Flight.lua
+Core.lua
