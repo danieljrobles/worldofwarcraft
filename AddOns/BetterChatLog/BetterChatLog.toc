@@ -2,7 +2,7 @@
 ## Title: Better Chat Log
 ## Notes: Logs chat spam and ties "No player named..." lines to the addon that whispered that player.
 ## Author: Auto
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariables: BetterChatLogDB
 
 Core.lua

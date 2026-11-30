@@ -5,7 +5,7 @@
 ]]
 
 local ADDON = ...
-local PREFIX = "|cff66ccffBetterChatLog|r: "
+local PREFIX = "|cff2f6f8f▌|r|cff8fd0f0 BetterChatLog|r|cff555555 · |r"
 
 BetterChatLogDB = BetterChatLogDB or {}
 
@@ -26,7 +26,15 @@ local function EnsureDB()
 		BetterChatLogDB = {}
 	end
 	db = BetterChatLogDB
-	db.enabled = db.enabled ~= false
+	-- One-shot: old builds were on by default and spammed chat.
+	if db.quietDefault ~= true then
+		db.enabled = false
+		db.chatEcho = false
+		db.quietDefault = true
+	end
+	-- Opt-in: off until /bcl on
+	db.enabled = db.enabled == true
+	db.chatEcho = db.chatEcho == true -- live "No player … likely Addon" lines in chat
 	db.logSystem = db.logSystem ~= false
 	db.logWhispers = db.logWhispers ~= false
 	db.logAllChat = db.logAllChat == true
@@ -142,20 +150,24 @@ local function OnNotFound(text, playerRaw)
 		entry.kind = culprit.kind
 		entry.prefix = culprit.prefix
 		entry.whisperAge = string.format("%.2fs", GetTime() - culprit.t)
-		Print(string.format(
-			"No player |cffff6666%s|r — likely |cffffff00%s|r (%s%s)",
-			tostring(playerRaw),
-			tostring(culprit.addon),
-			tostring(culprit.kind),
-			culprit.prefix and ("/" .. culprit.prefix) or ""
-		))
+		if db.chatEcho then
+			Print(string.format(
+				"No player |cffff6666%s|r — likely |cffffff00%s|r (%s%s)",
+				tostring(playerRaw),
+				tostring(culprit.addon),
+				tostring(culprit.kind),
+				culprit.prefix and ("/" .. culprit.prefix) or ""
+			))
+		end
 	else
 		entry.addon = "unattributed"
-		Print(string.format(
-			"No player |cffff6666%s|r — no recent whisper matched (within %ds)",
-			tostring(playerRaw),
-			CORRELATE_WINDOW
-		))
+		if db.chatEcho then
+			Print(string.format(
+				"No player |cffff6666%s|r — no recent whisper matched (within %ds)",
+				tostring(playerRaw),
+				CORRELATE_WINDOW
+			))
+		end
 	end
 
 	AddEntry(entry)
@@ -247,12 +259,15 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		EnsureDB()
 		BuildNotFoundPattern()
 		HookSends()
-		Print(string.format(
-			"ready — /bcl help  |  not-found %d (attributed %d)  |  whispers tracked %d",
-			db.stats.notFound or 0,
-			db.stats.attributed or 0,
-			db.stats.whispers or 0
-		))
+		-- Stay quiet when disabled (default).
+		if db.enabled then
+			Print(string.format(
+				"ready — /bcl help  |  not-found %d (attributed %d)  |  whispers tracked %d",
+				db.stats.notFound or 0,
+				db.stats.attributed or 0,
+				db.stats.whispers or 0
+			))
+		end
 		return
 	end
 
@@ -302,7 +317,8 @@ local function CmdHelp()
 	Print("/bcl top — which addons caused the most not-found spam")
 	Print("/bcl dump — print a compact dump (also saved in SavedVariables)")
 	Print("/bcl clear — wipe the log")
-	Print("/bcl on|off — enable/disable logging")
+	Print("/bcl on|off — enable/disable logging (off by default)")
+	Print("/bcl echo on|off — print live not-found attribution in chat (off by default)")
 	Print("/bcl all on|off — also log normal chat (off by default)")
 	Print("Saved to: WTF\\Account\\...\\SavedVariables\\BetterChatLog.lua")
 end
@@ -310,8 +326,9 @@ end
 local function CmdStatus()
 	EnsureDB()
 	Print(string.format(
-		"enabled=%s  system=%s  whispers=%s  allChat=%s",
+		"enabled=%s  echo=%s  system=%s  whispers=%s  allChat=%s",
 		tostring(db.enabled),
+		tostring(db.chatEcho),
 		tostring(db.logSystem),
 		tostring(db.logWhispers),
 		tostring(db.logAllChat)
@@ -407,10 +424,21 @@ SlashCmdList.BETTERCHATLOG = function(msg)
 		CmdClear()
 	elseif cmd == "on" then
 		db.enabled = true
-		Print("logging on")
+		Print("logging on (silent unless /bcl echo on)")
 	elseif cmd == "off" then
 		db.enabled = false
 		Print("logging off")
+	elseif cmd == "echo" then
+		local sub = (rest or ""):lower()
+		if sub == "on" then
+			db.chatEcho = true
+			Print("chat echo on — not-found lines print live")
+		elseif sub == "off" then
+			db.chatEcho = false
+			Print("chat echo off")
+		else
+			Print("usage: /bcl echo on|off")
+		end
 	elseif cmd == "all" then
 		local sub = (rest or ""):lower()
 		if sub == "on" then

@@ -55,9 +55,11 @@ local FALLBACK = {
 	[1452] = { 53, 60 }, -- Winterspring
 }
 
-local GRID = 24
+local GRID = 48 -- finer grid so pockets follow spawn clusters (was 24; looked blocky/shifted)
 local BAND = 4 -- mob levels grouped 1-4, 5-8, ...
 local SAMPLE = 64 -- continent hit-test resolution; the zone shape, not its bounding box
+local CELL_MIN = 3 -- need this many mob samples in a cell before it counts
+local COMP_MIN = 4 -- drop tiny components (noise)
 
 local lines, labels, fills = {}, {}, {}
 local usedLines, usedLabels, usedFills = 0, 0, 0
@@ -72,12 +74,36 @@ local watch
 local acc = 0
 
 local function Enabled()
-	return type(QuestRouteDB) ~= "table" or QuestRouteDB.mapLevels ~= false
+	return type(QuestRouteDB) == "table" and QuestRouteDB.mapLevels == true
 end
 
 local function Canvas()
-	if not WorldMapFrame or not WorldMapFrame.GetCanvas then return nil end
-	return WorldMapFrame:GetCanvas()
+	if not WorldMapFrame then return nil end
+	-- Prefer the scroll child Blizzard pins use (same 0–1 space as Questie / TomTom).
+	if WorldMapFrame.ScrollContainer and WorldMapFrame.ScrollContainer.GetCanvas then
+		local c = WorldMapFrame.ScrollContainer:GetCanvas()
+		if c then return c end
+	end
+	if WorldMapFrame.GetCanvas then
+		return WorldMapFrame:GetCanvas()
+	end
+	return nil
+end
+
+--- Pixel size for 0–1 map coords. Prefer canvas API width when it differs from GetWidth.
+local function CanvasWH(canvas)
+	if not canvas then return nil end
+	local w, h = canvas:GetWidth(), canvas:GetHeight()
+	if WorldMapFrame and WorldMapFrame.ScrollContainer then
+		local sc = WorldMapFrame.ScrollContainer
+		if sc.GetCanvasScale and canvas.GetWidth then
+			-- Layout size is what SetPoint on the canvas expects for pin math.
+			w = canvas:GetWidth()
+			h = canvas:GetHeight()
+		end
+	end
+	if not w or w < 10 or not h or h < 10 then return nil end
+	return w, h
 end
 
 local function PlayerLevel()
@@ -151,8 +177,8 @@ local function HideUnused()
 end
 
 local function AddLine(canvas, x1, y1, x2, y2, r, g, b, width)
-	local cw, ch = canvas:GetWidth(), canvas:GetHeight()
-	if not cw or cw < 10 or not ch or ch < 10 then return end
+	local cw, ch = CanvasWH(canvas)
+	if not cw then return end
 	local px1, py1 = x1 * cw, -y1 * ch
 	local px2, py2 = x2 * cw, -y2 * ch
 	local dx, dy = px2 - px1, py2 - py1
@@ -182,8 +208,8 @@ local function AddLine(canvas, x1, y1, x2, y2, r, g, b, width)
 end
 
 local function AddLabel(canvas, x, y, text, r, g, b, size)
-	local cw, ch = canvas:GetWidth(), canvas:GetHeight()
-	if not cw or cw < 10 then return end
+	local cw, ch = CanvasWH(canvas)
+	if not cw then return end
 	usedLabels = usedLabels + 1
 	local frame = labels[usedLabels]
 	if not frame then
@@ -224,8 +250,8 @@ end
 
 --- One horizontal strip of a zone or mob pocket. No inset, so neighboring strips meet.
 local function AddSpan(canvas, minX, maxX, minY, maxY, r, g, b, alpha)
-	local cw, ch = canvas:GetWidth(), canvas:GetHeight()
-	if not cw or cw < 10 or not ch or ch < 10 then return end
+	local cw, ch = CanvasWH(canvas)
+	if not cw then return end
 	local w, h = (maxX - minX) * cw, (maxY - minY) * ch
 	if w < 1 or h < 1 then return end
 	usedFills = usedFills + 1
@@ -530,8 +556,45 @@ local function UiMapForArea(areaId)
 		local ok, id = pcall(function() return mod:GetUiMapIdByAreaId(areaId) end)
 		if ok and type(id) == "number" and id > 0 then mapped = id end
 	end
+	-- Forever: spawn keys are sometimes already uiMapIds
+	if not mapped and C_Map and C_Map.GetMapInfo then
+		local ok, info = pcall(C_Map.GetMapInfo, areaId)
+		if ok and type(info) == "table" then mapped = areaId end
+	end
 	areaToMap[areaId] = mapped or false
 	return mapped
+end
+
+--- Project a spawn (areaId + 0–1 xy) onto the map we're viewing. Subzone → parent via HBD.
+local function SpawnOnMap(areaId, x, y, mapID)
+	areaId = tonumber(areaId)
+	if not areaId or not x or not y or not mapID then return nil end
+	if x > 1.5 or y > 1.5 then
+		x, y = x / 100, y / 100
+	end
+	if x <= 0.001 or x >= 0.999 or y <= 0.001 or y >= 0.999 then return nil end
+
+	local mapped = UiMapForArea(areaId)
+	if not mapped then return nil end
+	if mapped == mapID then
+		return x, y
+	end
+
+	local HBD = QuestRouteFlight and QuestRouteFlight.GetHBD and QuestRouteFlight.GetHBD()
+	if not HBD then return nil end
+	local wx, wy, instance = HBD:GetWorldCoordinatesFromZone(x, y, mapped)
+	if not wx or not wy then return nil end
+	local mx, my
+	if HBD.GetZoneCoordinatesFromWorld then
+		mx, my = HBD:GetZoneCoordinatesFromWorld(wx, wy, instance, mapID)
+	elseif HBD.GetZoneCoordinatesFromWorldInstance then
+		mx, my = HBD:GetZoneCoordinatesFromWorldInstance(wx, wy, instance, mapID)
+	end
+	if type(mx) == "number" and type(my) == "number"
+		and mx > 0.001 and mx < 0.999 and my > 0.001 and my < 0.999 then
+		return mx, my
+	end
+	return nil
 end
 
 local function DrawHullComponent(canvas, cells, minL, maxL, player)
@@ -560,7 +623,7 @@ local function DrawBands(canvas, points)
 	for ix = 1, GRID do
 		for iy = 1, GRID do
 			local list = levels[ix] and levels[ix][iy]
-			if list and #list >= 2 then
+			if list and #list >= CELL_MIN then
 				table.sort(list)
 				local med = list[math.ceil(#list / 2)]
 				local lo, hi = med, med
@@ -578,9 +641,28 @@ local function DrawBands(canvas, points)
 		end
 	end
 
+	-- Erode lonely cells so thin bridges don't drag pockets off-center
+	local eroded = {}
+	for ix = 1, GRID do
+		for iy = 1, GRID do
+			if band[ix] and band[ix][iy] ~= nil then
+				local n = 0
+				if band[ix - 1] and band[ix - 1][iy] ~= nil then n = n + 1 end
+				if band[ix + 1] and band[ix + 1][iy] ~= nil then n = n + 1 end
+				if band[ix][iy - 1] ~= nil then n = n + 1 end
+				if band[ix][iy + 1] ~= nil then n = n + 1 end
+				if n >= 1 then
+					eroded[ix] = eroded[ix] or {}
+					eroded[ix][iy] = band[ix][iy]
+				end
+			end
+		end
+	end
+	band = eroded
+
 	local seen = {}
 	local components = {}
-	local function seenKey(ix, iy) return ix * 128 + iy end
+	local function seenKey(ix, iy) return ix * 256 + iy end
 	for ix = 1, GRID do
 		for iy = 1, GRID do
 			local b = band[ix] and band[ix][iy]
@@ -594,9 +676,11 @@ local function DrawBands(canvas, points)
 					local c = stack[#stack]
 					stack[#stack] = nil
 					cells[#cells + 1] = c
-					local span = levels[c[1]][c[2]]
-					if span.lo < lo then lo = span.lo end
-					if span.hi > hi then hi = span.hi end
+					local span = levels[c[1]] and levels[c[1]][c[2]]
+					if span then
+						if span.lo < lo then lo = span.lo end
+						if span.hi > hi then hi = span.hi end
+					end
 					local neighbors = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
 					for n = 1, 4 do
 						local nx, ny = c[1] + neighbors[n][1], c[2] + neighbors[n][2]
@@ -609,7 +693,7 @@ local function DrawBands(canvas, points)
 						end
 					end
 				end
-				if #cells >= 2 and hi >= lo then
+				if #cells >= COMP_MIN and hi >= lo then
 					components[#components + 1] = { cells = cells, min = lo, max = hi }
 				end
 			end
@@ -618,7 +702,7 @@ local function DrawBands(canvas, points)
 
 	table.sort(components, function(a, b) return #a.cells > #b.cells end)
 	local player = PlayerLevel()
-	local limit = math.min(#components, 10)
+	local limit = math.min(#components, 12)
 	for i = 1, limit do
 		local c = components[i]
 		DrawHullComponent(canvas, c.cells, c.min, c.max, player)
@@ -662,22 +746,23 @@ local function StartScan(mapID)
 				local rank = tonumber(Npc.Get(id, "rank")) or 0
 				if type(friendly) ~= "string" and minL and minL >= 1 and minL <= 63 and maxL and maxL >= 2 and rank < 3 then
 					local zoneID = Npc.Get(id, "zoneID")
-					if type(zoneID) ~= "number" or UiMapForArea(zoneID) == mapID then
+					-- Keep NPCs whose home zone is this map, or unknown (Forever keys vary).
+					local home = type(zoneID) == "number" and UiMapForArea(zoneID) or nil
+					if home == nil or home == mapID then
 						local spawns = Npc.Get(id, "spawns")
 						if type(spawns) == "table" then
 							local level = math.floor((minL + maxL) / 2 + 0.5)
 							for areaId, list in pairs(spawns) do
-								if UiMapForArea(areaId) == mapID and type(list) == "table" then
+								if type(list) == "table" then
 									for s = 1, #list do
 										local pt = list[s]
 										if type(pt) == "table" then
 											local x, y = tonumber(pt[1]), tonumber(pt[2])
-											if x and y then
-												if x > 1.5 or y > 1.5 then
-													x, y = x / 100, y / 100
-												end
-												if x > 0.01 and x < 0.99 and y > 0.01 and y < 0.99 and #points < 5000 then
-													points[#points + 1] = { x = x, y = y, level = level }
+											if x and y and #points < 5000 then
+												-- Remap subzone / mismatched area keys onto the viewed uiMap.
+												local mx, my = SpawnOnMap(areaId, x, y, mapID)
+												if mx and my then
+													points[#points + 1] = { x = mx, y = my, level = level }
 												end
 											end
 										end
@@ -791,6 +876,9 @@ function QuestRouteMapLevels.Pump()
 end
 
 function QuestRouteMapLevels.Refresh()
+	wipe(bandCache)
+	wipe(scanning)
+	wipe(areaToMap)
 	lastSig = nil
 	QuestRouteMapLevels.Pump()
 end

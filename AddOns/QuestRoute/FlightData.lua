@@ -25,7 +25,7 @@ QuestRouteFlightData = {
 	{ id = "aerie", taxi = "Aerie Peak", faction = "A", map = 26, x = 11, y = 46 },
 	{ id = "chillwind", taxi = "Chillwind", faction = "A", map = 22, x = 43, y = 85 },
 	{ id = "lh_a", taxi = "Light's Hope", faction = "B", map = 23, x = 81, y = 59 },
-	{ id = "farholde", taxi = "Farholde", faction = "A", map = 49, x = 90, y = 70 }, -- Riverglades (approx; refined on visit)
+	{ id = "farholde", taxi = "Farholde", faction = "A", map = 2548, x = 90, y = 70 }, -- Riverglades
 
 	-- Alliance Kalimdor
 	{ id = "auberdine", taxi = "Auberdine", faction = "A", map = 62, x = 36, y = 45 },
@@ -55,7 +55,7 @@ QuestRouteFlightData = {
 	{ id = "stondard", taxi = "Stonard", faction = "H", map = 51, x = 46, y = 55 },
 	{ id = "kargath", taxi = "Kargath", faction = "H", map = 15, x = 4, y = 45 },
 	{ id = "flamecrest", taxi = "Flame Crest", faction = "H", map = 36, x = 66, y = 24 },
-	{ id = "rogmar", taxi = "Rog'mar", faction = "H", map = 49, x = 90, y = 70 },
+	{ id = "rogmar", taxi = "Rog'mar", faction = "H", map = 2548, x = 90, y = 70 }, -- Riverglades
 
 	-- Horde Kalimdor
 	{ id = "orgrimmar", taxi = "Orgrimmar", faction = "H", map = 85, x = 45, y = 64 },

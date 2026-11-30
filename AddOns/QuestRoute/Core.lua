@@ -5,7 +5,11 @@
 ]]
 
 local ADDON = ...
-local PREFIX = "|cff7ec8ffQuest Route|r: "
+-- Chat brand: thin accent bar + name (used by Print and inline annotations).
+local PREFIX = "|cff2f6f8f▌|r|cff8fd0f0 Quest Route|r|cff555555 · |r"
+local CHAT_MARK = "|cff8fd0f0‹|r" -- marks our loot/rep chat annotations
+-- Thin tinted bar between chat columns (works in default chat font; RPG font can't).
+local CHAT_PIPE = "|TInterface\\Buttons\\WHITE8X8:10:2:0:0:8:8:0:8:0:8:47:112:143|t"
 
 -- RPG Awesome (SIL OFL 1.1). Glyphs are private-use code points in that font.
 local ICON_FONT = "Interface\\AddOns\\" .. ADDON .. "\\Fonts\\rpgawesome-webfont.ttf"
@@ -15,6 +19,7 @@ local ICON_CP = {
 	cog = 0xE970,
 	compass = 0xE972,
 	scroll = 0xEA8F, -- scroll-unfurled
+	arrow = 0xE945, -- broadhead-arrow
 }
 
 local function IconChar(cp)
@@ -56,7 +61,7 @@ local detailUI -- quest detail side panel
 local combatFocus = { questId = nil, title = nil, npcName = nil, announced = nil }
 local lastTaxiLearnAt = 0 -- debounce TAXIMAP_OPENED (fires twice often)
 -- Forward decls (Lua 5.1) for UI helpers used from TomTom sync
-local UpdatePinChrome, ClearManualPin, UpdateCombatFocusUI, SetArrow, SetWaypointsEnabled
+local UpdatePinChrome, ClearManualPin, UpdateCombatFocusUI, SetArrow, SetWaypointsEnabled, ResolveUiMapId, AdviseNoMapPin
 -- Forward decl: CollectQuestDetails / NpcName call Import before its definition below
 local Import
 
@@ -71,6 +76,21 @@ end
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
+end
+
+--- Pad / trim by visible length (color codes ignored) so chat columns line up.
+local function ChatFit(text, width, alignRight)
+	local raw = tostring(text or "")
+	local plain = raw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h.-|h", "")
+	local len = #plain
+	if len > width then
+		return plain:sub(1, math.max(1, width - 3)) .. "..."
+	end
+	local pad = string.rep(" ", width - len)
+	if alignRight then
+		return pad .. raw
+	end
+	return raw .. pad
 end
 
 local function ArrowKey(row)
@@ -355,10 +375,19 @@ end
 
 local COL_KEYS = { "lv", "prog", "dist", "xp", "gold", "item", "prio", "hard", "skip" }
 
+local TOP_N_MAX = 12 -- keep in sync with MAX_ROWS (list UI cap)
+
+local function ClampTopN(n)
+	n = math.floor(tonumber(n) or 8)
+	if n < 1 then n = 1 end
+	if n > TOP_N_MAX then n = TOP_N_MAX end
+	return n
+end
+
 local function EnsureDB()
 	if type(QuestRouteDB) ~= "table" then QuestRouteDB = {} end
 	db = QuestRouteDB
-	db.topN = tonumber(db.topN) or 8
+	db.topN = ClampTopN(db.topN)
 	db.setArrow = db.setArrow ~= false
 	db.autoRefresh = db.autoRefresh ~= false -- refresh list when quest log changes
 	db.chat = db.chat == true -- UI by default; /route chat on for spam in chat
@@ -369,10 +398,13 @@ local function EnsureDB()
 	db.showShelved = db.showShelved == true
 	-- Remember open/closed across /reload (accept bool or legacy 1)
 	db.shown = db.shown == true or db.shown == 1
-	-- Append "(N total)" to loot chat for stackables — off until Options gear enables it
+	-- Opt-in extras (Extras tab) — off until enabled
 	db.lootStackTotal = db.lootStackTotal == true
-	-- Level-range outlines on the world map. On until turned off.
-	db.mapLevels = db.mapLevels ~= false
+	db.repStanding = db.repStanding == true
+	db.mapLevels = db.mapLevels == true
+	db.junkVendorTotal = db.junkVendorTotal == true
+	db.fishLevels = db.fishLevels == true
+	db.auctionChat = db.auctionChat == true
 	db.point = db.point or "CENTER"
 	db.rel = db.rel or "CENTER"
 	db.x = db.x or 280
@@ -387,7 +419,7 @@ local function EnsureDB()
 end
 
 -- ---------------------------------------------------------------------------
--- Optional loot chat: "You receive loot: [Silk Cloth]x2 (47 total)"
+-- Optional loot chat: bags + bank counts under the loot line
 -- ---------------------------------------------------------------------------
 
 local lootStackFilterHooked = false
@@ -406,10 +438,11 @@ local function LootItemMaxStack(itemId)
 	return nil
 end
 
-local function LootBagCount(itemId)
+--- Bags only (includeBank=false). Bank-only = withBank - bags.
+local function LootCount(itemId, includeBank)
 	itemId = tonumber(itemId)
 	if not itemId or not GetItemCount then return 0 end
-	local ok, n = pcall(GetItemCount, itemId, false)
+	local ok, n = pcall(GetItemCount, itemId, includeBank and true or false)
 	if ok and type(n) == "number" then return n end
 	return 0
 end
@@ -424,22 +457,66 @@ local function LootQtyFromMessage(msg)
 	return tonumber(q) or 1
 end
 
+--- Vendor unit price in copper (0 if unknown / no value).
+local function LootUnitSell(itemId)
+	itemId = tonumber(itemId)
+	if not itemId or not GetItemInfo then return 0 end
+	local ok, _n, _l, _q, _ilvl, _min, _type, _sub, _stack, _equip, _tex, sell =
+		pcall(GetItemInfo, itemId)
+	if ok and type(sell) == "number" and sell > 0 then return sell end
+	return 0
+end
+
+local function LootMoneyText(copper)
+	copper = math.floor(tonumber(copper) or 0)
+	if copper <= 0 then return "|cff9aa0a6—|r" end
+	local g = math.floor(copper / 10000)
+	local s = math.floor((copper % 10000) / 100)
+	local c = copper % 100
+	-- Compact g/s/c text (no coin textures) so the column stays aligned in chat.
+	if g > 0 then
+		return string.format("|cffffd100%dg|r|cffc0c0c0%ds|r|cffc8602e%dc|r", g, s, c)
+	end
+	if s > 0 then
+		return string.format("|cffc0c0c0%ds|r|cffc8602e%dc|r", s, c)
+	end
+	return string.format("|cffc8602e%dc|r", c)
+end
+
 local function FilterLootStackTotal(_, _event, msg, ...)
 	EnsureDB()
 	if not db.lootStackTotal then return false end
-	if type(msg) ~= "string" or msg:find("%(%d+%s+total%)") then return false end
+	if type(msg) ~= "string" then return false end
+	if msg:find(CHAT_MARK, 1, true) or msg:find("%(%d+%s+total%)") then return false end
 	local itemId = tonumber(msg:match("|Hitem:(%d+)"))
 	if not itemId then return false end
 	local maxStack = LootItemMaxStack(itemId)
 	-- Gear / uniques: skip. Unknown stack: only if we hold/loot enough to stack.
 	if maxStack and maxStack < 2 then return false end
-	local bag = LootBagCount(itemId)
+	local bagPre = LootCount(itemId, false)
+	local withBankPre = LootCount(itemId, true)
+	local bank = withBankPre - bagPre
+	if bank < 0 then bank = 0 end
 	local qty = LootQtyFromMessage(msg)
-	-- CHAT_MSG_LOOT fires before bags update here — GetItemCount is still pre-loot.
-	local total = bag + qty
-	if total <= 0 then return false end
-	if not maxStack and total < 2 then return false end
-	return false, msg .. string.format(" |cffaaaaaa(%d total)|r", total), ...
+	-- CHAT_MSG_LOOT fires before bags update — GetItemCount is still pre-loot.
+	local bags = bagPre + qty
+	if bags <= 0 and bank <= 0 then return false end
+	if not maxStack and (bags + bank) < 2 then return false end
+	local held = bags + bank
+	local unit = LootUnitSell(itemId)
+	local est = unit > 0 and (unit * held) or 0
+	local num = function(n)
+		return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or tostring(n)
+	end
+	return false, msg .. "|n" .. string.format(
+		"   %s |cff9aa0a6%s|r |cffffffff%s|r  %s  |cff9aa0a6%s|r |cffffffff%s|r  %s  %s",
+		CHAT_MARK,
+		ChatFit("bags", 6), ChatFit(num(bags), 6, true),
+		CHAT_PIPE,
+		ChatFit("bank", 6), ChatFit(num(bank), 6, true),
+		CHAT_PIPE,
+		LootMoneyText(est)
+	), ...
 end
 
 local function EnsureLootStackFilter()
@@ -448,6 +525,253 @@ local function EnsureLootStackFilter()
 	ChatFrame_AddMessageEventFilter("CHAT_MSG_LOOT", FilterLootStackTotal)
 	lootStackFilterHooked = true
 end
+
+-- ---------------------------------------------------------------------------
+-- Optional rep chat: "...increased by 10. (Friendly 350/3000 — 12%)"
+-- Helpers live in one closure so Core.lua stays under Lua's 200-local limit.
+-- ---------------------------------------------------------------------------
+
+local EnsureRepStandingFilter, DescribeWatchedRep
+(function()
+	local hooked = false
+
+	local function readable(v)
+		if v == nil then return nil end
+		if issecretvalue and issecretvalue(v) then return nil end
+		return v
+	end
+
+	local function standingLabel(standingID)
+		standingID = tonumber(readable(standingID))
+		if not standingID then return nil end
+		local key = "FACTION_STANDING_LABEL" .. tostring(standingID)
+		local label = _G[key]
+		if type(label) == "string" and label ~= "" then return label end
+		local names = {
+			[1] = "Hated", [2] = "Hostile", [3] = "Unfriendly", [4] = "Neutral",
+			[5] = "Friendly", [6] = "Honored", [7] = "Revered", [8] = "Exalted",
+		}
+		return names[standingID]
+	end
+
+	local function numFactions()
+		if C_Reputation and C_Reputation.GetNumFactions then
+			return C_Reputation.GetNumFactions() or 0
+		end
+		if GetNumFactions then return GetNumFactions() or 0 end
+		return 0
+	end
+
+	local function factionRow(index)
+		if C_Reputation and C_Reputation.GetFactionDataByIndex then
+			local ok, d = pcall(C_Reputation.GetFactionDataByIndex, index)
+			if ok and type(d) == "table" then
+				local name = readable(d.name)
+				return {
+					name = type(name) == "string" and name or nil,
+					standingID = tonumber(readable(d.reaction)),
+					barMin = tonumber(readable(d.currentReactionThreshold)),
+					barMax = tonumber(readable(d.nextReactionThreshold)),
+					barValue = tonumber(readable(d.currentStanding)),
+					isHeader = d.isHeader and true or false,
+					isCollapsed = d.isCollapsed and true or false,
+				}
+			end
+		end
+		if GetFactionInfo then
+			local ok, name, _desc, standingID, barMin, barMax, barValue, _a, _t, isHeader, isCollapsed =
+				pcall(GetFactionInfo, index)
+			if ok then
+				name = readable(name)
+				return {
+					name = type(name) == "string" and name or nil,
+					standingID = tonumber(readable(standingID)),
+					barMin = tonumber(readable(barMin)),
+					barMax = tonumber(readable(barMax)),
+					barValue = tonumber(readable(barValue)),
+					isHeader = isHeader and true or false,
+					isCollapsed = isCollapsed and true or false,
+				}
+			end
+		end
+		return nil
+	end
+
+	local function standingFromData(d)
+		if not d or d.isHeader or not d.name or not d.standingID then return nil end
+		if not d.barMin or not d.barMax or not d.barValue then return nil end
+		return d.standingID, d.barMin, d.barMax, d.barValue, d.name
+	end
+
+	local function matchInPanel(want)
+		local partial
+		local n = numFactions()
+		for idx = 1, n do
+			local standingID, barMin, barMax, barValue, name = standingFromData(factionRow(idx))
+			if standingID and name then
+				local lower = name:lower()
+				if lower == want then
+					return standingID, barMin, barMax, barValue, name
+				end
+				if not partial and (lower:find(want, 1, true) or want:find(lower, 1, true)) then
+					partial = { standingID, barMin, barMax, barValue, name }
+				end
+			end
+		end
+		if partial then
+			return partial[1], partial[2], partial[3], partial[4], partial[5]
+		end
+		return nil
+	end
+
+	local function findStanding(factionName)
+		if type(factionName) ~= "string" or factionName == "" then return nil end
+		local want = factionName:lower():gsub("%.%s*$", ""):gsub("%s+$", "")
+		if want == "" then return nil end
+
+		local standingID, barMin, barMax, barValue, name = matchInPanel(want)
+		if standingID then return standingID, barMin, barMax, barValue, name end
+
+		local n = numFactions()
+		local i = 1
+		local expanded = false
+		while i <= n do
+			local row = factionRow(i)
+			if row and row.isHeader and row.isCollapsed and ExpandFactionHeader then
+				pcall(ExpandFactionHeader, i)
+				expanded = true
+				n = numFactions()
+			end
+			i = i + 1
+		end
+		if expanded then
+			standingID, barMin, barMax, barValue, name = matchInPanel(want)
+			if standingID then return standingID, barMin, barMax, barValue, name end
+		end
+
+		if C_Reputation and C_Reputation.GetWatchedFactionData then
+			local ok, d = pcall(C_Reputation.GetWatchedFactionData)
+			if ok and type(d) == "table" then
+				local wname = readable(d.name)
+				if type(wname) == "string" and wname:lower() == want then
+					return tonumber(readable(d.reaction)),
+						tonumber(readable(d.currentReactionThreshold)),
+						tonumber(readable(d.nextReactionThreshold)),
+						tonumber(readable(d.currentStanding)),
+						wname
+				end
+			end
+		end
+		return nil
+	end
+
+	local STANDING_COLOR = {
+		[1] = "cc2222", -- Hated
+		[2] = "ff4400", -- Hostile
+		[3] = "ff8800", -- Unfriendly
+		[4] = "ffcc33", -- Neutral
+		[5] = "55dd55", -- Friendly
+		[6] = "55bbff", -- Honored
+		[7] = "cc88ff", -- Revered
+		[8] = "ffd100", -- Exalted
+	}
+
+	local function miniBar(pct)
+		local filled = math.floor((pct / 10) + 0.5)
+		if filled < 0 then filled = 0 end
+		if filled > 10 then filled = 10 end
+		local out = ""
+		for i = 1, 10 do
+			if i <= filled then
+				out = out .. "|cff55c88a█|r"
+			else
+				out = out .. "|cff2a2a2a█|r"
+			end
+		end
+		return out
+	end
+
+	local function formatProgress(standingID, barMin, barMax, barValue)
+		barMin = tonumber(barMin) or 0
+		barMax = tonumber(barMax) or 0
+		barValue = tonumber(barValue) or 0
+		local span = barMax - barMin
+		if span <= 0 then return nil end
+		local cur = barValue - barMin
+		if cur < 0 then cur = 0 end
+		if cur > span then cur = span end
+		local pct = (cur / span) * 100
+		local label = standingLabel(standingID) or "?"
+		local color = STANDING_COLOR[tonumber(standingID)] or "aaaaaa"
+		local curText = BreakUpLargeNumbers and BreakUpLargeNumbers(cur) or tostring(cur)
+		local spanText = BreakUpLargeNumbers and BreakUpLargeNumbers(span) or tostring(span)
+		-- Fixed columns: Standing(11)  cur(6)/span(6)  bar  pct(4)
+		return string.format(
+			"|cff%s%s|r  |cffffffff%s|r|cff666666/|r|cffbbbbbb%s|r  %s  |cff88e0b0%s|r",
+			color,
+			ChatFit(label, 11),
+			ChatFit(curText, 6, true),
+			ChatFit(spanText, 6),
+			miniBar(pct),
+			ChatFit(string.format("%.0f%%", pct), 4, true)
+		)
+	end
+
+	local function parseFaction(msg)
+		if type(msg) ~= "string" then return nil end
+		local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		local faction = plain:match("[Rr]eputation with (.+) increased by%s+%d+")
+			or plain:match("[Rr]eputation with (.+) decreased by%s+%d+")
+			or plain:match("[Rr]eputation with (.+) increased by")
+			or plain:match("[Rr]eputation with (.+) decreased by")
+			or plain:match("[Rr]eputation with (.+) increased")
+			or plain:match("[Rr]eputation with (.+) decreased")
+		if not faction then return nil end
+		faction = faction:gsub("%.%s*$", ""):gsub("%s+$", "")
+		faction = faction:gsub("%s+[Ii]ncreased by.*$", ""):gsub("%s+[Dd]ecreased by.*$", "")
+		return faction
+	end
+
+	local function filter(_, _event, msg, ...)
+		EnsureDB()
+		if not db.repStanding then return false end
+		if type(msg) ~= "string" then return false end
+		if msg:find(CHAT_MARK, 1, true) or msg:find("|cffaaaaaa%(", 1, true) then return false end
+		local faction = parseFaction(msg)
+		if not faction then return false end
+		local standingID, barMin, barMax, barValue = findStanding(faction)
+		if not standingID then return false end
+		local progress = formatProgress(standingID, barMin, barMax, barValue)
+		if not progress then return false end
+		-- Own line under the Blizzard message so columns stay readable
+		return false, msg .. "|n" .. string.format("   %s %s", CHAT_MARK, progress), ...
+	end
+
+	DescribeWatchedRep = function()
+		if not (C_Reputation and C_Reputation.GetWatchedFactionData) then return nil end
+		local ok, d = pcall(C_Reputation.GetWatchedFactionData)
+		if not ok or type(d) ~= "table" then return nil end
+		local name = readable(d.name)
+		local progress = formatProgress(
+			tonumber(readable(d.reaction)),
+			tonumber(readable(d.currentReactionThreshold)),
+			tonumber(readable(d.nextReactionThreshold)),
+			tonumber(readable(d.currentStanding))
+		)
+		if type(name) == "string" and progress then
+			return string.format("|cffffffff%s|r  %s", name, progress)
+		end
+		return nil
+	end
+
+	EnsureRepStandingFilter = function()
+		if hooked then return end
+		if not ChatFrame_AddMessageEventFilter then return end
+		ChatFrame_AddMessageEventFilter("CHAT_MSG_COMBAT_FACTION_CHANGE", filter)
+		pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_SYSTEM", filter)
+		hooked = true
+	end
+end)()
 
 local function ColVisible(key)
 	EnsureDB()
@@ -1697,18 +2021,23 @@ local function BuildRouteQuestie()
 
 				local objWorld
 				local uiMap
-				if QuestRouteFlight and ZoneDB and spawn and zone then
-					uiMap = ZoneDB:GetUiMapIdByAreaId(zone)
-					objWorld = uiMap and QuestRouteFlight.WorldFromMap(uiMap, spawn[1], spawn[2])
+				if ZoneDB and zone then
+					local okMap, mapped = pcall(function() return ZoneDB:GetUiMapIdByAreaId(zone) end)
+					uiMap = (okMap and mapped) or nil
+					-- Forever may already use uiMapId as the spawn zone key
+					if not uiMap and C_Map and C_Map.GetMapInfo then
+						local okInfo, info = pcall(C_Map.GetMapInfo, zone)
+						if okInfo and type(info) == "table" then uiMap = zone end
+					end
+				end
+				if QuestRouteFlight and spawn and uiMap then
+					objWorld = QuestRouteFlight.WorldFromMap(uiMap, spawn[1], spawn[2])
 				end
 
 				local zoneName
-				if ZoneDB and zone then
-					uiMap = uiMap or ZoneDB:GetUiMapIdByAreaId(zone)
-					if uiMap and C_Map and C_Map.GetMapInfo then
-						local info = C_Map.GetMapInfo(uiMap)
-						zoneName = info and info.name
-					end
+				if uiMap and C_Map and C_Map.GetMapInfo then
+					local info = C_Map.GetMapInfo(uiMap)
+					zoneName = info and info.name
 				end
 
 				rows[#rows + 1] = AttachRewards({
@@ -1912,7 +2241,7 @@ local function YieldTomTomToUser()
 	if settingsUI and settingsUI.arrowCb then
 		settingsUI.arrowCb:SetChecked(false)
 	end
-	Print("waypoints paused — kept your TomTom pin (press Arrow to resume)")
+	Print("waypoints paused — kept your TomTom pin (press Unpause to resume)")
 end
 
 local function EnsureTomTomYieldHook()
@@ -1955,7 +2284,7 @@ SetArrow = function(row, quiet, force, manual)
 	end
 	if not row or not row.spawn or not row.zone then
 		if not quiet then
-			Print("no coordinates for that quest — open Questie map or pick another")
+			AdviseNoMapPin(row)
 		end
 		return false
 	end
@@ -1972,14 +2301,14 @@ SetArrow = function(row, quiet, force, manual)
 		if UpdatePinChrome then UpdatePinChrome() end
 		return true -- already pointing here; don't spam chat / TomTom
 	end
-	local ZoneDB = Import("ZoneDB")
-	local uiMapId = ZoneDB and ZoneDB:GetUiMapIdByAreaId(row.zone)
+	local uiMapId = ResolveUiMapId(row)
 	if not uiMapId then
 		if not quiet then
-			Print("could not map zone id " .. tostring(row.zone))
+			Print("could not map zone id " .. tostring(row.zone or row.zoneName or "?"))
 		end
 		return false
 	end
+	row.uiMapId = uiMapId
 	-- Remove old pin without wiping manual/auto intent mid-set
 	if lastWaypoint and TomTom and TomTom.RemoveWaypoint and WaypointIsLive(lastWaypoint) then
 		qrWritingTomTom = true
@@ -2124,7 +2453,7 @@ local BuildUI, BuildSettings, ShowQuestDetails, ShowRoute, EnsureRefreshHook, Hi
 
 local ROW_H = 26
 local HEADER_H = 18
-local MAX_ROWS = 12
+local MAX_ROWS = TOP_N_MAX
 local BASE_W = 280 -- # + quest + padding; optional cols add on
 local COL = {
 	numW = 28,
@@ -2169,12 +2498,45 @@ local function ProgText(row)
 	return string.format("%d%%", math.floor((row.progress or 0) * 100))
 end
 
-local function FormatChatRow(i, row)
-	local tag = row.turnIn and "|cff55ff55TURN|r" or string.format("|cffffff88%d%%|r", math.floor((row.progress or 0) * 100))
-	local item = row.hasItem and " [item]" or ""
+local function FormatChatHeader()
 	return string.format(
-		"|cffaaaaaa%2d.|r %s  |cffcccccc%d|r  %s  |cff88aaff%s|r  |cff88ff88%s xp|r  |cffffd100%s|r%s",
-		i, row.title, row.level or 0, tag, DistText(row), FormatXP(row.xp), FormatMoney(row.money), item
+		"%s |cff6a7a88%s %s %s %s %s %s %s %s %s %s %s %s|r",
+		CHAT_MARK,
+		ChatFit("#", 2, true),
+		ChatFit("Quest", 26),
+		CHAT_PIPE,
+		ChatFit("Lv", 2, true),
+		CHAT_PIPE,
+		ChatFit("Prog", 5, true),
+		CHAT_PIPE,
+		ChatFit("Dist", 10, true),
+		CHAT_PIPE,
+		ChatFit("XP", 6, true),
+		CHAT_PIPE,
+		ChatFit("Gold", 8, true)
+	)
+end
+
+local function FormatChatRow(i, row)
+	local prog = row.turnIn and "|cff55ff55TURN|r"
+		or string.format("|cffffff88%3d%%|r", math.floor((row.progress or 0) * 100))
+	local item = row.hasItem and " |cff88ccffI|r" or ""
+	return string.format(
+		"%s |cff9aa0a6%s|r |cffffffff%s|r %s |cffbbbbbb%s|r %s %s %s |cff7eb6ff%s|r %s |cff88ff88%s|r %s |cffffd100%s|r%s",
+		CHAT_MARK,
+		ChatFit(tostring(i), 2, true),
+		ChatFit(row.title or "?", 26),
+		CHAT_PIPE,
+		ChatFit(tostring(row.level or 0), 2, true),
+		CHAT_PIPE,
+		ChatFit(prog, 5, true),
+		CHAT_PIPE,
+		ChatFit(DistText(row), 10, true),
+		CHAT_PIPE,
+		ChatFit(FormatXP(row.xp), 6, true),
+		CHAT_PIPE,
+		ChatFit(FormatMoney(row.money), 8, true),
+		item
 	)
 end
 
@@ -2739,13 +3101,35 @@ local function ApplyQuestMarkToggle(row, kind)
 	ShowHardDialog(row)
 end
 
+local function StylePauseButton(btn, wpOn)
+	if not btn then return end
+	-- Waypoints on → button pauses; paused → button unpauses.
+	if not btn.iconFs then
+		btn:SetText("")
+		btn.iconFs = btn:CreateFontString(nil, "OVERLAY")
+		btn.iconFs:SetPoint("LEFT", 5, 1)
+		btn.labelFs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		btn.labelFs:SetPoint("LEFT", btn.iconFs, "RIGHT", 3, 0)
+		btn.labelFs:SetPoint("RIGHT", -5, 0)
+		btn.labelFs:SetJustifyH("LEFT")
+	end
+	if SetIcon(btn.iconFs, "arrow", 12) then
+		btn.iconFs:SetTextColor(0.55, 0.85, 1)
+		btn.iconFs:Show()
+	else
+		btn.iconFs:SetText("")
+		btn.iconFs:Hide()
+	end
+	btn.labelFs:SetText(wpOn and "Pause" or "Unpause")
+end
+
 UpdatePinChrome = function()
 	if not ui then return end
 	EnsureDB()
 	local wpOn = WaypointsEnabled()
 	if ui.hint then
 		if not wpOn then
-			ui.hint:SetText("Waypoints paused  ·  TomTom is yours  ·  press Arrow to resume")
+			ui.hint:SetText("Waypoints paused  ·  TomTom is yours  ·  Unpause to resume")
 		elseif arrowManual and lastArrowQuestId then
 			local mode = db.pinSticky ~= false and "sticky" or "until next update"
 			ui.hint:SetText("Pinned (" .. mode .. ")  ·  Right-click pin again or Auto to clear")
@@ -2753,9 +3137,7 @@ UpdatePinChrome = function()
 			ui.hint:SetText("Click = details  ·  Right-click = pin  ·  lift promotes  ·  fall demotes")
 		end
 	end
-	if ui.arrowBtn then
-		ui.arrowBtn:SetText(wpOn and "Arrow" or "Paused")
-	end
+	StylePauseButton(ui.arrowBtn, wpOn)
 	if ui.autoBtn then
 		ui.autoBtn:SetEnabled(wpOn and arrowManual and true or false)
 		ui.autoBtn:SetText("Auto")
@@ -2780,7 +3162,7 @@ SetWaypointsEnabled = function(on, quiet)
 		arrowManual = false
 		ClearArrow()
 		if not quiet then
-			Print("waypoints paused — set your own TomTom for the side task, then press Arrow")
+			Print("waypoints paused — set your own TomTom for the side task, then Unpause")
 		end
 	else
 		if not quiet then
@@ -2801,7 +3183,7 @@ ClearManualPin = function(quiet)
 	EnsureDB()
 	if not WaypointsEnabled() then
 		arrowManual = false
-		if not quiet then Print("waypoints are paused — press Arrow to resume") end
+		if not quiet then Print("waypoints are paused — press Unpause to resume") end
 		UpdatePinChrome()
 		return
 	end
@@ -2848,10 +3230,84 @@ local function VisibleRouteRows()
 	return out
 end
 
+local loadPulseAt = 0
+local loadPulseTick = 0
+local loadWatch
+
+local function IsWaitingOnAddons()
+	if Questie and not QuestieReady() then return true, "questie" end
+	return false, nil
+end
+
+local function SetLoadingVisible(show, why)
+	if not ui or not ui.loadPanel then return end
+	if show then
+		ui.loadPanel:Show()
+		if ui.header then ui.header:SetAlpha(0.35) end
+		for i = 1, MAX_ROWS do
+			if ui.rows[i] then ui.rows[i]:Hide() end
+		end
+		local dots = ({ ".", "..", "...", "…" })[((loadPulseTick % 4) + 1)]
+		if why == "questie" then
+			ui.loadTitle:SetText("Waiting for Questie")
+			ui.loadSub:SetText("Loading addons" .. dots)
+			ui.sub:SetText("|cff7ec8ffloading · waiting for Questie" .. dots .. "|r")
+		else
+			ui.loadTitle:SetText("Loading")
+			ui.loadSub:SetText("Building route" .. dots)
+			ui.sub:SetText("|cff7ec8ffloading" .. dots .. "|r")
+		end
+	else
+		ui.loadPanel:Hide()
+		if ui.header then ui.header:SetAlpha(1) end
+	end
+end
+
+local function EnsureLoadWatch()
+	if loadWatch then return end
+	loadWatch = CreateFrame("Frame")
+	loadWatch:SetScript("OnUpdate", function(_, elapsed)
+		local waiting, why = IsWaitingOnAddons()
+		if not waiting then
+			loadWatch:Hide()
+			if ui and ui:IsShown() and ui.loadPanel and ui.loadPanel:IsShown() then
+				SetLoadingVisible(false)
+				if ShowRoute then ShowRoute("auto") end
+			end
+			return
+		end
+		loadPulseAt = loadPulseAt + (elapsed or 0)
+		if loadPulseAt < 0.4 then return end
+		loadPulseAt = 0
+		loadPulseTick = loadPulseTick + 1
+		if ui and ui:IsShown() then
+			SetLoadingVisible(true, why)
+		end
+	end)
+	loadWatch:Hide()
+end
+
+local function StartAddonWait()
+	EnsureLoadWatch()
+	loadWatch:Show()
+	SetLoadingVisible(true, "questie")
+end
+
 local function RefreshUI(mode)
 	if not ui then return end
 	EnsureDB()
 	LayoutColumns()
+
+	local waiting, why = IsWaitingOnAddons()
+	if waiting then
+		StartAddonWait()
+		ui:SetHeight(160)
+		ui:Show()
+		UpdatePinChrome()
+		return
+	end
+	SetLoadingVisible(false)
+
 	local visible = VisibleRouteRows()
 	local n = #visible
 	local chainNote = db.chain ~= false and "chained path" or "from you"
@@ -2882,8 +3338,23 @@ local function RefreshUI(mode)
 	UpdateCombatFocusUI()
 end
 
+local function SetTopN(n, quiet)
+	EnsureDB()
+	db.topN = ClampTopN(n)
+	if settingsUI and settingsUI.topNBox and not settingsUI.topNBox:HasFocus() then
+		settingsUI.topNBox:SetText(tostring(db.topN))
+	end
+	if not quiet then
+		Print(string.format("ranking top %d quest%s", db.topN, db.topN == 1 and "" or "s"))
+	end
+	if lastRoute and #lastRoute > 0 then
+		RefreshUI("questie")
+	end
+	return db.topN
+end
+
 local SETTINGS_W = 260
-local SETTINGS_H = 448
+local SETTINGS_H = 560
 
 --- Place options beside/above/below the route window using free screen space.
 local function PlaceSettingsPanel(anchor)
@@ -2966,44 +3437,257 @@ local function PlaceDetailPanel(anchor)
 	end
 end
 
---- Open the world map on the objective and drop a TomTom pin so it isn't buried under !.
-local function OpenObjectiveOnMap(row)
-	if not row then return end
-	local ZoneDB = Import and Import("ZoneDB")
-	local uiMapId = row.uiMapId
-	if not uiMapId and ZoneDB and row.zone then
-		uiMapId = ZoneDB:GetUiMapIdByAreaId(row.zone)
-	end
-	if not uiMapId and row.world and row.world.map then
-		uiMapId = row.world.map
-	end
-	if not uiMapId then
-		Print("no map coordinates for that quest yet")
-		return
+--- Questie areaId → uiMapId, with Forever fallbacks (zone may already be a uiMapId).
+--- Do not strip Forever secret numbers — OpenWorldMap / TomTom still accept them.
+ResolveUiMapId = function(row)
+	if not row then return nil end
+	local function usable(id)
+		if id == nil then return nil end
+		if type(id) == "number" then
+			if id <= 0 then return nil end
+			return id
+		end
+		local n = tonumber(id)
+		if n and n > 0 then return n end
+		return nil
 	end
 
+	local id = usable(row.uiMapId)
+	if id then return id end
+	if row.world then
+		id = usable(row.world.map)
+		if id then return id end
+	end
+
+	local ZoneDB = Import and Import("ZoneDB")
+	local zone = row.zone
+	if type(zone) ~= "number" then zone = tonumber(zone) or zone end
+	if ZoneDB and zone then
+		if ZoneDB.GetUiMapIdByAreaId then
+			local ok, mapped = pcall(function() return ZoneDB:GetUiMapIdByAreaId(zone) end)
+			id = ok and usable(mapped) or nil
+			if id then return id end
+		end
+		-- Forever / some builds already pass uiMapId as the "zone" key
+		id = usable(zone)
+		if id then return id end
+	end
+
+	if ZoneDB and row.zoneName and ZoneDB.GetAreaIdByName then
+		local ok, areaId = pcall(function() return ZoneDB:GetAreaIdByName(row.zoneName) end)
+		if ok and areaId and ZoneDB.GetUiMapIdByAreaId then
+			local ok2, mapped = pcall(function() return ZoneDB:GetUiMapIdByAreaId(areaId) end)
+			id = ok2 and usable(mapped) or nil
+			if id then return id end
+		end
+	end
+
+	-- Re-ask Questie for this quest's nearest spawn zone
+	if row.id and QuestieReady() then
+		local DistanceUtils = Import and Import("DistanceUtils")
+		local ActiveQuests = Import and Import("ActiveQuests")
+		local quest
+		if ActiveQuests and ActiveQuests.Iterate then
+			for qid, acceptance in ActiveQuests.Iterate() do
+				if qid == row.id and acceptance and acceptance.quest then
+					quest = acceptance.quest
+					break
+				end
+			end
+		end
+		if quest and DistanceUtils and DistanceUtils.GetNearestSpawnForQuest then
+			local ok, spawn, zoneId = pcall(DistanceUtils.GetNearestSpawnForQuest, quest)
+			if ok and zoneId then
+				if spawn and (not row.spawn) then
+					row.spawn = spawn
+					row.zone = zoneId
+				elseif spawn then
+					row.spawn = row.spawn or spawn
+					row.zone = row.zone or zoneId
+				end
+				if ZoneDB and ZoneDB.GetUiMapIdByAreaId then
+					local ok2, mapped = pcall(function() return ZoneDB:GetUiMapIdByAreaId(zoneId) end)
+					id = ok2 and usable(mapped) or usable(zoneId)
+					if id then
+						row.uiMapId = id
+						return id
+					end
+				else
+					id = usable(zoneId)
+					if id then
+						row.uiMapId = id
+						return id
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function OpenWorldMapSafe(uiMapId)
+	if not uiMapId then return false end
+	if InCombatLockdown and InCombatLockdown() then
+		Print("can't open the map in combat")
+		return false
+	end
+	local Compat = Import and Import("QuestieCompat")
+	if Compat and Compat.OpenWorldMap then
+		local ok, opened = pcall(Compat.OpenWorldMap, uiMapId)
+		if ok and opened then return true end
+	end
 	if C_Map and C_Map.OpenWorldMap then
-		pcall(C_Map.OpenWorldMap, uiMapId)
-	elseif WorldMapFrame then
+		local ok = pcall(C_Map.OpenWorldMap, uiMapId)
+		if ok then return true end
+	end
+	if WorldMapFrame then
 		if not WorldMapFrame:IsShown() then
 			if ShowUIPanel then
-				ShowUIPanel(WorldMapFrame)
+				pcall(ShowUIPanel, WorldMapFrame)
 			else
-				WorldMapFrame:Show()
+				pcall(function() WorldMapFrame:Show() end)
 			end
 		end
 		if WorldMapFrame.SetMapID then
-			pcall(function() WorldMapFrame:SetMapID(uiMapId) end)
+			local ok = pcall(function() WorldMapFrame:SetMapID(uiMapId) end)
+			if ok then return true end
+		end
+	end
+	return false
+end
+
+local function StripUiCodes(text)
+	if type(text) ~= "string" then return "" end
+	text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+	text = text:gsub("|r", "")
+	text = text:gsub("|H.-|h(.-)|h", "%1")
+	text = text:gsub("|T.-|t", "")
+	text = text:gsub("|n", " ")
+	text = text:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+	return text
+end
+
+--- No map pin for this step — tell the player how to get / finish the objective.
+AdviseNoMapPin = function(row)
+	if not row then return end
+	local title = row.title or "This quest"
+	Print(CHAT_MARK .. " |cffffcc66No map pin|r")
+	Print("   |cffffffff" .. tostring(title) .. "|r")
+
+	local infoOk, info = pcall(CollectQuestDetails, row)
+	if not infoOk or type(info) ~= "table" then
+		info = { objectives = {}, description = {}, finisher = nil }
+	end
+
+	if row.turnIn or (row.progress or 0) >= 1 then
+		if info.finisher then
+			Print("   |cff9aa0a6turn in|r  |cff55ff55" .. tostring(info.finisher) .. "|r"
+				.. (row.zoneName and ("  |cff888888" .. row.zoneName .. "|r") or ""))
+		else
+			Print("   |cff9aa0a6turn in|r  return to the quest giver")
+		end
+	else
+		local objs = info.objectives or {}
+		local advised = false
+		for i = 1, #objs do
+			local line = StripUiCodes(objs[i])
+			if line ~= "" then
+				if not advised then
+					Print("   |cff9aa0a6need|r")
+					advised = true
+				end
+				Print("     · " .. line)
+			end
+		end
+		if not advised then
+			local desc = info.description and info.description[1]
+			if desc and desc ~= "" then
+				local short = StripUiCodes(desc)
+				if #short > 140 then short = short:sub(1, 137) .. "..." end
+				Print("   |cff9aa0a6how|r   " .. short)
+			else
+				Print("   |cff9aa0a6how|r   check the quest log — no world location yet")
+			end
+		end
+		if info.finisher then
+			Print("   |cff9aa0a6then|r  |cff55ff55" .. tostring(info.finisher) .. "|r"
+				.. (row.zoneName and ("  |cff888888" .. row.zoneName .. "|r") or ""))
 		end
 	end
 
+	-- Keep details open on the how-to
+	if ShowQuestDetails then
+		ShowQuestDetails(row, { noArrow = true })
+	end
+	if UIErrorsFrame and UIErrorsFrame.AddMessage then
+		UIErrorsFrame:AddMessage("|cffffcc66No map pin|r — see chat for what to get", 1, 0.85, 0.4)
+	end
+end
+
+--- Open the world map on the objective and drop a TomTom pin so it isn't buried under !.
+local function OpenObjectiveOnMap(row)
+	if not row then return end
+	-- Prefer the live route row (freshest coords)
+	if row.id and lastRoute then
+		for _, r in ipairs(lastRoute) do
+			if r.id == row.id then
+				row = r
+				if detailUI and detailUI.row and detailUI.row.id == row.id then
+					detailUI.row = r
+				end
+				break
+			end
+		end
+	end
+
+	-- No world location for this step → teach how to get / finish it
+	if not row.spawn then
+		AdviseNoMapPin(row)
+		return
+	end
+
+	local uiMapId = ResolveUiMapId(row)
+	if uiMapId then
+		row.uiMapId = uiMapId
+	end
+
+	-- Last resort: Questie's own "show quest on map" (same as tracker)
+	if not uiMapId and row.id and QuestieReady() then
+		local TrackerUtils = Import and Import("TrackerUtils")
+		if TrackerUtils and TrackerUtils.ShowQuestOnMap then
+			local ok, shown = pcall(TrackerUtils.ShowQuestOnMap, row.id)
+			if ok and shown then
+				SetArrow(row, false, true, true)
+				Print("map → Questie")
+				return
+			end
+		end
+	end
+
+	if not uiMapId then
+		AdviseNoMapPin(row)
+		return
+	end
+
+	if not OpenWorldMapSafe(uiMapId) then
+		Print("could not open the world map")
+		return
+	end
+
 	-- Pin through pause so the objective isn't lost under yellow !
-	if row.spawn and row.zone then
+	if row.zone or uiMapId then
+		if not row.zone then row.zone = uiMapId end
 		SetArrow(row, false, true, true)
 	end
 
-	local where = row.zoneName or ("map " .. tostring(uiMapId))
-	if row.spawn and row.spawn[1] and row.spawn[2] then
+	local where = row.zoneName
+	if (not where or where == "") and C_Map and C_Map.GetMapInfo then
+		local ok, info = pcall(C_Map.GetMapInfo, uiMapId)
+		where = ok and info and info.name or nil
+	end
+	where = where or ("map " .. tostring(uiMapId))
+	if row.spawn[1] and row.spawn[2] then
 		where = string.format("%s (%.1f, %.1f)", where, row.spawn[1], row.spawn[2])
 	end
 	Print("map → " .. where .. " · TomTom on objective")
@@ -3285,7 +3969,8 @@ local function BuildDetailPanel()
 	mapBtn:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Open map", 1, 1, 1)
-		GameTooltip:AddLine("Opens the zone map on this objective and drops a TomTom pin so it isn’t buried under yellow ! marks.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Opens the zone map and pins the objective when Questie has a location.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("If this step has no world pin (item to find, etc.), chat explains what to get instead.", 0.55, 0.85, 1, true)
 		GameTooltip:Show()
 	end)
 	mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3650,7 +4335,7 @@ BuildSettings = function(parent)
 
 	local function MakeTab(text, x)
 		local b = CreateFrame("Button", nil, s)
-		b:SetSize(78, 20)
+		b:SetSize(70, 20)
 		b:SetPoint("TOPLEFT", x, -8)
 		b:SetFrameLevel((s:GetFrameLevel() or 1) + 8)
 		local bg = b:CreateTexture(nil, "BACKGROUND")
@@ -3663,8 +4348,9 @@ BuildSettings = function(parent)
 		b.bg = bg
 		return b
 	end
-	local optionsTab = MakeTab("Options", 10)
-	local aboutTab = MakeTab("About", 92)
+	local routeTab = MakeTab("Route", 10)
+	local extrasTab = MakeTab("Extras", 84)
+	local aboutTab = MakeTab("About", 158)
 
 	local close = CreateFrame("Button", nil, s, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", 2, 2)
@@ -3672,12 +4358,36 @@ BuildSettings = function(parent)
 		s:Hide()
 	end)
 
-	local y = -40
+	local function MakePage()
+		local p = CreateFrame("Frame", nil, s)
+		p:SetPoint("TOPLEFT", 8, -34)
+		p:SetPoint("BOTTOMRIGHT", -8, 8)
+		p:SetFrameLevel((s:GetFrameLevel() or 1) + 6)
+		p:EnableMouse(true)
+		p:Hide()
+		local bg = p:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		bg:SetColorTexture(0.06, 0.08, 0.12, 1)
+		return p
+	end
+
+	local routePage = MakePage()
+	local extrasPage = MakePage()
+	local about = MakePage()
+
+	-- --- Route: columns + pathing / waypoints ---
+	local y = -6
+	local routeHead = routePage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	routeHead:SetPoint("TOPLEFT", 4, y)
+	routeHead:SetTextColor(0.55, 0.85, 1)
+	routeHead:SetText("Columns")
+	y = y - 20
+
 	for _, def in ipairs(COL_DEFS) do
-		local cb = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-		cb:SetPoint("TOPLEFT", 10, y)
+		local cb = CreateFrame("CheckButton", nil, routePage, "UICheckButtonTemplate")
+		cb:SetPoint("TOPLEFT", 4, y)
 		cb:SetChecked(ColVisible(def.key))
-		local label = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		local label = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
 		label:SetText(def.label)
 		cb:SetScript("OnClick", function(self)
@@ -3691,10 +4401,17 @@ BuildSettings = function(parent)
 		y = y - 24
 	end
 
-	local chain = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-	chain:SetPoint("TOPLEFT", 10, y - 4)
+	y = y - 6
+	local pathHead = routePage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	pathHead:SetPoint("TOPLEFT", 4, y)
+	pathHead:SetTextColor(0.55, 0.85, 1)
+	pathHead:SetText("Pathing")
+	y = y - 22
+
+	local chain = CreateFrame("CheckButton", nil, routePage, "UICheckButtonTemplate")
+	chain:SetPoint("TOPLEFT", 4, y)
 	chain:SetChecked(db.chain ~= false)
-	local chainLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	local chainLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	chainLabel:SetPoint("LEFT", chain, "RIGHT", 2, 0)
 	chainLabel:SetText("Chained path")
 	chain:SetScript("OnClick", function(self)
@@ -3712,10 +4429,10 @@ BuildSettings = function(parent)
 	s.chain = chain
 
 	y = y - 28
-	local arrowCb = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-	arrowCb:SetPoint("TOPLEFT", 10, y - 4)
+	local arrowCb = CreateFrame("CheckButton", nil, routePage, "UICheckButtonTemplate")
+	arrowCb:SetPoint("TOPLEFT", 4, y)
 	arrowCb:SetChecked(db.setArrow ~= false)
-	local arrowLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	local arrowLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	arrowLabel:SetPoint("LEFT", arrowCb, "RIGHT", 2, 0)
 	arrowLabel:SetText("TomTom waypoints")
 	arrowCb:SetScript("OnClick", function(self)
@@ -3732,10 +4449,10 @@ BuildSettings = function(parent)
 	s.arrowCb = arrowCb
 
 	y = y - 28
-	local pinSticky = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-	pinSticky:SetPoint("TOPLEFT", 10, y - 4)
+	local pinSticky = CreateFrame("CheckButton", nil, routePage, "UICheckButtonTemplate")
+	pinSticky:SetPoint("TOPLEFT", 4, y)
 	pinSticky:SetChecked(db.pinSticky ~= false)
-	local pinLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	local pinLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	pinLabel:SetPoint("LEFT", pinSticky, "RIGHT", 2, 0)
 	pinLabel:SetText("Pin overrides auto")
 	pinSticky:SetScript("OnClick", function(self)
@@ -3762,11 +4479,75 @@ BuildSettings = function(parent)
 	pinSticky:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.pinSticky = pinSticky
 
-	y = y - 28
-	local lootTotal = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-	lootTotal:SetPoint("TOPLEFT", 10, y - 4)
+	y = y - 30
+	local topLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	topLabel:SetPoint("TOPLEFT", 8, y)
+	topLabel:SetText("Quests to rank")
+	local topMinus = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
+	topMinus:SetSize(22, 20)
+	topMinus:SetPoint("LEFT", topLabel, "RIGHT", 8, 0)
+	topMinus:SetText("-")
+	local topBox = CreateFrame("EditBox", nil, routePage, "InputBoxTemplate")
+	topBox:SetSize(28, 20)
+	topBox:SetPoint("LEFT", topMinus, "RIGHT", 4, 0)
+	topBox:SetAutoFocus(false)
+	topBox:SetNumeric(true)
+	topBox:SetMaxLetters(2)
+	topBox:SetText(tostring(ClampTopN(db.topN)))
+	topBox:SetJustifyH("CENTER")
+	local topPlus = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
+	topPlus:SetSize(22, 20)
+	topPlus:SetPoint("LEFT", topBox, "RIGHT", 4, 0)
+	topPlus:SetText("+")
+	local function CommitTopBox()
+		local n = SetTopN(topBox:GetText())
+		topBox:SetText(tostring(n))
+		topBox:ClearFocus()
+	end
+	topMinus:SetScript("OnClick", function()
+		SetTopN((tonumber(topBox:GetText()) or db.topN or 8) - 1)
+	end)
+	topPlus:SetScript("OnClick", function()
+		SetTopN((tonumber(topBox:GetText()) or db.topN or 8) + 1)
+	end)
+	topBox:SetScript("OnEnterPressed", CommitTopBox)
+	topBox:SetScript("OnEditFocusLost", CommitTopBox)
+	topBox:SetScript("OnEscapePressed", function(self)
+		self:SetText(tostring(db.topN or 8))
+		self:ClearFocus()
+	end)
+	topMinus:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Quests to rank", 1, 1, 1)
+		GameTooltip:AddLine("How many quests appear in the ranked list (1–" .. tostring(TOP_N_MAX) .. "). Does not change Hard/Skip shelving.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("/route top <n>", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	topMinus:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	topPlus:SetScript("OnEnter", topMinus:GetScript("OnEnter"))
+	topPlus:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.topNBox = topBox
+
+	-- --- Extras: opt-in helpers (off by default) ---
+	local ey = -6
+	local extrasHead = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	extrasHead:SetPoint("TOPLEFT", 4, ey)
+	extrasHead:SetTextColor(0.55, 0.85, 1)
+	extrasHead:SetText("Optional")
+	ey = ey - 18
+	local extrasHint = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	extrasHint:SetPoint("TOPLEFT", 4, ey)
+	extrasHint:SetPoint("RIGHT", extrasPage, "RIGHT", -4, 0)
+	extrasHint:SetJustifyH("LEFT")
+	extrasHint:SetWordWrap(true)
+	extrasHint:SetTextColor(0.65, 0.7, 0.75)
+	extrasHint:SetText("Off by default. Turn on only what you want.")
+	ey = ey - 28
+
+	local lootTotal = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	lootTotal:SetPoint("TOPLEFT", 4, ey)
 	lootTotal:SetChecked(db.lootStackTotal == true)
-	local lootLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	local lootLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	lootLabel:SetPoint("LEFT", lootTotal, "RIGHT", 2, 0)
 	lootLabel:SetText("Loot stack totals")
 	lootTotal:SetScript("OnClick", function(self)
@@ -3778,18 +4559,50 @@ BuildSettings = function(parent)
 	lootTotal:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("Loot stack totals", 1, 1, 1)
-		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows how many you now hold — e.g. Silk Cloth x2 (47 total).", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows bags, bank, and vendor value under the loot line.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Off by default. Useful while farming quest reagents.", 0.55, 0.85, 1, true)
 		GameTooltip:Show()
 	end)
 	lootTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.lootTotal = lootTotal
 
-	y = y - 28
-	local mapLevels = CreateFrame("CheckButton", nil, s, "UICheckButtonTemplate")
-	mapLevels:SetPoint("TOPLEFT", 10, y - 4)
-	mapLevels:SetChecked(db.mapLevels ~= false)
-	local mapLevelsLabel = s:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	ey = ey - 28
+	local repStanding = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	repStanding:SetPoint("TOPLEFT", 4, ey)
+	repStanding:SetChecked(db.repStanding == true)
+	local repLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	repLabel:SetPoint("LEFT", repStanding, "RIGHT", 2, 0)
+	repLabel:SetText("Rep standing in chat")
+	repStanding:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.repStanding = self:GetChecked() and true or false
+		EnsureRepStandingFilter()
+		if db.repStanding then
+			local sample = DescribeWatchedRep()
+			if sample then
+				Print("rep standing in chat on · watched: " .. sample)
+			else
+				Print("rep standing in chat on · shows on next reputation gain/loss in chat")
+			end
+		else
+			Print("rep standing in chat off")
+		end
+	end)
+	repStanding:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Rep standing in chat", 1, 1, 1)
+		GameTooltip:AddLine("Annotates reputation chat lines with standing progress and % to the next rank — e.g. (Friendly 350/3000 — 12%). Nothing appears until you gain or lose rep.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off by default. /route rep toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	repStanding:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.repStanding = repStanding
+
+	ey = ey - 28
+	local mapLevels = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	mapLevels:SetPoint("TOPLEFT", 4, ey)
+	mapLevels:SetChecked(db.mapLevels == true)
+	local mapLevelsLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	mapLevelsLabel:SetPoint("LEFT", mapLevels, "RIGHT", 2, 0)
 	mapLevelsLabel:SetText("Level ranges on map")
 	mapLevels:SetScript("OnClick", function(self)
@@ -3805,22 +4618,90 @@ BuildSettings = function(parent)
 		GameTooltip:SetText("Level ranges on map", 1, 1, 1)
 		GameTooltip:AddLine("Outlines each area on the world map and writes its level range. Color is versus you.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Grey trivial, green easy, yellow your range, orange and red above you.", 0.55, 0.85, 1, true)
-		GameTooltip:AddLine("A continent shows zones. A zone shows the pockets inside it. /route levels toggles this.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off by default. Continent shows zones; a zone shows pockets. /route levels toggles this.", 0.55, 0.85, 1, true)
 		GameTooltip:Show()
 	end)
 	mapLevels:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.mapLevels = mapLevels
 
-	local about = CreateFrame("Frame", nil, s)
-	about:SetPoint("TOPLEFT", 8, -34)
-	about:SetPoint("BOTTOMRIGHT", -8, 8)
-	about:SetFrameLevel((s:GetFrameLevel() or 1) + 6)
-	about:EnableMouse(true)
-	about:Hide()
-	local aboutBg = about:CreateTexture(nil, "BACKGROUND")
-	aboutBg:SetAllPoints()
-	aboutBg:SetColorTexture(0.06, 0.08, 0.12, 1)
+	ey = ey - 28
+	local junkTotal = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	junkTotal:SetPoint("TOPLEFT", 4, ey)
+	junkTotal:SetChecked(db.junkVendorTotal == true)
+	local junkLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	junkLabel:SetPoint("LEFT", junkTotal, "RIGHT", 2, 0)
+	junkLabel:SetText("Junk vendor value")
+	junkTotal:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.junkVendorTotal = self:GetChecked() and true or false
+		if QuestRouteJunkValue and QuestRouteJunkValue.Refresh then
+			QuestRouteJunkValue.Refresh()
+		end
+		Print("junk vendor value " .. (db.junkVendorTotal and "on" or "off"))
+	end)
+	junkTotal:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Junk vendor value", 1, 1, 1)
+		GameTooltip:AddLine("Sums the sell price of junk-marked bag items (grey trash / Peddler coins) and shows it above your bag gold.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off by default. /route junk toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	junkTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.junkTotal = junkTotal
 
+	ey = ey - 28
+	local fishLevels = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	fishLevels:SetPoint("TOPLEFT", 4, ey)
+	fishLevels:SetChecked(db.fishLevels == true)
+	local fishLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	fishLabel:SetPoint("LEFT", fishLevels, "RIGHT", 2, 0)
+	fishLabel:SetText("Fishing skill on map")
+	fishLevels:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.fishLevels = self:GetChecked() and true or false
+		if QuestRouteFishLevels and QuestRouteFishLevels.Refresh then
+			QuestRouteFishLevels.Refresh()
+		end
+		Print("fishing skill on map " .. (db.fishLevels and "on" or "off"))
+	end)
+	fishLevels:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Fishing skill on map", 1, 1, 1)
+		GameTooltip:AddLine("Continent: each zone shows the minimum Fishing skill to cast. Zone map: min, no-escape, and your skill.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Red = too low, yellow = some fish escape, green = solid. Off by default. /route fishing toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	fishLevels:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.fishLevels = fishLevels
+
+	ey = ey - 28
+	local auctionChat = CreateFrame("CheckButton", nil, extrasPage, "UICheckButtonTemplate")
+	auctionChat:SetPoint("TOPLEFT", 4, ey)
+	auctionChat:SetChecked(db.auctionChat == true)
+	local auctionLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	auctionLabel:SetPoint("LEFT", auctionChat, "RIGHT", 2, 0)
+	auctionLabel:SetText("Auction chat")
+	auctionChat:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.auctionChat = self:GetChecked() and true or false
+		if QuestRouteAuctionChat and QuestRouteAuctionChat.Refresh then
+			QuestRouteAuctionChat.Refresh()
+		end
+		Print("auction chat " .. (db.auctionChat and "on" or "off"))
+	end)
+	auctionChat:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Auction chat", 1, 1, 1)
+		GameTooltip:AddLine("Creating an auction: listing count and estimated total value.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Sold: gross/net estimate and clock time when mail gold should arrive (~1 hour).", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Also notes mailbox gold ready to collect, if the inbox was checked recently.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off by default. /route auction toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:Show()
+	end)
+	auctionChat:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.auctionChat = auctionChat
+
+	-- --- About ---
 	local aboutIcon = about:CreateFontString(nil, "OVERLAY")
 	aboutIcon:SetPoint("TOP", 0, -8)
 	if not SetIcon(aboutIcon, "compass", 22) then
@@ -3851,19 +4732,19 @@ BuildSettings = function(parent)
 	about:EnableMouseWheel(true)
 	about:SetScript("OnMouseWheel", ScrollAbout)
 
-	local y = -2
+	local ay = -2
 	local function AddHeading(text)
 		local fs = child:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		fs:SetPoint("TOPLEFT", 2, y)
+		fs:SetPoint("TOPLEFT", 2, ay)
 		fs:SetWidth(childW - 4)
 		fs:SetJustifyH("LEFT")
 		fs:SetTextColor(0.55, 0.85, 1)
 		fs:SetText(text)
-		y = y - 18
+		ay = ay - 18
 	end
 	local function AddCopy(text)
 		local fs = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		fs:SetPoint("TOPLEFT", 2, y)
+		fs:SetPoint("TOPLEFT", 2, ay)
 		fs:SetWidth(childW - 4)
 		fs:SetJustifyH("LEFT")
 		fs:SetJustifyV("TOP")
@@ -3876,21 +4757,21 @@ BuildSettings = function(parent)
 			for _ in text:gmatch("\n") do lines = lines + 1 end
 			h = lines * 14
 		end
-		y = y - h - 8
+		ay = ay - h - 8
 	end
 	local function AddLink(url)
 		local box = CreateFrame("EditBox", nil, child, "InputBoxTemplate")
 		box:SetAutoFocus(false)
 		box:SetFontObject(GameFontHighlightSmall)
 		box:SetHeight(18)
-		box:SetPoint("TOPLEFT", 6, y)
+		box:SetPoint("TOPLEFT", 6, ay)
 		box:SetPoint("RIGHT", child, "RIGHT", -8, 0)
 		box:SetText(url)
 		box:SetCursorPosition(0)
 		box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 		box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
 		box:SetScript("OnEditFocusLost", function(self) self:HighlightText(0, 0) end)
-		y = y - 26
+		ay = ay - 26
 	end
 
 	local version = ""
@@ -3918,11 +4799,11 @@ BuildSettings = function(parent)
 	for i = 1, #requirements do
 		local name, why, url = requirements[i][1], requirements[i][2], requirements[i][3]
 		local nameFs = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		nameFs:SetPoint("TOPLEFT", 2, y)
+		nameFs:SetPoint("TOPLEFT", 2, ay)
 		nameFs:SetWidth(childW - 4)
 		nameFs:SetJustifyH("LEFT")
 		nameFs:SetText(name)
-		y = y - 14
+		ay = ay - 14
 		AddCopy(why)
 		AddLink(url)
 	end
@@ -3930,38 +4811,61 @@ BuildSettings = function(parent)
 	AddHeading("Icons")
 	AddCopy("The lift, the fall, the gear, and the compass are RPG Awesome, by Daniela Howe and Ivan Montiel.\n\nThe font is under the SIL Open Font License 1.1. A copy is in this addon's Fonts folder.\n\nThe pictures began as Game Icons, game-icons.net.")
 	AddLink("https://github.com/nagoshiashumari/Rpg-Awesome")
-	child:SetHeight(math.max(1, -y + 8))
+	child:SetHeight(math.max(1, -ay + 8))
+
+	local tabs = {
+		route = routeTab,
+		extras = extrasTab,
+		about = aboutTab,
+	}
+	local pages = {
+		route = routePage,
+		extras = extrasPage,
+		about = about,
+	}
 
 	local function ShowPage(page)
-		page = page == "about" and "about" or "options"
+		if page == "options" or page == "cols" or page == "columns" or page == "settings" then
+			page = "route"
+		elseif page ~= "extras" and page ~= "about" then
+			page = "route"
+		end
 		s.page = page
-		about:SetShown(page == "about")
+		for name, frame in pairs(pages) do
+			frame:SetShown(name == page)
+		end
 		local onR, onG, onB = 0.16, 0.32, 0.42
 		local offR, offG, offB = 0.10, 0.12, 0.16
-		if page == "about" then
-			aboutTab.bg:SetColorTexture(onR, onG, onB, 1)
-			optionsTab.bg:SetColorTexture(offR, offG, offB, 0.95)
-			aboutTab.label:SetTextColor(0.7, 0.92, 1)
-			optionsTab.label:SetTextColor(0.65, 0.7, 0.75)
-		else
-			optionsTab.bg:SetColorTexture(onR, onG, onB, 1)
-			aboutTab.bg:SetColorTexture(offR, offG, offB, 0.95)
-			optionsTab.label:SetTextColor(0.7, 0.92, 1)
-			aboutTab.label:SetTextColor(0.65, 0.7, 0.75)
+		for name, tab in pairs(tabs) do
+			if name == page then
+				tab.bg:SetColorTexture(onR, onG, onB, 1)
+				tab.label:SetTextColor(0.7, 0.92, 1)
+			else
+				tab.bg:SetColorTexture(offR, offG, offB, 0.95)
+				tab.label:SetTextColor(0.65, 0.7, 0.75)
+			end
 		end
 	end
-	optionsTab:SetScript("OnClick", function() ShowPage("options") end)
+	routeTab:SetScript("OnClick", function() ShowPage("route") end)
+	extrasTab:SetScript("OnClick", function() ShowPage("extras") end)
 	aboutTab:SetScript("OnClick", function() ShowPage("about") end)
 	s.ShowPage = ShowPage
-	ShowPage("options")
+	ShowPage("route")
 
 	s:SetScript("OnShow", function()
 		EnsureDB()
 		chain:SetChecked(db.chain ~= false)
 		arrowCb:SetChecked(db.setArrow ~= false)
 		pinSticky:SetChecked(db.pinSticky ~= false)
+		if topBox and not topBox:HasFocus() then
+			topBox:SetText(tostring(ClampTopN(db.topN)))
+		end
 		lootTotal:SetChecked(db.lootStackTotal == true)
-		mapLevels:SetChecked(db.mapLevels ~= false)
+		repStanding:SetChecked(db.repStanding == true)
+		mapLevels:SetChecked(db.mapLevels == true)
+		junkTotal:SetChecked(db.junkVendorTotal == true)
+		fishLevels:SetChecked(db.fishLevels == true)
+		auctionChat:SetChecked(db.auctionChat == true)
 	end)
 
 	settingsUI = s
@@ -4055,7 +4959,7 @@ BuildUI = function()
 	optsBtn:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Options", 1, 1, 1)
-		GameTooltip:AddLine("Columns, pathing, and waypoints. About has the author, the addons this one uses, and the icon credits.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Route: columns and pathing. Extras: opt-in helpers (off by default). About: author, deps, icon credits.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	optsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4088,9 +4992,9 @@ BuildUI = function()
 	f.autoBtn = autoBtn
 
 	local arrowBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	arrowBtn:SetSize(58, 22)
+	arrowBtn:SetSize(78, 22)
 	arrowBtn:SetPoint("RIGHT", autoBtn, "LEFT", -6, 0)
-	arrowBtn:SetText(WaypointsEnabled() and "Arrow" or "Paused")
+	StylePauseButton(arrowBtn, WaypointsEnabled())
 	arrowBtn:SetScript("OnClick", function()
 		SetWaypointsEnabled(not WaypointsEnabled(), false)
 		if settingsUI and settingsUI.arrowCb then
@@ -4101,9 +5005,9 @@ BuildUI = function()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("TomTom waypoints", 1, 1, 1)
 		if WaypointsEnabled() then
-			GameTooltip:AddLine("Click to pause — Quest Route stops writing TomTom so you can do a side task.", 0.8, 0.8, 0.8, true)
+			GameTooltip:AddLine("Pause — Quest Route stops writing TomTom so you can do a side task.", 0.8, 0.8, 0.8, true)
 		else
-			GameTooltip:AddLine("Click to resume — arrow follows the route again.", 0.8, 0.8, 0.8, true)
+			GameTooltip:AddLine("Unpause — arrow follows the route again.", 0.8, 0.8, 0.8, true)
 		end
 		GameTooltip:Show()
 	end)
@@ -4422,6 +5326,26 @@ BuildUI = function()
 		f.rows[i] = btn
 	end
 
+	-- Loading overlay while Questie (and coords) come up
+	local loadPanel = CreateFrame("Frame", nil, f)
+	loadPanel:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -4)
+	loadPanel:SetPoint("BOTTOMRIGHT", -10, 40)
+	loadPanel:Hide()
+	local loadBg = loadPanel:CreateTexture(nil, "BACKGROUND")
+	loadBg:SetAllPoints()
+	loadBg:SetColorTexture(0.06, 0.09, 0.14, 0.92)
+	local loadTitle = loadPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	loadTitle:SetPoint("CENTER", 0, 10)
+	loadTitle:SetTextColor(0.55, 0.85, 1)
+	loadTitle:SetText("Waiting for Questie")
+	local loadSub = loadPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	loadSub:SetPoint("TOP", loadTitle, "BOTTOM", 0, -6)
+	loadSub:SetTextColor(0.7, 0.78, 0.88)
+	loadSub:SetText("Loading addons…")
+	f.loadPanel = loadPanel
+	f.loadTitle = loadTitle
+	f.loadSub = loadSub
+
 	BuildSettings(f)
 	BuildDetailPanel()
 	ui = f
@@ -4459,8 +5383,14 @@ ShowRoute = function(setArrow)
 	BuildUI()
 	db.shown = true
 	local restoring = setArrow == "restore"
-	if Questie and not QuestieReady() and not restoring then
-		Print("Questie is still loading — try again in a few seconds")
+	if Questie and not QuestieReady() then
+		if not restoring then
+			-- Quiet: loader in the table is enough
+		end
+		lastRoute = {}
+		StartAddonWait()
+		ui:Show()
+		return
 	end
 	local rows, mode = BuildRoute()
 	lastRoute = rows or {}
@@ -4471,6 +5401,7 @@ ShowRoute = function(setArrow)
 			Print("no quests to route (empty log, or Questie has no coords yet)")
 		end
 		if ui then
+			SetLoadingVisible(false)
 			if waitingCoords then
 				ui.sub:SetText(PlayerOnTaxi()
 					and "on flight path — route pauses until you land"
@@ -4492,7 +5423,9 @@ ShowRoute = function(setArrow)
 
 	if db.chat and not restoring and not waitingCoords then
 		local n = math.min(db.topN or 8, #lastRoute)
-		Print(string.format("suggested order (%s) — top %d of %d:", tostring(mode), n, #lastRoute))
+		Print(string.format("%s |cffcfd8dcorder|r  |cff9aa0a6%s|r  top %d / %d",
+			CHAT_MARK, tostring(mode), n, #lastRoute))
+		Print(FormatChatHeader())
 		for i = 1, n do
 			Print(FormatChatRow(i, lastRoute[i]))
 		end
@@ -4672,6 +5605,7 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 		EnsureDB()
 		EnsureRefreshHook()
 		EnsureLootStackFilter()
+		EnsureRepStandingFilter()
 		EnsureTomTomYieldHook()
 		if Questie and Questie.API and Questie.API.RegisterOnReady then
 			pcall(function()
@@ -4783,11 +5717,15 @@ local function Help()
 	Print("/route go [n] — pin arrow to row n   ·  /route unpin — back to auto")
 	Print("/route pin sticky|soft — keep row pick, or let updates retarget #1")
 	Print("/route top <n> · /route flights · /route options · /route reset")
-	Print("/route arrow on|off — pause/resume TomTom (or press Arrow on the panel)")
+	Print("/route arrow on|off — pause/unpause TomTom (or Pause/Unpause on the panel)")
 	Print("/route auto|chain|chat on|off — toggles")
-	Print("/route levels — level-range outlines on the world map")
-	Print("/route about — icon credits")
-	Print("UI: Arrow = waypoints · H/S = Hard/Skip · click = details · right-click = pin")
+	Print("/route levels [on|off] — map level ranges (Extras; off by default)")
+	Print("/route junk [on|off] — junk vendor total on bags (Extras; off by default)")
+	Print("/route fishing [on|off] — fishing skill on map (Extras; off by default)")
+	Print("/route rep [on|off] — rep standing in chat (Extras; off by default)")
+	Print("/route auction [on|off|status] — AH create/sold chat (Extras; off by default)")
+	Print("/route extras · /route about")
+	Print("UI: Pause/Unpause = waypoints · H/S = Hard/Skip · click = details · right-click = pin")
 end
 
 SLASH_QUESTROUTE1 = "/route"
@@ -4847,13 +5785,11 @@ SlashCmdList.QUESTROUTE = function(msg)
 		UpdatePinChrome()
 	elseif cmd == "top" then
 		local n = tonumber(rest)
-		if not n or n < 1 or n > MAX_ROWS then
-			Print("usage: /route top 8  (max " .. MAX_ROWS .. ")")
+		if not n then
+			Print(string.format("ranking top %d · usage: /route top <1-%d>", db.topN or 8, TOP_N_MAX))
 			return
 		end
-		db.topN = n
-		Print("showing top " .. n)
-		if #lastRoute > 0 then RefreshUI("questie") end
+		SetTopN(n)
 	elseif cmd == "arrow" or cmd == "wp" or cmd == "waypoints" then
 		local sub = (rest or ""):lower()
 		if sub == "on" then
@@ -4886,12 +5822,69 @@ SlashCmdList.QUESTROUTE = function(msg)
 		local on
 		if sub == "on" then on = true
 		elseif sub == "off" then on = false
-		else on = not (db.mapLevels ~= false) end
+		else on = not (db.mapLevels == true) end
 		db.mapLevels = on and true or false
 		if QuestRouteMapLevels and QuestRouteMapLevels.Refresh then
 			QuestRouteMapLevels.Refresh()
 		end
 		Print("map level ranges " .. (db.mapLevels and "on" or "off"))
+	elseif cmd == "junk" or cmd == "junkvalue" then
+		local sub = (rest or ""):lower()
+		local on
+		if sub == "on" then on = true
+		elseif sub == "off" then on = false
+		else on = not (db.junkVendorTotal == true) end
+		db.junkVendorTotal = on and true or false
+		if QuestRouteJunkValue and QuestRouteJunkValue.Refresh then
+			QuestRouteJunkValue.Refresh()
+		end
+		Print("junk vendor value " .. (db.junkVendorTotal and "on" or "off"))
+	elseif cmd == "rep" or cmd == "reputation" or cmd == "standing" then
+		local sub = (rest or ""):lower()
+		local on
+		if sub == "on" then on = true
+		elseif sub == "off" then on = false
+		else on = not (db.repStanding == true) end
+		db.repStanding = on and true or false
+		EnsureRepStandingFilter()
+		if db.repStanding then
+			local sample = DescribeWatchedRep()
+			if sample then
+				Print("rep standing in chat on · watched: " .. sample)
+			else
+				Print("rep standing in chat on · shows on next reputation gain/loss in chat")
+			end
+		else
+			Print("rep standing in chat off")
+		end
+	elseif cmd == "fishing" or cmd == "fish" or cmd == "fishlevels" then
+		local sub = (rest or ""):lower()
+		local on
+		if sub == "on" then on = true
+		elseif sub == "off" then on = false
+		else on = not (db.fishLevels == true) end
+		db.fishLevels = on and true or false
+		if QuestRouteFishLevels and QuestRouteFishLevels.Refresh then
+			QuestRouteFishLevels.Refresh()
+		end
+		Print("fishing skill on map " .. (db.fishLevels and "on" or "off"))
+	elseif cmd == "auction" or cmd == "ah" or cmd == "auctions" then
+		local sub = (rest or ""):lower()
+		if sub == "status" or sub == "sum" or sub == "summary" then
+			if QuestRouteAuctionChat and QuestRouteAuctionChat.PrintSummary then
+				QuestRouteAuctionChat.PrintSummary()
+			end
+		else
+			local on
+			if sub == "on" then on = true
+			elseif sub == "off" then on = false
+			else on = not (db.auctionChat == true) end
+			db.auctionChat = on and true or false
+			if QuestRouteAuctionChat and QuestRouteAuctionChat.Refresh then
+				QuestRouteAuctionChat.Refresh()
+			end
+			Print("auction chat " .. (db.auctionChat and "on" or "off"))
+		end
 	elseif cmd == "chain" then
 		local sub = (rest or ""):lower()
 		if sub == "on" then db.chain = true
@@ -4899,7 +5892,7 @@ SlashCmdList.QUESTROUTE = function(msg)
 		else db.chain = not db.chain end
 		Print("chained path " .. (db.chain and "on" or "off"))
 		ShowRoute(false)
-	elseif cmd == "about" then
+	elseif cmd == "about" or cmd == "extras" then
 		BuildUI()
 		if not ui:IsShown() then ShowRoute(false) end
 		if not settingsUI:IsShown() then
@@ -4907,12 +5900,17 @@ SlashCmdList.QUESTROUTE = function(msg)
 			settingsUI:Show()
 			settingsUI:Raise()
 		end
-		if settingsUI.ShowPage then settingsUI.ShowPage("about") end
+		if settingsUI.ShowPage then settingsUI.ShowPage(cmd) end
 	elseif cmd == "cols" or cmd == "columns" or cmd == "settings" or cmd == "options" then
 		BuildUI()
 		if not ui:IsShown() then ShowRoute(false) end
-		ToggleSettings()
-		if settingsUI and settingsUI.ShowPage then settingsUI.ShowPage("options") end
+		if not settingsUI:IsShown() then
+			ToggleSettings()
+		else
+			PlaceSettingsPanel(ui)
+			settingsUI:Raise()
+		end
+		if settingsUI and settingsUI.ShowPage then settingsUI.ShowPage("route") end
 	elseif cmd == "reset" then
 		db.point, db.rel, db.x, db.y = "CENTER", "CENTER", 280, 80
 		if ui then

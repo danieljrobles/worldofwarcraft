@@ -46,4 +46,10 @@ Slash help: `/route help`
 
 ## Version
 
-1.8.24
+1.8.32
+
+## Options
+
+Gear on the route window → **Route** (columns / pathing), **Extras** (opt-in; off by default), **About**.
+
+Extras today: loot stack totals, rep standing in chat (`/route rep`), map level-range outlines (`/route levels`), junk vendor value on bags (`/route junk`), fishing skill on map (`/route fishing`), auction create/sold chat (`/route auction`).
