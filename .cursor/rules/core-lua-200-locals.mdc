@@ -1,0 +1,24 @@
+---
+description: Core.lua is at Lua 5.1's 200-local cap. A new file-scope local stops Quest Route from loading.
+alwaysApply: true
+---
+
+# Core.lua local cap
+
+WoW Forever runs Lua 5.1. One function may have 200 locals. The main chunk of `Core.lua` is at 200. Adding one more makes the client reject the file. Login chat never mentions Quest Route. `Logs/FrameXML.log` says `main function has more than 200 local variables`. This has already happened twice.
+
+File: `/Applications/World of Warcraft/_forever_/Interface/AddOns/QuestRoute/Core.lua`
+
+What counts: every file-scope `local`, every `local function`, and each name in `local a, b`. Locals inside a function do not count.
+
+```lua
+-- BAD — new file-scope local, addon will not load
+local function Helper() end
+
+-- GOOD — nested, or stored on a frame that already exists
+f.Helper = function() end
+```
+
+Before finishing a `Core.lua` edit, confirm the main chunk is still at or under 200. After `/reload`, `FrameXML.log` must not gain that error, and chat should show the Quest Route load line.
+
+Other Lua 5.1 traps in this file: no `continue`, no `//`, no `goto`. `local function Foo` is nil until its line runs. A `local Foo` later in the chunk makes earlier functions see nil when they call `Foo`.

@@ -1,0 +1,14 @@
+---
+description: Quest Route controls use the app's green chrome. Do not use Blizzard's red close button.
+alwaysApply: true
+---
+
+# Quest Route branding
+
+Close buttons and text buttons in Quest Route use the app chrome: dark green fill `0.08, 0.20, 0.16`, green edge `0.45, 0.78, 0.62`, light green glyph, cyan border on hover `0.55, 0.85, 1`.
+
+- Do not use `UIPanelCloseButton`. That is the red X. Use `COL.MarkButton(parent, "x")`.
+- Do not use `UIPanelButtonTemplate` for Quest Route actions. Use `COL.PanelButton(parent)`, then `SetSize` and `SetText`.
+- The minimize control is the same mark button. `+` and `x` match.
+- Difficulty colors on the route (red, orange, yellow, green, grey) stay. Those describe quest level, not chrome.
+- `COL.MarkButton` and `COL.PanelButton` are fields on `COL`, not new file-scope locals. `Core.lua` is at the 200-local cap.

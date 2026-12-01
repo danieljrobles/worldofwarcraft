@@ -1,0 +1,17 @@
+---
+description: Where Quest Route lives, how it loads, credits, and how to push it.
+alwaysApply: true
+---
+
+# Quest Route on WoW Forever
+
+Live addon: `/Applications/World of Warcraft/_forever_/Interface/AddOns/QuestRoute/`. The `d4` workspace is Forever Lib. Do not put Quest Route in it. Do not install BetterChatLog unless asked.
+
+- One TOC: `QuestRoute.toc`, `## Interface: 16001`. Do not add a flavor TOC.
+- Lua edits apply on `/reload`. A new TOC file needs a full client restart.
+- Enablement file for Burro-Grande is CRLF with no blank line: `WTF/Account/ROBLES/91/Burro-Grande/AddOns.txt`. An addon missing from that file does not load.
+- When the route "does not load", read `Logs/FrameXML.log` and `Logs/General.log` before changing behavior.
+- Author is Burro. Do not invent a personal name from `danieljrobles` or `drobles`.
+- RPG Awesome is the TTF only. `Fonts/OFL.txt` stays beside `Fonts/rpgawesome-webfont.ttf`. Do not rename or edit the font. Credits stay on the About tab: Daniela Howe, SIL OFL 1.1, Game Icons.
+- CurseForge slugs: `questie`, `questiedb`, `tomtom`, `all-the-things`.
+- Repo: `github.com/danieljrobles/worldofwarcraft`. `gh` as `drobles-bcg` cannot push. Push with `GIT_SSH_COMMAND='ssh -i ~/.ssh/djr-mac-cursor -o IdentitiesOnly=yes'` to `git@github.com:danieljrobles/worldofwarcraft.git`. Do not change git config. Do not commit or push unless asked.

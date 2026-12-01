@@ -1,0 +1,14 @@
+---
+description: How to work in this project. Commits, chat titles, wording, and names.
+alwaysApply: true
+---
+
+# Session conduct
+
+- Never rename a chat. Each chat is an agent the user keeps separate.
+- Do not commit, push, or open a pull request unless the user asks in that message.
+- On a requested commit: do not change git config, do not force-push, do not skip hooks, do not amend unless they asked and that commit is yours and unpushed. Pass the message with a HEREDOC. If a hook rejects it, make a new commit.
+- On a requested PR: use `gh`. Check status, diff, and the branch log first, then push and `gh pr create`.
+- Say the thing directly. Skip contrast such as "X, not Y" when nothing asked for the contrast.
+- Do not invent a person's name from a username, email, or initials.
+- For a web UI change, use the changed flow in the browser. A single screenshot is not verification. This addon is not a web app: confirm load from `Logs/FrameXML.log` and say that `/reload` is still required.

@@ -1,0 +1,38 @@
+---
+description: What a WoW Forever addon must not do. Restricted combat log, secret combat values, protected actions, and Blizzard's addon policy and EULA.
+alwaysApply: true
+---
+
+# WoW Forever addon limits
+
+These addons live outside the workspace, so this applies on every edit. Sparklines already hit the first one: the client showed "blocked from an action only available to the Blizzard UI." `pcall` does not stop that dialog. `ADDON_ACTION_BLOCKED` names the function.
+
+## Combat log is closed
+
+`COMBAT_LOG_EVENT_UNFILTERED` is restricted. Do not `RegisterEvent` it. Do not call `CombatLogGetCurrentEventInfo`, `C_CombatLog.GetCurrentEventInfo`, `C_CombatLogSecure`, or `C_CombatLogInternal`. If `C_CombatLogSecure` or `C_CombatLogInternal` exists, the log is closed to addons. Read your own combat chat, or a plain number from `C_DamageMeter` after `issecretvalue` says it is not secret.
+
+```lua
+-- BAD — the client blocks this and blames the addon
+frame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+
+-- GOOD — chat text, or a meter total that is a normal number
+frame:RegisterEvent("CHAT_MSG_SPELL_SELF_DAMAGE")
+```
+
+## Secret combat values
+
+Forever follows Midnight's rule: a secret value may be drawn, and it may not be read to make a decision. Check `issecretvalue` before any compare, branch, or arithmetic. If it is secret, treat it as missing. Do not use it to choose a spell, a target, a route, or a chart point.
+
+## Protected actions
+
+Do not call protected functions from addon code (`CastSpellByName`, `CastSpellByID`, `UseAction`, `TargetUnit`, `Jump`, and the rest of that set). Do not replace a secure function. Watch one with `hooksecurefunc`. During combat lockdown, do not show, hide, move, reparent, or resize a protected frame.
+
+An addon does not play the character. No unattended loop, no rotation that presses the button, no external macro, memory reader, or packet tool. One player action stays one game action.
+
+## Blizzard's published terms
+
+UI Add-On Development Policy: code stays readable, the addon is free, no in-game ads, no in-game donation asks, nothing past the game's rating, and nothing that hammers chat, disk, or frame rate.
+
+EULA, 21 March 2024, License Limitations: no cheats, bots, or hacks; no software that changes gameplay outside what Blizzard authorizes; no reverse engineering or modifying the client; no mining the client outside the Lua API it exposes; no gathering gold, items, or boosting to sell outside the game; no commercial offers inside the addon; no exploiting a bug to duplicate items.
+
+Stay inside the Lua API the client exposes. If a call would need the combat log, a secret used as a decision, or a protected action, leave it out.
