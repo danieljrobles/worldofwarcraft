@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Sparklines
+## Notes: Small rolling charts. Starts with your DPS, and other lines can be added later.
+## Author: Burro
+## Version: 1.0.0
+## SavedVariables: SparklinesDB
+
+Core.lua
+Dps.lua
