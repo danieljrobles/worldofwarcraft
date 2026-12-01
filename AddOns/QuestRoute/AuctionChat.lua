@@ -32,6 +32,13 @@ local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
 
+-- The yellow notice is UIErrorsFrame, separate from the chat log. Sale details go there too.
+local function Yellow(line)
+	if type(line) ~= "string" or line == "" then return end
+	if not UIErrorsFrame or not UIErrorsFrame.AddMessage then return end
+	UIErrorsFrame:AddMessage(line, 0.55, 0.85, 1, 1)
+end
+
 local function MoneyText(copper)
 	copper = math.floor(tonumber(copper) or 0)
 	if copper < 0 then copper = 0 end
@@ -89,10 +96,10 @@ local function SnapshotOwned()
 	ownedCache = {}
 	ownedValue = 0
 	byName = {}
-	if not GetNumAuctionItems or not GetAuctionItemInfo then
-		return ownedCache, ownedValue
+	local n = 0
+	if GetNumAuctionItems and GetAuctionItemInfo then
+		n = GetNumAuctionItems("owner") or 0
 	end
-	local n = GetNumAuctionItems("owner") or 0
 	for i = 1, n do
 		local ok, name, _tex, count, _q, _can, _lvl, _lvlH, minBid, _inc, buyout, bidAmount, _hb, _bf, _own, _of, saleStatus, itemId =
 			pcall(GetAuctionItemInfo, "owner", i)
@@ -124,7 +131,33 @@ local function SnapshotOwned()
 			end
 		end
 	end
-	if n > 0 then SaveAllListings() end
+	if n == 0 and C_AuctionHouse and C_AuctionHouse.GetOwnedAuctions then
+		local okM, list = pcall(C_AuctionHouse.GetOwnedAuctions)
+		if okM and type(list) == "table" then
+			for i = 1, #list do
+				local a = list[i]
+				if type(a) == "table" and a.status ~= 1 then
+					local buy = tonumber(a.buyoutAmount) or 0
+					local bid = tonumber(a.bidAmount) or 0
+					local price = buy > 0 and buy or bid
+					local name = StripLinkName(a.itemLink) or "item"
+					local row = {
+						name = name,
+						count = tonumber(a.quantity) or 1,
+						buyout = buy,
+						minBid = bid,
+						price = price,
+						itemId = a.itemID,
+						link = a.itemLink,
+					}
+					ownedCache[#ownedCache + 1] = row
+					ownedValue = ownedValue + price
+					byName[name:lower()] = row
+				end
+			end
+		end
+	end
+	if #ownedCache > 0 then SaveAllListings() end
 	return ownedCache, ownedValue
 end
 
@@ -296,7 +329,7 @@ end
 local function PrintOwnedSummary(reason)
 	local list, value = SnapshotOwned()
 	local n = #list
-	Print(string.format(
+	local head = string.format(
 		"%s |cffffd100auctions|r  %s |cff9aa0a6%s|r |cffffffff%d|r  %s |cff9aa0a6%s|r |cffffffff%s|r",
 		CHAT_MARK,
 		CHAT_PIPE,
@@ -305,7 +338,9 @@ local function PrintOwnedSummary(reason)
 		CHAT_PIPE,
 		"est. value",
 		MoneyText(value)
-	))
+	)
+	Print(head)
+	Yellow(head)
 	if reason then
 		Print(string.format("   |cff9aa0a6%s|r", reason))
 	end
@@ -392,7 +427,7 @@ local function SoldItemFromMsg(msg)
 	if item then return item end
 	local lower = msg:lower()
 	local at = lower:find("auction of ", 1, true)
-	if at and lower:find("buyer", 1, true) then
+	if at and (lower:find("buyer", 1, true) or lower:find("sold", 1, true)) then
 		local name = msg:sub(at + 11):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		name = name:gsub("%.$", ""):gsub("^%s+", ""):gsub("%s+$", "")
 		if name ~= "" then return name end
@@ -450,13 +485,51 @@ local function SoldSummary(itemText)
 	return text
 end
 
--- Hang the sale stats on the system line itself, the way loot totals hang on loot lines.
-local function FilterSystem(_, _event, msg, ...)
-	if not Enabled() then return false end
-	if type(msg) ~= "string" then return false end
+local announced = {}
+
+local function Fresh(key)
+	local now = GetTime and GetTime() or 0
+	if announced[key] and (now - announced[key]) < 2 then return false end
+	announced[key] = now
+	return true
+end
+
+local function ShowDetail(text)
+	if type(text) ~= "string" or text == "" then return end
+	local rest = text
+	while rest ~= "" do
+		local line, nxt = rest:match("^(.-)|n(.*)$")
+		if not line then
+			Print(rest)
+			Yellow(rest)
+			break
+		end
+		Print(line)
+		Yellow(line)
+		rest = nxt
+	end
+end
+
+local function AnnounceMessage(msg)
+	if not Enabled() or type(msg) ~= "string" then return end
+	if msg:find(CHAT_MARK, 1, true) then return end
 	local soldItem = SoldItemFromMsg(msg)
-	if not soldItem then return false end
-	return false, msg .. "|n" .. SoldSummary(soldItem), ...
+	if soldItem then
+		if Fresh("sold:" .. soldItem) then
+			ShowDetail(SoldSummary(soldItem))
+			RequestInboxRefresh()
+		end
+		return
+	end
+	if IsAuctionCreatedMsg(msg) and Fresh("created") then
+		ScheduleCreateSummary("auction created")
+	end
+end
+
+-- Chat log copy. The yellow on-screen line is handled separately.
+local function FilterSystem(_, _event, msg, ...)
+	AnnounceMessage(msg)
+	return false
 end
 
 local function EnsureFilter()
@@ -489,6 +562,40 @@ local function HookPostApis()
 		hooksecurefunc("StartAuction", OnPostOrStart)
 		QuestRouteAuctionChat._hookedStart = true
 	end
+	if C_AuctionHouse and C_AuctionHouse.PostItem and not QuestRouteAuctionChat._hookedPostItem then
+		hooksecurefunc(C_AuctionHouse, "PostItem", function(loc, _dur, qty, bid, buyout)
+			if not Enabled() then return end
+			local link
+			if loc and C_Item and C_Item.GetItemLink then
+				local ok, l = pcall(C_Item.GetItemLink, loc)
+				if ok then link = l end
+			end
+			RememberListing(StripLinkName(link) or "?", buyout, bid, qty, link)
+			ScheduleCreateSummary("auction created")
+		end)
+		QuestRouteAuctionChat._hookedPostItem = true
+	end
+	if C_AuctionHouse and C_AuctionHouse.PostCommodity and not QuestRouteAuctionChat._hookedPostComm then
+		hooksecurefunc(C_AuctionHouse, "PostCommodity", function(loc, _dur, qty, unitPrice)
+			if not Enabled() then return end
+			local link
+			if loc and C_Item and C_Item.GetItemLink then
+				local ok, l = pcall(C_Item.GetItemLink, loc)
+				if ok then link = l end
+			end
+			local count = tonumber(qty) or 1
+			local total = (tonumber(unitPrice) or 0) * count
+			RememberListing(StripLinkName(link) or "?", total, nil, count, link)
+			ScheduleCreateSummary("auction created")
+		end)
+		QuestRouteAuctionChat._hookedPostComm = true
+	end
+	if UIErrorsFrame and UIErrorsFrame.AddMessage and not QuestRouteAuctionChat._hookedErr then
+		hooksecurefunc(UIErrorsFrame, "AddMessage", function(_, msg)
+			AnnounceMessage(msg)
+		end)
+		QuestRouteAuctionChat._hookedErr = true
+	end
 end
 
 local events = CreateFrame("Frame")
@@ -508,14 +615,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 	end
 	if not Enabled() then return end
 	if event == "CHAT_MSG_SYSTEM" then
-		if IsAuctionCreatedMsg(arg1) then
-			ScheduleCreateSummary("auction created")
-			return
-		end
-		-- Sale stats are added by FilterSystem so they sit under the yellow line.
-		if SoldItemFromMsg(arg1) then
-			RequestInboxRefresh()
-		end
+		AnnounceMessage(arg1)
 		return
 	end
 	if event == "AUCTION_HOUSE_SHOW" then

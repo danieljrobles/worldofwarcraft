@@ -8,8 +8,9 @@ local ADDON = ...
 
 SparklinesDB = SparklinesDB or {}
 
-local WINDOW = 40 -- seconds of history, one sample per second
-local ROW_H = 28
+local WINDOW = 60 -- one minute of history, one sample per second
+local ROW_H = 42
+local PLOT_H = 18
 local PAD = 8
 
 local db
@@ -42,6 +43,25 @@ local function FormatNum(n)
 		return string.format("%.2fk", n / 1000)
 	end
 	return tostring(math.floor(n + 0.5))
+end
+
+-- Whole numbers. A raw secret prints as 103.06666666667 if it is handed to SetText.
+local numCfg
+local function Rounded(value)
+	if not Secret(value) then return FormatNum(value) end
+	if type(CreateAbbreviateConfig) ~= "function" or type(AbbreviateNumbers) ~= "function" then return nil end
+	if not numCfg then
+		local ok, cfg = pcall(CreateAbbreviateConfig, {
+			{ breakpoint = 1000000, abbreviation = "M", significandDivisor = 10000, fractionDivisor = 100, abbreviationIsGlobal = false },
+			{ breakpoint = 1000, abbreviation = "k", significandDivisor = 100, fractionDivisor = 10, abbreviationIsGlobal = false },
+			{ breakpoint = 1, abbreviation = "", significandDivisor = 1, fractionDivisor = 1, abbreviationIsGlobal = false },
+		})
+		if ok and cfg then numCfg = { config = cfg } end
+	end
+	if not numCfg then return nil end
+	local ok, text = pcall(AbbreviateNumbers, value, numCfg)
+	if ok and text ~= nil then return text end
+	return nil
 end
 
 -- Public registry. A source is { id, label, r, g, b, Poll = function(dt) return number end }.
@@ -97,19 +117,58 @@ local function Recent(samples, n)
 	return total / count
 end
 
-local function ShowValue(font, value)
-	if Secret(value) then
-		if type(AbbreviateNumbers) == "function" then
-			local ok, text = pcall(AbbreviateNumbers, value)
-			if ok and text ~= nil then
-				font:SetText(text)
-				return
-			end
+local function PlainMax(samples)
+	local maxv, maxi = 0, 0
+	for i = 1, #samples do
+		local v = samples[i]
+		if not Secret(v) and type(v) == "number" and v > 0 and v >= maxv then
+			maxv, maxi = v, i
 		end
-		pcall(font.SetText, font, value)
+	end
+	return maxv, maxi
+end
+
+local function HideMax(plot)
+	if plot.maxMark then plot.maxMark:Hide() end
+end
+
+local function MarkMax(plot, x, y)
+	if not plot.maxMark then
+		local mark = plot:CreateTexture(nil, "OVERLAY")
+		mark:SetWidth(2)
+		mark:SetColorTexture(0.85, 0.97, 1, 0.95)
+		plot.maxMark = mark
+	end
+	if y < 2 then
+		plot.maxMark:Hide()
 		return
 	end
-	font:SetText(FormatNum(type(value) == "number" and value or 0))
+	plot.maxMark:ClearAllPoints()
+	plot.maxMark:SetPoint("BOTTOM", plot, "BOTTOMLEFT", x, 0)
+	plot.maxMark:SetHeight(y)
+	plot.maxMark:Show()
+end
+
+local function ShowValue(font, value)
+	local text = Rounded(value)
+	if text ~= nil then font:SetText(text) end
+end
+
+local function ShowReading(font, samples, src)
+	local span = (src and src.Span) or 5
+	local latest = Recent(samples, span)
+	if Secret(latest) then
+		ShowValue(font, latest)
+		return
+	end
+	local format = (src and src.Format) or FormatNum
+	local maxv = PlainMax(samples)
+	local cur = format(latest)
+	if maxv > 0 then
+		font:SetText(cur .. "  max " .. format(maxv))
+	else
+		font:SetText(cur)
+	end
 end
 
 local function HasSecret(samples)
@@ -139,6 +198,7 @@ local function HideMeters(plot)
 end
 
 local function DrawSecret(plot, samples, r, g, b)
+	HideMax(plot)
 	local w = plot:GetWidth() or 1
 	local h = plot:GetHeight() or 1
 	if w < 2 then w = 2 end
@@ -180,8 +240,8 @@ local function DrawLine(plot, samples, r, g, b)
 	if h < 2 then h = 2 end
 	local maxv = 1
 	for i = 1, #samples do
-		local v = samples[i] or 0
-		if type(v) == "number" and v > maxv then maxv = v end
+		local v = samples[i]
+		if not Secret(v) and type(v) == "number" and v > maxv then maxv = v end
 	end
 	plot.lines = plot.lines or {}
 	plot.bars = plot.bars or {}
@@ -199,14 +259,27 @@ local function DrawLine(plot, samples, r, g, b)
 			end
 			local x1 = (i - 1) / (n - 1) * w
 			local x2 = i / (n - 1) * w
-			local y1 = (samples[i] or 0) / maxv * (h - 2)
-			local y2 = (samples[i + 1] or 0) / maxv * (h - 2)
+			local function Y(v)
+				if Secret(v) or type(v) ~= "number" or v <= 0 then return 0 end
+				local y = v / maxv * (h - 2)
+				if y < 3 then y = 3 end
+				return y
+			end
+			local y1 = Y(samples[i])
+			local y2 = Y(samples[i + 1])
 			line:SetColorTexture(r, g, b, 0.95)
 			line:SetStartPoint("BOTTOMLEFT", plot, x1, y1)
 			line:SetEndPoint("BOTTOMLEFT", plot, x2, y2)
 			line:Show()
 		end
 		for i = need + 1, #plot.lines do plot.lines[i]:Hide() end
+		local peak, maxi = PlainMax(samples)
+		if peak > 0 and maxi > 0 then
+			local x = (maxi - 1) / (n - 1) * w
+			MarkMax(plot, x, h - 2)
+		else
+			HideMax(plot)
+		end
 	else
 		for i = 1, #plot.lines do plot.lines[i]:Hide() end
 		local bw = math.max(1, (w / n) - 1)
@@ -216,14 +289,29 @@ local function DrawLine(plot, samples, r, g, b)
 				bar = plot:CreateTexture(nil, "ARTWORK")
 				plot.bars[i] = bar
 			end
-			local bh = math.max(1, (samples[i] or 0) / maxv * (h - 2))
+			local bh = 0
+			if not Secret(samples[i]) and type(samples[i]) == "number" and samples[i] > 0 then
+				bh = samples[i] / maxv * (h - 2)
+				if bh < 3 then bh = 3 end
+			end
 			bar:ClearAllPoints()
-			bar:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", (i - 1) * (w / n), 0)
-			bar:SetSize(bw, bh)
-			bar:SetColorTexture(r, g, b, 0.9)
-			bar:Show()
+			if bh < 1 then
+				bar:Hide()
+			else
+				bar:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", (i - 1) * (w / n), 0)
+				bar:SetSize(bw, bh)
+				bar:SetColorTexture(r, g, b, 0.9)
+				bar:Show()
+			end
 		end
 		for i = n + 1, #plot.bars do plot.bars[i]:Hide() end
+		local peak, maxi = PlainMax(samples)
+		if peak > 0 and maxi > 0 then
+			local x = (maxi - 1) * (w / n) + bw / 2
+			MarkMax(plot, x, peak / maxv * (h - 2))
+		else
+			HideMax(plot)
+		end
 	end
 end
 
@@ -247,23 +335,17 @@ function Sparklines.Layout()
 	if not ui then return end
 	EnsureDB()
 	local sources = Sparklines.sources
-	local width = 240
+	local width = 280
 	for i = 1, #sources do
 		local src = sources[i]
 		local row = rows[i]
 		if not row then
 			row = CreateFrame("Frame", nil, ui)
-			row:SetHeight(ROW_H)
 			row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			row.label:SetPoint("LEFT", 4, 6)
 			row.label:SetJustifyH("LEFT")
 			row.value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			row.value:SetPoint("RIGHT", -4, 6)
 			row.value:SetJustifyH("RIGHT")
 			row.plot = CreateFrame("Frame", nil, row)
-			row.plot:SetPoint("BOTTOMLEFT", 4, 2)
-			row.plot:SetPoint("BOTTOMRIGHT", -4, 2)
-			row.plot:SetHeight(14)
 			local base = row.plot:CreateTexture(nil, "BACKGROUND")
 			base:SetPoint("BOTTOMLEFT")
 			base:SetPoint("BOTTOMRIGHT")
@@ -272,6 +354,15 @@ function Sparklines.Layout()
 			row.samples = BlankSamples()
 			rows[i] = row
 		end
+		row:SetHeight(ROW_H)
+		row.label:ClearAllPoints()
+		row.label:SetPoint("TOPLEFT", 6, -1)
+		row.value:ClearAllPoints()
+		row.value:SetPoint("TOPRIGHT", -6, -1)
+		row.plot:ClearAllPoints()
+		row.plot:SetPoint("BOTTOMLEFT", 6, 3)
+		row.plot:SetPoint("BOTTOMRIGHT", -6, 3)
+		row.plot:SetHeight(PLOT_H)
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", PAD, -18 - (i - 1) * ROW_H)
 		row:SetPoint("TOPRIGHT", -PAD, -18 - (i - 1) * ROW_H)
@@ -304,18 +395,75 @@ local function Tick()
 			if not ok or value == nil then value = 0 end
 			if not Secret(value) and type(value) ~= "number" then value = 0 end
 			PushSample(row.samples, value)
-			ShowValue(row.value, Recent(row.samples, 5))
+			ShowReading(row.value, row.samples, row.src)
 			local src = row.src
 			DrawLine(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75)
 		end
 	end
 end
 
+local function PaintRound(frame, fr, fg, fb, fa, er, eg, eb, ea, rad)
+	local tex = "Interface\\AddOns\\Sparklines\\Media\\round"
+	local R = rad or 8
+	local function parts(layer, outset, cr, cg, cb, ca)
+		local list = {}
+		local function add(l, r, t, b)
+			local p = frame:CreateTexture(nil, layer)
+			p:SetTexture(tex)
+			p:SetTexCoord(l, r, t, b)
+			p:SetVertexColor(cr, cg, cb, ca)
+			list[#list + 1] = p
+			return p
+		end
+		local tl = add(0, 0.25, 0, 0.25)
+		tl:SetSize(R, R)
+		tl:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, outset)
+		local tr = add(0.75, 1, 0, 0.25)
+		tr:SetSize(R, R)
+		tr:SetPoint("TOPRIGHT", frame, "TOPRIGHT", outset, outset)
+		local bl = add(0, 0.25, 0.75, 1)
+		bl:SetSize(R, R)
+		bl:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", -outset, -outset)
+		local br = add(0.75, 1, 0.75, 1)
+		br:SetSize(R, R)
+		br:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, -outset)
+		local top = add(0.25, 0.75, 0, 0.25)
+		top:SetPoint("TOPLEFT", frame, "TOPLEFT", R, outset)
+		top:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -R, outset - R)
+		local bot = add(0.25, 0.75, 0.75, 1)
+		bot:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", R, -outset + R)
+		bot:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, -outset)
+		local left = add(0, 0.25, 0.25, 0.75)
+		left:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, -R)
+		left:SetPoint("BOTTOMRIGHT", frame, "BOTTOMLEFT", -outset + R, R)
+		local right = add(0.75, 1, 0.25, 0.75)
+		right:SetPoint("TOPLEFT", frame, "TOPRIGHT", outset - R, -R)
+		right:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, R)
+		if outset == 0 then
+			local mid = add(0.25, 0.75, 0.25, 0.75)
+			mid:SetPoint("TOPLEFT", frame, "TOPLEFT", R, -R)
+			mid:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, R)
+		end
+		return list
+	end
+	if frame.SetBackdropColor then
+		frame:SetBackdropColor(0, 0, 0, 0)
+		frame:SetBackdropBorderColor(0, 0, 0, 0)
+	end
+	frame.roundFill = parts("BORDER", 0, fr, fg, fb, fa)
+	frame.roundEdge = parts("BACKGROUND", 1, er, eg, eb, ea)
+end
+
+local function EdgeColor(frame, r, g, b, a)
+	if not frame.roundEdge then return end
+	for i = 1, #frame.roundEdge do frame.roundEdge[i]:SetVertexColor(r, g, b, a) end
+end
+
 local function Build()
 	if ui then return end
 	EnsureDB()
 	local f = CreateFrame("Frame", "SparklinesFrame", UIParent, "BackdropTemplate")
-	f:SetSize(240, 56)
+	f:SetSize(280, 22 + ROW_H + 6)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
 	f:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -324,6 +472,7 @@ local function Build()
 	})
 	f:SetBackdropColor(0.05, 0.08, 0.07, 0.92)
 	f:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	PaintRound(f, 0.05, 0.08, 0.07, 0.92, 0.45, 0.78, 0.62, 0.95, 8)
 	f:SetFrameStrata("MEDIUM")
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
@@ -344,6 +493,7 @@ local function Build()
 	})
 	grip:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
 	grip:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	PaintRound(grip, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 4)
 	grip:EnableMouse(true)
 	grip:SetMovable(true)
 	grip:RegisterForDrag("LeftButton")
@@ -369,14 +519,14 @@ local function Build()
 	end)
 	grip:SetScript("OnDragStop", function() StopDrag(f) end)
 	grip:SetScript("OnEnter", function(self)
-		self:SetBackdropBorderColor(0.55, 0.85, 1, 1)
+		EdgeColor(self, 0.55, 0.85, 1, 1)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Move", 1, 1, 1)
 		GameTooltip:AddLine("Drag Sparklines. /sparklines lock keeps it still.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	grip:SetScript("OnLeave", function(self)
-		self:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+		EdgeColor(self, 0.45, 0.78, 0.62, 0.95)
 		GameTooltip:Hide()
 	end)
 	f.grip = grip
@@ -396,6 +546,7 @@ local function Build()
 	})
 	close:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
 	close:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	PaintRound(close, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 4)
 	local xlab = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	xlab:SetPoint("CENTER", 0, 0)
 	xlab:SetText("x")
@@ -406,14 +557,14 @@ local function Build()
 		f:Hide()
 	end)
 	close:SetScript("OnEnter", function(self)
-		self:SetBackdropBorderColor(0.55, 0.85, 1, 1)
+		EdgeColor(self, 0.55, 0.85, 1, 1)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Hide", 1, 1, 1)
 		GameTooltip:AddLine("/sparklines shows it again.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	close:SetScript("OnLeave", function(self)
-		self:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+		EdgeColor(self, 0.45, 0.78, 0.62, 0.95)
 		GameTooltip:Hide()
 	end)
 

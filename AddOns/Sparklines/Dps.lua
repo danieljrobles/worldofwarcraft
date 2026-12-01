@@ -1,14 +1,16 @@
 --[[
-  DPS sparkline. One point per second, for the last 40 seconds.
+  DPS sparkline. One point per second, for the last minute.
 
   Forever hides combat-log numbers during a fight, and registering
   COMBAT_LOG_EVENT_UNFILTERED is what raises the Blizzard-only dialog.
   This file never touches that event.
 
-  The damage meter's amountPerSecond is the player's DPS. During a fight
-  that number is secret: it can be shown, and Lua cannot do math on it.
-  Poll returns it as-is. Combat chat is only a fallback when the meter
-  has no row yet.
+  The damage meter's amountPerSecond stays at the fight average after you
+  stop. That frozen number is not a new sample. Each second uses the
+  change in total damage, which is 0 once the fight is idle. During a
+  fight the total is often secret, so the meter's own rate is shown
+  until the total can be read again. Combat chat is only a fallback
+  when the meter has no row.
 ]]
 
 local CHAT_EVENTS = {
@@ -21,6 +23,8 @@ local CHAT_EVENTS = {
 }
 
 local bucket = 0
+local lastTotal
+local totalWasSecret = false
 
 local function Secret(v)
 	if Sparklines and Sparklines.Secret then return Sparklines.Secret(v) end
@@ -55,12 +59,11 @@ local function DamageKind()
 	return (e and e.DamageDone) or 0
 end
 
--- The local player's DPS from the current damage meter session.
--- May be a secret value. Nil when the meter has no player row.
-local function MeterDps()
+-- The local player's damage-meter row, or nil.
+local function PlayerSource()
 	local DM = C_DamageMeter
 	if type(DM) ~= "table" or type(DM.GetCombatSessionFromType) ~= "function" then return nil end
-	local ok, dps = pcall(function()
+	local ok, src = pcall(function()
 		local session = DM.GetCombatSessionFromType(SessionType(), DamageKind())
 		if SecretTable(session) then return nil end
 		local sources = session.combatSources
@@ -68,19 +71,41 @@ local function MeterDps()
 		local n = #sources
 		if Secret(n) or type(n) ~= "number" then return nil end
 		for i = 1, n do
-			local src = sources[i]
-			if type(src) == "table" then
-				local mine = src.isLocalPlayer
-				if not Secret(mine) and mine == true then
-					local rate = src.amountPerSecond
-					if rate ~= nil then return rate end
-				end
+			local row = sources[i]
+			if type(row) == "table" then
+				local mine = row.isLocalPlayer
+				if not Secret(mine) and mine == true then return row end
 			end
 		end
 		return nil
 	end)
 	if not ok then return nil end
-	return dps
+	return src
+end
+
+-- Damage dealt since the last sample. A stuck fight average is not damage.
+-- Nil only when the meter has no player row.
+local function MeterSample()
+	local src = PlayerSource()
+	if not src then return nil end
+	local total = src.totalAmount
+	if Secret(total) then
+		totalWasSecret = true
+		local rate = src.amountPerSecond
+		if rate ~= nil then return rate end
+		return nil
+	end
+	if type(total) ~= "number" then return 0 end
+	-- First readable total after a hidden fight is the whole fight, not this second.
+	if totalWasSecret or type(lastTotal) ~= "number" then
+		totalWasSecret = false
+		lastTotal = total
+		return 0
+	end
+	local dealt = 0
+	if total > lastTotal then dealt = total - lastTotal end
+	lastTotal = total
+	return dealt
 end
 
 local watch = CreateFrame("Frame")
@@ -100,10 +125,10 @@ Sparklines.Register({
 	g = 0.95,
 	b = 0.72,
 	Poll = function(dt)
-		local dps = MeterDps()
-		if dps ~= nil then
+		local dealt = MeterSample()
+		if dealt ~= nil then
 			bucket = 0
-			return dps
+			return dealt
 		end
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
