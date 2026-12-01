@@ -124,11 +124,44 @@ local function SnapshotOwned()
 			end
 		end
 	end
+	if n > 0 then SaveAllListings() end
 	return ownedCache, ownedValue
 end
 
+local function Listings()
+	if type(QuestRouteDB) ~= "table" then return nil end
+	if type(QuestRouteDB.auctionListings) ~= "table" then
+		QuestRouteDB.auctionListings = {}
+	end
+	return QuestRouteDB.auctionListings
+end
+
+local function SaveListing(row)
+	if not row or type(row.name) ~= "string" or row.name == "" then return end
+	local store = Listings()
+	if not store then return end
+	store[row.name:lower()] = {
+		name = row.name,
+		count = row.count,
+		price = row.price,
+		buyout = row.buyout,
+		minBid = row.minBid,
+		link = row.link,
+		itemId = row.itemId,
+	}
+end
+
+local function SaveAllListings()
+	local store = Listings()
+	if not store then return end
+	for k in pairs(store) do store[k] = nil end
+	for i = 1, #ownedCache do
+		SaveListing(ownedCache[i])
+	end
+end
+
 local function RememberListing(name, buyout, minBid, count, link)
-	if type(name) ~= "string" or name == "" then return end
+	if type(name) ~= "string" or name == "" or name == "?" then return end
 	local buy = tonumber(buyout) or 0
 	local minB = tonumber(minBid) or 0
 	local price = buy > 0 and buy or minB
@@ -142,20 +175,70 @@ local function RememberListing(name, buyout, minBid, count, link)
 		listedAt = GetTime and GetTime() or 0,
 	}
 	byName[name:lower()] = row
+	SaveListing(row)
 end
 
 local function FindListing(itemText)
 	local name = StripLinkName(itemText)
 	if not name then return nil, nil end
-	local row = byName[name:lower()]
-	if row then return row, name end
-	-- Partial match (stack links / quality colors already stripped)
-	for key, r in pairs(byName) do
-		if key:find(name:lower(), 1, true) or name:lower():find(key, 1, true) then
-			return r, r.name
+	local function take(row, key)
+		if not row then return nil end
+		return row, row.name or name, key
+	end
+	local key = name:lower()
+	local row = byName[key]
+	if row then return take(row, key) end
+	local store = Listings()
+	if store and store[key] then
+		byName[key] = store[key]
+		return take(store[key], key)
+	end
+	local function scan(tbl)
+		if not tbl then return nil end
+		for k, r in pairs(tbl) do
+			if k:find(key, 1, true) or key:find(k, 1, true) then
+				return r, k
+			end
 		end
 	end
-	return nil, name
+	local found, foundKey = scan(byName)
+	if not found then found, foundKey = scan(store) end
+	if found then
+		byName[foundKey] = found
+		return take(found, foundKey)
+	end
+	return nil, name, nil
+end
+
+local function MarketUnit(itemId, link)
+	if not (Auctionator and Auctionator.API and Auctionator.API.v1) then return nil end
+	local api = Auctionator.API.v1
+	if link and api.GetAuctionPriceByItemLink then
+		local ok, price = pcall(api.GetAuctionPriceByItemLink, "QuestRoute", link)
+		if ok and type(price) == "number" and price > 0 then return price end
+	end
+	if itemId and api.GetAuctionPriceByItemID then
+		local ok, price = pcall(api.GetAuctionPriceByItemID, "QuestRoute", itemId)
+		if ok and type(price) == "number" and price > 0 then return price end
+	end
+end
+
+local function ForgetListing(key)
+	if not key then return end
+	byName[key] = nil
+	local store = Listings()
+	if store then store[key] = nil end
+end
+
+local function RemainingValue()
+	local store = Listings()
+	local n, value = 0, 0
+	if not store then return 0, 0 end
+	for _, row in pairs(store) do
+		n = n + 1
+		value = value + (tonumber(row.price) or 0)
+	end
+	return n, value
 end
 
 local function EtaClock(delaySec)
@@ -301,37 +384,79 @@ local function RequestInboxRefresh()
 	end
 end
 
-local function OnAuctionSold(itemText)
-	local row, name = FindListing(itemText)
-	local eta, _when = EtaClock(MAIL_DELAY_SEC)
-	local label = (row and row.link) or (name and ("|cffffffff" .. name .. "|r")) or "|cffffffffauction|r"
-	local qty = (row and row.count and row.count > 1) and (" |cff9aa0a6x" .. row.count .. "|r") or ""
-
-	if row and row.price and row.price > 0 then
-		local net = NetProceeds(row.price, 0)
-		Print(string.format(
-			"%s |cff55ff55sold|r  %s%s  %s |cff9aa0a6%s|r |cffffffff%s|r  %s |cff9aa0a6%s|r |cffffffff%s|r",
-			CHAT_MARK, label, qty,
-			CHAT_PIPE, "gross", MoneyText(row.price),
-			CHAT_PIPE, "net ~", MoneyText(net)
-		))
-	else
-		Print(string.format(
-			"%s |cff55ff55sold|r  %s%s  %s |cff9aa0a6price unknown — open AH before listing next time to track it|r",
-			CHAT_MARK, label, qty, CHAT_PIPE
-		))
+local function SoldItemFromMsg(msg)
+	if type(msg) ~= "string" then return nil end
+	if msg:find(CHAT_MARK, 1, true) then return nil end
+	EnsurePatterns()
+	local item = soldPattern and msg:match(soldPattern)
+	if item then return item end
+	local lower = msg:lower()
+	local at = lower:find("auction of ", 1, true)
+	if at and lower:find("buyer", 1, true) then
+		local name = msg:sub(at + 11):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		name = name:gsub("%.$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if name ~= "" then return name end
 	end
-	Print(string.format(
-		"%s |cff8fd0f0ETA|r  %s |cff9aa0a6mail gold ~|r |cffffffff%s|r  |cff9aa0a6(about 1 hour)|r",
-		CHAT_MARK, CHAT_PIPE, eta
-	))
-	RequestInboxRefresh()
 end
 
--- Create/sold handling lives on CHAT_MSG_SYSTEM (same approach as Auctionator).
--- Kept as a no-op filter hook so other extras can share the pattern later if needed.
-local function FilterSystem(_, _event, _msg, ...)
-	return false
+-- The chat filter can run once per window. Build the line once so the price is not forgotten mid-way.
+local soldSummaryCache = {}
+
+--- Lines hung under the yellow "buyer has been found" message, same idea as loot stats.
+local function SoldSummary(itemText)
+	if soldSummaryCache[itemText] then return soldSummaryCache[itemText] end
+	local row, name, key = FindListing(itemText)
+	local link = (row and row.link) or (type(itemText) == "string" and itemText:find("|Hitem:", 1, true) and itemText)
+	local itemId = (row and tonumber(row.itemId)) or (type(itemText) == "string" and tonumber(itemText:match("item:(%d+)")))
+	local price = row and tonumber(row.price) or 0
+	local priceWord = "gross"
+	if price <= 0 then
+		local market = MarketUnit(itemId, link)
+		if market and market > 0 then
+			local count = (row and tonumber(row.count)) or 1
+			price = market * count
+			priceWord = "market"
+		end
+	end
+	ForgetListing(key)
+	local eta = EtaClock(MAIL_DELAY_SEC)
+	local lines = {}
+	if price > 0 then
+		lines[#lines + 1] = string.format(
+			"   %s |cff55ff55sold|r  %s |cff9aa0a6%s|r |cffffffff%s|r  %s |cff9aa0a6%s|r |cffffffff%s|r",
+			CHAT_MARK, CHAT_PIPE, priceWord, MoneyText(price),
+			CHAT_PIPE, "net ~", MoneyText(NetProceeds(price, 0))
+		)
+	else
+		local label = name and ("|cffffffff" .. name .. "|r") or "|cffffffffauction|r"
+		lines[#lines + 1] = string.format(
+			"   %s |cff55ff55sold|r  %s  %s |cff9aa0a6price not tracked|r",
+			CHAT_MARK, label, CHAT_PIPE
+		)
+	end
+	lines[#lines + 1] = string.format(
+		"   %s |cff8fd0f0ETA|r  %s |cff9aa0a6mail gold ~|r |cffffffff%s|r  |cff9aa0a6(about 1 hour)|r",
+		CHAT_MARK, CHAT_PIPE, eta
+	)
+	local left, value = RemainingValue()
+	if left > 0 then
+		lines[#lines + 1] = string.format(
+			"   %s |cffffd100still listed|r  %s |cff9aa0a6%s|r |cffffffff%d|r  %s |cff9aa0a6%s|r |cffffffff%s|r",
+			CHAT_MARK, CHAT_PIPE, "count", left, CHAT_PIPE, "est. value", MoneyText(value)
+		)
+	end
+	local text = table.concat(lines, "|n")
+	soldSummaryCache[itemText] = text
+	return text
+end
+
+-- Hang the sale stats on the system line itself, the way loot totals hang on loot lines.
+local function FilterSystem(_, _event, msg, ...)
+	if not Enabled() then return false end
+	if type(msg) ~= "string" then return false end
+	local soldItem = SoldItemFromMsg(msg)
+	if not soldItem then return false end
+	return false, msg .. "|n" .. SoldSummary(soldItem), ...
 end
 
 local function EnsureFilter()
@@ -387,19 +512,9 @@ events:SetScript("OnEvent", function(_, event, arg1)
 			ScheduleCreateSummary("auction created")
 			return
 		end
-		if type(arg1) == "string" then
-			EnsurePatterns()
-			local soldItem = soldPattern and arg1:match(soldPattern)
-			if soldItem then
-				-- Defer so we don't re-enter chat event handlers mid-dispatch.
-				if C_Timer and C_Timer.After then
-					C_Timer.After(0, function()
-						if Enabled() then OnAuctionSold(soldItem) end
-					end)
-				else
-					OnAuctionSold(soldItem)
-				end
-			end
+		-- Sale stats are added by FilterSystem so they sit under the yellow line.
+		if SoldItemFromMsg(arg1) then
+			RequestInboxRefresh()
 		end
 		return
 	end

@@ -2,6 +2,10 @@
   Quest Route — quest pathing for WoW Forever (Classic-era).
   Orders active quests with Questie distances, flight-aware travel, clusters,
   Hard/Skip, combat on-task focus, and an optional TomTom arrow.
+
+  Lua 5.1 allows 200 locals in this main chunk. Core.lua is at that cap.
+  A new file-scope local prevents the addon from loading. Nest new helpers
+  inside an existing function, or store them on a frame field.
 ]]
 
 local ADDON = ...
@@ -398,13 +402,19 @@ local function EnsureDB()
 	db.showShelved = db.showShelved == true
 	-- Remember open/closed across /reload (accept bool or legacy 1)
 	db.shown = db.shown == true or db.shown == 1
+	-- Small-screen mode: one row, the current top quest
+	db.minimized = db.minimized == true
 	-- Opt-in extras (Extras tab) — off until enabled
 	db.lootStackTotal = db.lootStackTotal == true
 	db.repStanding = db.repStanding == true
 	db.mapLevels = db.mapLevels == true
 	db.junkVendorTotal = db.junkVendorTotal == true
 	db.fishLevels = db.fishLevels == true
-	db.auctionChat = db.auctionChat == true
+	-- First load turns sale stats on. After that, the Extras checkbox wins.
+	if db.auctionChatSet ~= true then
+		db.auctionChat = true
+		db.auctionChatSet = true
+	end
 	db.point = db.point or "CENTER"
 	db.rel = db.rel or "CENTER"
 	db.x = db.x or 280
@@ -1451,7 +1461,9 @@ local function EvaluateCombatFocus()
 	end
 	local guid = UnitGUID("target")
 	local npcId = ParseCreatureId(guid)
-	local npcName = SafeString(UnitName("target"))
+	-- UnitName can be a secret value. Do not call the global SafeString; it is not ours and errors.
+	local rawName = UnitName("target")
+	local npcName = (type(rawName) == "string") and rawName or nil
 	combatFocus.npcName = npcName
 	local questId, title, row, shelved = FindQuestForTarget(npcId, npcName)
 	if questId and not shelved then
@@ -2461,6 +2473,84 @@ local COL = {
 	pad = 6,
 	gap = 4,
 }
+
+-- Brand controls. Not new chunk locals: Core.lua is at the 200-local cap.
+-- Dark green fill, green edge, cyan hover. Never the red Blizzard close button.
+function COL.HoverMark(b, on)
+	if not b or not b.SetBackdropBorderColor then return end
+	if on then
+		b:SetBackdropBorderColor(0.55, 0.85, 1, 1)
+		if b.label then b.label:SetTextColor(0.85, 0.97, 1) end
+	else
+		b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+		if b.label then b.label:SetTextColor(0.72, 0.93, 0.82) end
+	end
+end
+
+function COL.MarkButton(parent, glyph)
+	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+	b:SetSize(22, 22)
+	b:EnableMouse(true)
+	b:RegisterForClicks("LeftButtonUp")
+	b:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
+	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	lab:SetPoint("CENTER", 0, 1)
+	lab:SetText(glyph or "x")
+	lab:SetTextColor(0.72, 0.93, 0.82)
+	b.label = lab
+	b:SetFontString(lab)
+	local hi = b:CreateTexture(nil, "HIGHLIGHT")
+	hi:SetAllPoints()
+	hi:SetColorTexture(0.45, 0.82, 0.62, 0.16)
+	b:SetScript("OnEnter", function(self) COL.HoverMark(self, true) end)
+	b:SetScript("OnLeave", function(self) COL.HoverMark(self, false) end)
+	return b
+end
+
+function COL.PanelButton(parent)
+	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+	b:SetSize(80, 22)
+	b:EnableMouse(true)
+	b:RegisterForClicks("LeftButtonUp")
+	b:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
+	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	lab:SetPoint("CENTER", 0, 0)
+	lab:SetTextColor(0.78, 0.93, 0.86)
+	b.label = lab
+	b:SetFontString(lab)
+	b:SetNormalFontObject(GameFontHighlightSmall)
+	b:SetDisabledFontObject(GameFontDisableSmall)
+	local hi = b:CreateTexture(nil, "HIGHLIGHT")
+	hi:SetAllPoints()
+	hi:SetColorTexture(0.45, 0.82, 0.62, 0.14)
+	b:SetScript("OnEnter", function(self)
+		if self:IsEnabled() then COL.HoverMark(self, true) end
+	end)
+	b:SetScript("OnLeave", function(self)
+		if self:IsEnabled() then COL.HoverMark(self, false) end
+	end)
+	b:SetScript("OnDisable", function(self)
+		self:SetBackdropColor(0.07, 0.11, 0.10, 0.75)
+		self:SetBackdropBorderColor(0.22, 0.36, 0.30, 0.7)
+	end)
+	b:SetScript("OnEnable", function(self)
+		self:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
+		self:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	end)
+	return b
+end
 -- Optional columns (right side). width + label + justify
 local COL_DEFS = {
 	{ key = "lv", label = "Lv", width = 28, justify = "RIGHT" },
@@ -2875,6 +2965,7 @@ UpdateCombatFocusUI = function()
 			PaintRow(btn, i, btn.row)
 		end
 	end
+	if ui.ApplyListChrome then ui.ApplyListChrome() end
 end
 
 local pendingMarkRow -- for Hard popup
@@ -2929,7 +3020,7 @@ local function BuildHardDialog()
 	f.body = body
 
 	local function MakeBtn(text, width)
-		local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+		local b = COL.PanelButton(f)
 		b:SetSize(width, 24)
 		b:SetText(text)
 		return b
@@ -3304,6 +3395,7 @@ local function RefreshUI(mode)
 		ui:SetHeight(160)
 		ui:Show()
 		UpdatePinChrome()
+		if ui.ApplyListChrome then ui.ApplyListChrome() end
 		return
 	end
 	SetLoadingVisible(false)
@@ -3332,10 +3424,10 @@ local function RefreshUI(mode)
 		PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
 	end
 	local height = 66 + HEADER_H + (n * ROW_H) + 36
-	ui:SetHeight(math.max(140, height))
 	ui:Show()
 	UpdatePinChrome()
 	UpdateCombatFocusUI()
+	if ui.ApplyListChrome then ui.ApplyListChrome(math.max(140, height)) end
 end
 
 local function SetTopN(n, quiet)
@@ -3910,8 +4002,8 @@ local function BuildDetailPanel()
 	d:Hide()
 	d.rows = {}
 
-	local close = CreateFrame("Button", nil, d, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = COL.MarkButton(d, "x")
+	close:SetPoint("TOPRIGHT", -6, -6)
 	close:SetScript("OnClick", HideQuestDetails)
 
 	local title = d:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -3959,7 +4051,7 @@ local function BuildDetailPanel()
 	urlBox:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
 	d.urlBox = urlBox
 
-	local mapBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local mapBtn = COL.PanelButton(d)
 	mapBtn:SetSize(70, 22)
 	mapBtn:SetPoint("BOTTOMLEFT", 14, 42)
 	mapBtn:SetText("Map")
@@ -3976,7 +4068,7 @@ local function BuildDetailPanel()
 	mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	d.mapBtn = mapBtn
 
-	local arrowBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local arrowBtn = COL.PanelButton(d)
 	arrowBtn:SetSize(88, 22)
 	arrowBtn:SetPoint("LEFT", mapBtn, "RIGHT", 4, 0)
 	arrowBtn:SetText("Set Arrow")
@@ -3985,7 +4077,7 @@ local function BuildDetailPanel()
 	end)
 	d.arrowBtn = arrowBtn
 
-	local hardBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local hardBtn = COL.PanelButton(d)
 	hardBtn:SetSize(58, 22)
 	hardBtn:SetPoint("BOTTOMLEFT", 14, 12)
 	hardBtn:SetText("Hard")
@@ -3994,7 +4086,7 @@ local function BuildDetailPanel()
 	end)
 	d.hardBtn = hardBtn
 
-	local skipBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local skipBtn = COL.PanelButton(d)
 	skipBtn:SetSize(58, 22)
 	skipBtn:SetPoint("LEFT", hardBtn, "RIGHT", 4, 0)
 	skipBtn:SetText("Skip")
@@ -4003,7 +4095,7 @@ local function BuildDetailPanel()
 	end)
 	d.skipBtn = skipBtn
 
-	local dropBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local dropBtn = COL.PanelButton(d)
 	dropBtn:SetSize(72, 22)
 	dropBtn:SetPoint("LEFT", skipBtn, "RIGHT", 4, 0)
 	dropBtn:SetText("Abandon")
@@ -4013,7 +4105,7 @@ local function BuildDetailPanel()
 	end)
 	d.dropBtn = dropBtn
 
-	local chatBtn = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+	local chatBtn = COL.PanelButton(d)
 	chatBtn:SetSize(52, 22)
 	chatBtn:SetPoint("LEFT", dropBtn, "RIGHT", 4, 0)
 	chatBtn:SetText("Link")
@@ -4352,8 +4444,9 @@ BuildSettings = function(parent)
 	local extrasTab = MakeTab("Extras", 84)
 	local aboutTab = MakeTab("About", 158)
 
-	local close = CreateFrame("Button", nil, s, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = COL.MarkButton(s, "x")
+	close:SetPoint("TOPRIGHT", -6, -6)
+	close:SetFrameLevel((s:GetFrameLevel() or 1) + 10)
 	close:SetScript("OnClick", function()
 		s:Hide()
 	end)
@@ -4483,7 +4576,7 @@ BuildSettings = function(parent)
 	local topLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	topLabel:SetPoint("TOPLEFT", 8, y)
 	topLabel:SetText("Quests to rank")
-	local topMinus = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
+	local topMinus = COL.PanelButton(routePage)
 	topMinus:SetSize(22, 20)
 	topMinus:SetPoint("LEFT", topLabel, "RIGHT", 8, 0)
 	topMinus:SetText("-")
@@ -4495,7 +4588,7 @@ BuildSettings = function(parent)
 	topBox:SetMaxLetters(2)
 	topBox:SetText(tostring(ClampTopN(db.topN)))
 	topBox:SetJustifyH("CENTER")
-	local topPlus = CreateFrame("Button", nil, routePage, "UIPanelButtonTemplate")
+	local topPlus = COL.PanelButton(routePage)
 	topPlus:SetSize(22, 20)
 	topPlus:SetPoint("LEFT", topBox, "RIGHT", 4, 0)
 	topPlus:SetText("+")
@@ -4684,6 +4777,7 @@ BuildSettings = function(parent)
 	auctionChat:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.auctionChat = self:GetChecked() and true or false
+		db.auctionChatSet = true
 		if QuestRouteAuctionChat and QuestRouteAuctionChat.Refresh then
 			QuestRouteAuctionChat.Refresh()
 		end
@@ -4695,7 +4789,7 @@ BuildSettings = function(parent)
 		GameTooltip:AddLine("Creating an auction: listing count and estimated total value.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Sold: gross/net estimate and clock time when mail gold should arrive (~1 hour).", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Also notes mailbox gold ready to collect, if the inbox was checked recently.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Off by default. /route auction toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("On unless you turn it off. /route auction toggles this.", 0.55, 0.85, 1, true)
 		GameTooltip:Show()
 	end)
 	auctionChat:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4912,23 +5006,102 @@ BuildUI = function()
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -1)
-	sub:SetPoint("RIGHT", -36, 0)
+	sub:SetPoint("RIGHT", -80, 0)
 	sub:SetJustifyH("LEFT")
 	f.sub = sub
 
 	local focusBanner = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	focusBanner:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -2)
-	focusBanner:SetPoint("RIGHT", -36, 0)
+	focusBanner:SetPoint("RIGHT", -80, 0)
 	focusBanner:SetJustifyH("LEFT")
 	focusBanner:SetTextColor(0.45, 1, 0.8)
 	focusBanner:Hide()
 	f.focusBanner = focusBanner
 
-	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = COL.MarkButton(f, "x")
+	close:SetPoint("TOPRIGHT", -4, -4)
+	close:SetFrameLevel((f:GetFrameLevel() or 1) + 8)
 	close:SetScript("OnClick", function()
 		HideRoute()
 	end)
+	f.closeBtn = close
+
+	-- Collapse to the current top quest. Sits left of the gear; moves next to close when collapsed.
+	local minBtn = COL.MarkButton(f, "-")
+	minBtn:SetPoint("TOPRIGHT", -54, -4)
+	minBtn:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
+	local minLabel = minBtn.label
+	minBtn:SetScript("OnClick", function()
+		EnsureDB()
+		db.minimized = not db.minimized
+		RefreshUI("route")
+	end)
+	minBtn:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		if db.minimized then
+			GameTooltip:SetText("Show the route", 1, 1, 1)
+			GameTooltip:AddLine("Opens the full list again.", 0.8, 0.8, 0.8, true)
+		else
+			GameTooltip:SetText("Minimize", 1, 1, 1)
+			GameTooltip:AddLine("Collapses the list to one row, with the same columns.", 0.8, 0.8, 0.8, true)
+		end
+		GameTooltip:Show()
+	end)
+	minBtn:SetScript("OnLeave", function(self)
+		COL.HoverMark(self, false)
+		GameTooltip:Hide()
+	end)
+	f.minBtn = minBtn
+	f.minLabel = minLabel
+
+	-- Grip, shown only while minimized. The quest row covers the frame, so the bar needs its own handle.
+	local drag = COL.MarkButton(f, "")
+	drag.label:SetText("")
+	drag:SetPoint("TOPRIGHT", -28, -4)
+	drag:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
+	drag:RegisterForDrag("LeftButton")
+	local function Arrow(w, h, x, y)
+		local t = drag:CreateTexture(nil, "OVERLAY")
+		t:SetSize(w, h)
+		t:SetPoint("CENTER", x, y)
+		t:SetColorTexture(0.72, 0.93, 0.82, 1)
+	end
+	Arrow(7, 1, 0, 0)
+	Arrow(1, 7, 0, 0)
+	Arrow(5, 1, 0, 4)
+	Arrow(3, 1, 0, 5)
+	Arrow(1, 1, 0, 6)
+	Arrow(5, 1, 0, -4)
+	Arrow(3, 1, 0, -5)
+	Arrow(1, 1, 0, -6)
+	Arrow(1, 5, -4, 0)
+	Arrow(1, 3, -5, 0)
+	Arrow(1, 1, -6, 0)
+	Arrow(1, 5, 4, 0)
+	Arrow(1, 3, 5, 0)
+	Arrow(1, 1, 6, 0)
+	drag:SetScript("OnDragStart", function()
+		f:StartMoving()
+	end)
+	drag:SetScript("OnDragStop", function()
+		f:StopMovingOrSizing()
+		local point, _, rel, x, y = f:GetPoint(1)
+		db.point, db.rel, db.x, db.y = point, rel, x, y
+	end)
+	drag:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Move", 1, 1, 1)
+		GameTooltip:AddLine("Drag the bar.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	drag:SetScript("OnLeave", function(self)
+		COL.HoverMark(self, false)
+		GameTooltip:Hide()
+	end)
+	drag:Hide()
+	f.dragBtn = drag
 
 	-- Options gear — left of close (close's hitbox is ~32px; keep clear of it)
 	local optsBtn = CreateFrame("Button", nil, f)
@@ -4965,7 +5138,7 @@ BuildUI = function()
 	optsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	f.optsBtn = optsBtn
 
-	local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local refresh = COL.PanelButton(f)
 	refresh:SetSize(70, 22)
 	refresh:SetPoint("BOTTOMRIGHT", -12, 8)
 	refresh:SetText("Refresh")
@@ -4974,7 +5147,7 @@ BuildUI = function()
 	end)
 	f.refresh = refresh
 
-	local autoBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local autoBtn = COL.PanelButton(f)
 	autoBtn:SetSize(50, 22)
 	autoBtn:SetPoint("RIGHT", refresh, "LEFT", -6, 0)
 	autoBtn:SetText("Auto")
@@ -4991,7 +5164,7 @@ BuildUI = function()
 	autoBtn:Disable()
 	f.autoBtn = autoBtn
 
-	local arrowBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local arrowBtn = COL.PanelButton(f)
 	arrowBtn:SetSize(78, 22)
 	arrowBtn:SetPoint("RIGHT", autoBtn, "LEFT", -6, 0)
 	StylePauseButton(arrowBtn, WaypointsEnabled())
@@ -5346,6 +5519,86 @@ BuildUI = function()
 	f.loadTitle = loadTitle
 	f.loadSub = loadSub
 
+	-- Not a chunk local: this file is at Lua's 200-local cap.
+	-- Minimized: the same full top row (every column). Expanded: the whole list.
+	f.ApplyListChrome = function(fullHeight)
+		if not ui or not db then return end
+		local mini = db.minimized == true
+		if ui.minLabel then
+			ui.minLabel:SetText(mini and "+" or "-")
+		end
+		local chrome = { ui.title, ui.sub, ui.header, ui.hint, ui.refresh, ui.autoBtn, ui.arrowBtn, ui.optsBtn }
+		for _, w in ipairs(chrome) do
+			if w then
+				if mini then w:Hide() else w:Show() end
+			end
+		end
+		if mini then
+			if ui.focusBanner then ui.focusBanner:Hide() end
+			if ui.loadPanel then ui.loadPanel:Hide() end
+			if ui.dragBtn then
+				ui.dragBtn:ClearAllPoints()
+				ui.dragBtn:SetPoint("TOPRIGHT", -28, -4)
+				ui.dragBtn:Show()
+			end
+			if ui.minBtn then
+				ui.minBtn:ClearAllPoints()
+				ui.minBtn:SetPoint("TOPRIGHT", -52, -4)
+			end
+		else
+			if ui.dragBtn then ui.dragBtn:Hide() end
+			if ui.minBtn then
+				ui.minBtn:ClearAllPoints()
+				ui.minBtn:SetPoint("TOPRIGHT", -54, -4)
+			end
+		end
+		for i = 1, MAX_ROWS do
+			local btn = ui.rows and ui.rows[i]
+			if btn then
+				btn:ClearAllPoints()
+				if mini then
+					btn:SetPoint("TOPLEFT", 6, -5)
+					btn:SetPoint("BOTTOMRIGHT", -78, 5)
+					if i > 1 then btn:Hide() end
+				else
+					btn:SetHeight(ROW_H - 1)
+					btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
+					btn:SetPoint("TOPRIGHT", -10, -58 - HEADER_H - (i - 1) * ROW_H)
+				end
+			end
+		end
+		local top = ui.rows and ui.rows[1]
+		if mini and top then
+			if not top:IsShown() then
+				top.row = nil
+				top.index = 1
+				top.num:SetText("")
+				if top.quest then
+					top.quest:ClearAllPoints()
+					top.quest:SetPoint("LEFT", COL.questLeft, 0)
+					top.quest:SetPoint("RIGHT", -4, 0)
+					local status = ui.sub and ui.sub:GetText() or ""
+					status = status:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+					if status == "" then status = "no quests" end
+					top.quest:SetText(status)
+					top.quest:SetTextColor(0.7, 0.78, 0.88)
+				end
+				top.bg:SetColorTexture(0.09, 0.11, 0.15, 0.9)
+				top:Show()
+			end
+			-- Extra width is the gutter for +, the grip, and X, so the columns keep their size.
+			ui:SetWidth(FrameWidthForCols() + 68)
+			ui:SetHeight(ROW_H + 12)
+			local above = (top:GetFrameLevel() or 1) + 10
+			if ui.minBtn then ui.minBtn:SetFrameLevel(above) end
+			if ui.dragBtn then ui.dragBtn:SetFrameLevel(above) end
+			local close = ui.closeBtn
+			if close then close:SetFrameLevel(above) end
+		elseif fullHeight then
+			ui:SetHeight(fullHeight)
+		end
+	end
+
 	BuildSettings(f)
 	BuildDetailPanel()
 	ui = f
@@ -5412,6 +5665,7 @@ ShowRoute = function(setArrow)
 			for i = 1, MAX_ROWS do PaintRow(ui.rows[i], i, nil) end
 			ui:Show()
 			UpdatePinChrome()
+			if ui.ApplyListChrome then ui.ApplyListChrome() end
 		end
 		if WaypointsEnabled() and not waitingCoords then
 			SyncWaypointAfterRoute()
@@ -5723,7 +5977,7 @@ local function Help()
 	Print("/route junk [on|off] — junk vendor total on bags (Extras; off by default)")
 	Print("/route fishing [on|off] — fishing skill on map (Extras; off by default)")
 	Print("/route rep [on|off] — rep standing in chat (Extras; off by default)")
-	Print("/route auction [on|off|status] — AH create/sold chat (Extras; off by default)")
+	Print("/route auction [on|off|status] — AH create/sold chat (Extras)")
 	Print("/route extras · /route about")
 	Print("UI: Pause/Unpause = waypoints · H/S = Hard/Skip · click = details · right-click = pin")
 end
@@ -5880,6 +6134,7 @@ SlashCmdList.QUESTROUTE = function(msg)
 			elseif sub == "off" then on = false
 			else on = not (db.auctionChat == true) end
 			db.auctionChat = on and true or false
+			db.auctionChatSet = true
 			if QuestRouteAuctionChat and QuestRouteAuctionChat.Refresh then
 				QuestRouteAuctionChat.Refresh()
 			end
