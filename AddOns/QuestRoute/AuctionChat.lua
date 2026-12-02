@@ -16,13 +16,15 @@ local CHAT_PIPE = "|TInterface\\Buttons\\WHITE8X8:10:2:0:0:8:8:0:8:0:8:47:112:14
 local AH_CUT = 0.05
 local MAIL_DELAY_SEC = 60 * 60
 
-local ownedCache = {} -- { { name, count, buyout, minBid, price, link }, ... }
+local ownedCache = {}
 local ownedValue = 0
-local byName = {} -- lower name -> last known listing (for sold lookup)
+local byName = {}
 local filterHooked = false
 local inboxPending = false
 local pendingCreateSummary = false
 local createSummaryToken = 0
+local announced = {}
+local soldSummaryCache = {}
 
 local function Enabled()
 	return type(QuestRouteDB) == "table" and QuestRouteDB.auctionChat == true
@@ -32,7 +34,6 @@ local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
 
--- The yellow notice is UIErrorsFrame, separate from the chat log. Sale details go there too.
 local function Yellow(line)
 	if type(line) ~= "string" or line == "" then return end
 	if not UIErrorsFrame or not UIErrorsFrame.AddMessage then return end
@@ -71,11 +72,46 @@ local function StripLinkName(text)
 	return name ~= "" and name or nil
 end
 
+--- Build a ^...$ Lua pattern from a Blizzard ERR_* format string (%s → capture).
 local function PatternFromGlobal(fmt)
 	if type(fmt) ~= "string" or fmt == "" then return nil end
-	local escaped = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-	escaped = escaped:gsub("%%%%s", "(.+)")
-	return "^" .. escaped .. "$"
+	local out = {}
+	local i = 1
+	local n = #fmt
+	while i <= n do
+		local c = fmt:sub(i, i)
+		if c == "%" then
+			local nextc = fmt:sub(i + 1, i + 1)
+			if nextc == "s" or nextc == "d" then
+				out[#out + 1] = "(.+)"
+				i = i + 2
+			elseif nextc == "%" then
+				out[#out + 1] = "%%"
+				i = i + 2
+			else
+				-- %1$s / similar — skip positional bits until the type letter
+				local j = i + 1
+				while j <= n and fmt:sub(j, j):match("[%d%$]") do
+					j = j + 1
+				end
+				local typ = fmt:sub(j, j)
+				if typ == "s" or typ == "d" then
+					out[#out + 1] = "(.+)"
+					i = j + 1
+				else
+					out[#out + 1] = "%%"
+					i = i + 1
+				end
+			end
+		elseif c:match("[%^%$%(%)%.%[%]%*%+%-%?]") then
+			out[#out + 1] = "%" .. c
+			i = i + 1
+		else
+			out[#out + 1] = c
+			i = i + 1
+		end
+	end
+	return "^" .. table.concat(out) .. "$"
 end
 
 local soldPattern
@@ -90,75 +126,6 @@ local function EnsurePatterns()
 		startedPattern = PatternFromGlobal(ERR_AUCTION_STARTED)
 			or "^Auction created%.?$"
 	end
-end
-
-local function SnapshotOwned()
-	ownedCache = {}
-	ownedValue = 0
-	byName = {}
-	local n = 0
-	if GetNumAuctionItems and GetAuctionItemInfo then
-		n = GetNumAuctionItems("owner") or 0
-	end
-	for i = 1, n do
-		local ok, name, _tex, count, _q, _can, _lvl, _lvlH, minBid, _inc, buyout, bidAmount, _hb, _bf, _own, _of, saleStatus, itemId =
-			pcall(GetAuctionItemInfo, "owner", i)
-		if ok and type(name) == "string" and name ~= "" then
-			-- saleStatus 1 = already sold / pending mail in some clients
-			if saleStatus ~= 1 then
-				local buy = tonumber(buyout) or 0
-				local bid = tonumber(bidAmount) or 0
-				local minB = tonumber(minBid) or 0
-				local price = buy > 0 and buy or (bid > 0 and bid or minB)
-				local link
-				if GetAuctionItemLink then
-					local okL, l = pcall(GetAuctionItemLink, "owner", i)
-					if okL then link = l end
-				end
-				local row = {
-					name = name,
-					count = tonumber(count) or 1,
-					buyout = buy,
-					minBid = minB,
-					price = price,
-					itemId = itemId,
-					link = link,
-				}
-				ownedCache[#ownedCache + 1] = row
-				ownedValue = ownedValue + price
-				local key = name:lower()
-				byName[key] = row
-			end
-		end
-	end
-	if n == 0 and C_AuctionHouse and C_AuctionHouse.GetOwnedAuctions then
-		local okM, list = pcall(C_AuctionHouse.GetOwnedAuctions)
-		if okM and type(list) == "table" then
-			for i = 1, #list do
-				local a = list[i]
-				if type(a) == "table" and a.status ~= 1 then
-					local buy = tonumber(a.buyoutAmount) or 0
-					local bid = tonumber(a.bidAmount) or 0
-					local price = buy > 0 and buy or bid
-					local name = StripLinkName(a.itemLink) or "item"
-					local row = {
-						name = name,
-						count = tonumber(a.quantity) or 1,
-						buyout = buy,
-						minBid = bid,
-						price = price,
-						itemId = a.itemID,
-						link = a.itemLink,
-					}
-					ownedCache[#ownedCache + 1] = row
-					ownedValue = ownedValue + price
-					byName[name:lower()] = row
-				end
-			end
-		end
-	end
-	if #ownedCache > 0 then SaveAllListings() end
-	return ownedCache, ownedValue
 end
 
 local function Listings()
@@ -191,6 +158,47 @@ local function SaveAllListings()
 	for i = 1, #ownedCache do
 		SaveListing(ownedCache[i])
 	end
+end
+
+local function SnapshotOwned()
+	ownedCache = {}
+	ownedValue = 0
+	byName = {}
+	local n = 0
+	if GetNumAuctionItems and GetAuctionItemInfo then
+		n = GetNumAuctionItems("owner") or 0
+	end
+	for i = 1, n do
+		local ok, name, _tex, count, _q, _can, _lvl, _lvlH, minBid, _inc, buyout, bidAmount, _hb, _bf, _own, _of, saleStatus, itemId =
+			pcall(GetAuctionItemInfo, "owner", i)
+		if ok and type(name) == "string" and name ~= "" then
+			if saleStatus ~= 1 then
+				local buy = tonumber(buyout) or 0
+				local bid = tonumber(bidAmount) or 0
+				local minB = tonumber(minBid) or 0
+				local price = buy > 0 and buy or (bid > 0 and bid or minB)
+				local link
+				if GetAuctionItemLink then
+					local okL, l = pcall(GetAuctionItemLink, "owner", i)
+					if okL then link = l end
+				end
+				local row = {
+					name = name,
+					count = tonumber(count) or 1,
+					buyout = buy,
+					minBid = minB,
+					price = price,
+					itemId = itemId,
+					link = link,
+				}
+				ownedCache[#ownedCache + 1] = row
+				ownedValue = ownedValue + price
+				byName[name:lower()] = row
+			end
+		end
+	end
+	if #ownedCache > 0 then SaveAllListings() end
+	return ownedCache, ownedValue
 end
 
 local function RememberListing(name, buyout, minBid, count, link)
@@ -229,7 +237,7 @@ local function FindListing(itemText)
 	local function scan(tbl)
 		if not tbl then return nil end
 		for k, r in pairs(tbl) do
-			if k:find(key, 1, true) or key:find(k, 1, true) then
+			if type(k) == "string" and (k:find(key, 1, true) or key:find(k, 1, true)) then
 				return r, k
 			end
 		end
@@ -280,7 +288,6 @@ local function EtaClock(delaySec)
 		local when = time() + delaySec
 		return date("%H:%M", when), when
 	end
-	-- Fallback: game time + 1 hour (hour wraps)
 	if GetGameTime then
 		local h, m = GetGameTime()
 		h, m = tonumber(h) or 0, tonumber(m) or 0
@@ -291,7 +298,6 @@ local function EtaClock(delaySec)
 	return "~1h", nil
 end
 
---- Collectible gold now vs still-pending sale invoices (needs recent CheckInbox).
 local function InboxGoldTotals()
 	if not GetInboxNumItems or not GetInboxHeaderInfo then
 		return 0, 0
@@ -312,7 +318,6 @@ local function InboxGoldTotals()
 			if okInv and (invType == "seller" or invType == "seller_temp_invoice") then
 				local gross = (tonumber(buyout) or 0) > 0 and (tonumber(buyout) or 0) or (tonumber(bid) or 0)
 				local net = NetProceeds(gross, deposit)
-				-- Override with consignment if client provides it as the AH cut
 				if tonumber(consignment) and tonumber(consignment) > 0 and gross > 0 then
 					net = math.max(0, gross - tonumber(consignment) + (tonumber(deposit) or 0))
 				end
@@ -331,13 +336,7 @@ local function PrintOwnedSummary(reason)
 	local n = #list
 	local head = string.format(
 		"%s |cffffd100auctions|r  %s |cff9aa0a6%s|r |cffffffff%d|r  %s |cff9aa0a6%s|r |cffffffff%s|r",
-		CHAT_MARK,
-		CHAT_PIPE,
-		"listed",
-		n,
-		CHAT_PIPE,
-		"est. value",
-		MoneyText(value)
+		CHAT_MARK, CHAT_PIPE, "listed", n, CHAT_PIPE, "est. value", MoneyText(value)
 	)
 	Print(head)
 	Yellow(head)
@@ -359,14 +358,12 @@ local function PrintOwnedSummary(reason)
 	end
 end
 
---- Debounced summary after "Auction created." / PostAuction (Forever uses PostAuction, not StartAuction).
 local function ScheduleCreateSummary(reason)
 	pendingCreateSummary = true
 	createSummaryToken = createSummaryToken + 1
 	local token = createSummaryToken
-	local delay = 0.45
 	if C_Timer and C_Timer.After then
-		C_Timer.After(delay, function()
+		C_Timer.After(0.45, function()
 			if token ~= createSummaryToken then return end
 			if not Enabled() then return end
 			pendingCreateSummary = false
@@ -380,13 +377,12 @@ end
 
 local function IsAuctionCreatedMsg(msg)
 	if type(msg) ~= "string" then return false end
-	-- Exact match like Auctionator (most reliable on Forever).
 	if ERR_AUCTION_STARTED and msg == ERR_AUCTION_STARTED then return true end
 	EnsurePatterns()
 	if startedPattern and msg:match(startedPattern) then return true end
-	-- Loose fallback for clients with slightly different punctuation/spacing.
 	local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("^%s+", ""):gsub("%s+$", "")
-	return plain:lower() == "auction created" or plain:lower() == "auction created."
+	plain = plain:lower()
+	return plain == "auction created" or plain == "auction created."
 end
 
 local function PrintMailboxNote()
@@ -420,24 +416,49 @@ local function RequestInboxRefresh()
 end
 
 local function SoldItemFromMsg(msg)
-	if type(msg) ~= "string" then return nil end
+	if type(msg) ~= "string" or msg == "" then return nil end
 	if msg:find(CHAT_MARK, 1, true) then return nil end
+	local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	plain = plain:gsub("|H.-|h%[(.-)%]|h", "%1")
 	EnsurePatterns()
-	local item = soldPattern and msg:match(soldPattern)
-	if item then return item end
-	local lower = msg:lower()
-	local at = lower:find("auction of ", 1, true)
-	if at and (lower:find("buyer", 1, true) or lower:find("sold", 1, true)) then
-		local name = msg:sub(at + 11):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-		name = name:gsub("%.$", ""):gsub("^%s+", ""):gsub("%s+$", "")
-		if name ~= "" then return name end
+	-- Exact Blizzard global when present (most reliable).
+	if type(ERR_AUCTION_SOLD_S) == "string" and ERR_AUCTION_SOLD_S:find("%%s", 1, true) then
+		local prefix, suffix = ERR_AUCTION_SOLD_S:match("^(.*)%%s(.*)$")
+		if prefix then
+			prefix = prefix:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+			suffix = (suffix or ""):gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+			local item = plain:match("^" .. prefix .. "(.+)" .. suffix .. "$")
+			if item then
+				item = item:gsub("%.$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+				if item ~= "" then return item end
+			end
+		end
 	end
+	local item = soldPattern and plain:match(soldPattern)
+	if not item then
+		item = plain:match("^A buyer has been found for your auction of (.+)%.$")
+			or plain:match("^A buyer has been found for your auction of (.+)$")
+	end
+	if not item then
+		local lower = plain:lower()
+		local at = lower:find("auction of ", 1, true)
+		if at and lower:find("buyer", 1, true) then
+			item = plain:sub(at + 11) -- length of "auction of "
+		end
+	end
+	if not item then return nil end
+	item = item:gsub("%.$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return (item ~= "" and item) or nil
 end
 
--- The chat filter can run once per window. Build the line once so the price is not forgotten mid-way.
-local soldSummaryCache = {}
+local function Fresh(key)
+	local now = GetTime and GetTime() or 0
+	if announced[key] and (now - announced[key]) < 2.5 then return false end
+	announced[key] = now
+	return true
+end
 
---- Lines hung under the yellow "buyer has been found" message, same idea as loot stats.
+--- Lines hung under the yellow "buyer has been found" message (loot-stats style).
 local function SoldSummary(itemText)
 	if soldSummaryCache[itemText] then return soldSummaryCache[itemText] end
 	local row, name, key = FindListing(itemText)
@@ -465,7 +486,7 @@ local function SoldSummary(itemText)
 	else
 		local label = name and ("|cffffffff" .. name .. "|r") or "|cffffffffauction|r"
 		lines[#lines + 1] = string.format(
-			"   %s |cff55ff55sold|r  %s  %s |cff9aa0a6price not tracked|r",
+			"   %s |cff55ff55sold|r  %s  %s |cff9aa0a6price not tracked — open AH Auctions tab once to cache listings|r",
 			CHAT_MARK, label, CHAT_PIPE
 		)
 	end
@@ -485,15 +506,6 @@ local function SoldSummary(itemText)
 	return text
 end
 
-local announced = {}
-
-local function Fresh(key)
-	local now = GetTime and GetTime() or 0
-	if announced[key] and (now - announced[key]) < 2 then return false end
-	announced[key] = now
-	return true
-end
-
 local function ShowDetail(text)
 	if type(text) ~= "string" or text == "" then return end
 	local rest = text
@@ -510,24 +522,39 @@ local function ShowDetail(text)
 	end
 end
 
+local function HandleSold(itemText)
+	if not itemText or not Enabled() then return end
+	local key = "sold:" .. tostring(itemText):lower()
+	if not Fresh(key) then return end
+	-- Always Print. Forever may ignore |n edits on SYSTEM lines, so do not
+	-- rely on the chat filter to show the summary.
+	ShowDetail(SoldSummary(itemText))
+	RequestInboxRefresh()
+end
+
+local function HandleCreated()
+	if not Enabled() then return end
+	if Fresh("created") then
+		ScheduleCreateSummary("auction created")
+	end
+end
+
 local function AnnounceMessage(msg)
 	if not Enabled() or type(msg) ~= "string" then return end
 	if msg:find(CHAT_MARK, 1, true) then return end
 	local soldItem = SoldItemFromMsg(msg)
 	if soldItem then
-		if Fresh("sold:" .. soldItem) then
-			ShowDetail(SoldSummary(soldItem))
-			RequestInboxRefresh()
-		end
+		HandleSold(soldItem)
 		return
 	end
-	if IsAuctionCreatedMsg(msg) and Fresh("created") then
-		ScheduleCreateSummary("auction created")
+	if IsAuctionCreatedMsg(msg) then
+		HandleCreated()
 	end
 end
 
--- Chat log copy. The yellow on-screen line is handled separately.
+-- Backup path if the event frame misses a line. Printing is done in HandleSold.
 local function FilterSystem(_, _event, msg, ...)
+	if not Enabled() or type(msg) ~= "string" then return false end
 	AnnounceMessage(msg)
 	return false
 end
@@ -549,11 +576,10 @@ local function OnPostOrStart(minBid, buyoutPrice, _runTime, stackSize, _numStack
 		end
 	end
 	RememberListing(name or "?", buyoutPrice, minBid, stackSize or count, nil)
-	ScheduleCreateSummary("auction created")
+	HandleCreated()
 end
 
 local function HookPostApis()
-	-- Forever / Auctionator Legacy AH posts via PostAuction; some clients still use StartAuction.
 	if PostAuction and not QuestRouteAuctionChat._hookedPost then
 		hooksecurefunc("PostAuction", OnPostOrStart)
 		QuestRouteAuctionChat._hookedPost = true
@@ -562,34 +588,6 @@ local function HookPostApis()
 		hooksecurefunc("StartAuction", OnPostOrStart)
 		QuestRouteAuctionChat._hookedStart = true
 	end
-	if C_AuctionHouse and C_AuctionHouse.PostItem and not QuestRouteAuctionChat._hookedPostItem then
-		hooksecurefunc(C_AuctionHouse, "PostItem", function(loc, _dur, qty, bid, buyout)
-			if not Enabled() then return end
-			local link
-			if loc and C_Item and C_Item.GetItemLink then
-				local ok, l = pcall(C_Item.GetItemLink, loc)
-				if ok then link = l end
-			end
-			RememberListing(StripLinkName(link) or "?", buyout, bid, qty, link)
-			ScheduleCreateSummary("auction created")
-		end)
-		QuestRouteAuctionChat._hookedPostItem = true
-	end
-	if C_AuctionHouse and C_AuctionHouse.PostCommodity and not QuestRouteAuctionChat._hookedPostComm then
-		hooksecurefunc(C_AuctionHouse, "PostCommodity", function(loc, _dur, qty, unitPrice)
-			if not Enabled() then return end
-			local link
-			if loc and C_Item and C_Item.GetItemLink then
-				local ok, l = pcall(C_Item.GetItemLink, loc)
-				if ok then link = l end
-			end
-			local count = tonumber(qty) or 1
-			local total = (tonumber(unitPrice) or 0) * count
-			RememberListing(StripLinkName(link) or "?", total, nil, count, link)
-			ScheduleCreateSummary("auction created")
-		end)
-		QuestRouteAuctionChat._hookedPostComm = true
-	end
 	if UIErrorsFrame and UIErrorsFrame.AddMessage and not QuestRouteAuctionChat._hookedErr then
 		hooksecurefunc(UIErrorsFrame, "AddMessage", function(_, msg)
 			AnnounceMessage(msg)
@@ -597,44 +595,6 @@ local function HookPostApis()
 		QuestRouteAuctionChat._hookedErr = true
 	end
 end
-
-local events = CreateFrame("Frame")
-events:RegisterEvent("PLAYER_LOGIN")
-events:RegisterEvent("AUCTION_HOUSE_SHOW")
-events:RegisterEvent("AUCTION_OWNED_LIST_UPDATE")
-events:RegisterEvent("MAIL_INBOX_UPDATE")
-events:RegisterEvent("CHAT_MSG_SYSTEM")
-pcall(function() events:RegisterEvent("AUCTION_HOUSE_CLOSED") end)
-
-events:SetScript("OnEvent", function(_, event, arg1)
-	if event == "PLAYER_LOGIN" then
-		EnsureFilter()
-		HookPostApis()
-		EnsurePatterns()
-		return
-	end
-	if not Enabled() then return end
-	if event == "CHAT_MSG_SYSTEM" then
-		AnnounceMessage(arg1)
-		return
-	end
-	if event == "AUCTION_HOUSE_SHOW" then
-		SnapshotOwned()
-		return
-	end
-	if event == "AUCTION_OWNED_LIST_UPDATE" then
-		SnapshotOwned()
-		-- Owned list refreshed right after a create — print if still waiting.
-		if pendingCreateSummary then
-			ScheduleCreateSummary("auction created")
-		end
-		return
-	end
-	if event == "MAIL_INBOX_UPDATE" and inboxPending then
-		-- Timer handler also prints; avoid double if timer already fired
-		return
-	end
-end)
 
 function QuestRouteAuctionChat.Refresh()
 	EnsureFilter()
@@ -652,3 +612,72 @@ function QuestRouteAuctionChat.PrintSummary()
 	PrintOwnedSummary("current listings")
 	RequestInboxRefresh()
 end
+
+-- Self-test helper: /route auction test
+function QuestRouteAuctionChat.TestSold(name)
+	name = name or "Test Item"
+	AnnounceMessage("A buyer has been found for your auction of " .. name .. ".")
+end
+
+local events = CreateFrame("Frame")
+-- Forever rejects some Classic AH events — never let one bad name abort this file.
+local function SafeReg(name)
+	pcall(function() events:RegisterEvent(name) end)
+end
+SafeReg("ADDON_LOADED")
+SafeReg("PLAYER_LOGIN")
+SafeReg("PLAYER_ENTERING_WORLD")
+SafeReg("AUCTION_HOUSE_SHOW")
+SafeReg("AUCTION_HOUSE_CLOSED")
+SafeReg("AUCTION_OWNED_LIST_UPDATE") -- Classic; missing on Forever
+SafeReg("OWNED_AUCTIONS_UPDATED") -- some clients
+SafeReg("MAIL_INBOX_UPDATE")
+SafeReg("CHAT_MSG_SYSTEM")
+SafeReg("UI_INFO_MESSAGE")
+SafeReg("UI_ERROR_MESSAGE")
+
+events:SetScript("OnEvent", function(_, event, arg1, arg2)
+	if event == "ADDON_LOADED" then
+		if arg1 == "QuestRoute" then
+			EnsureFilter()
+			HookPostApis()
+			EnsurePatterns()
+		end
+		return
+	end
+	if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
+		EnsureFilter()
+		HookPostApis()
+		EnsurePatterns()
+		return
+	end
+	if not Enabled() then return end
+	if event == "CHAT_MSG_SYSTEM" then
+		AnnounceMessage(arg1)
+		return
+	end
+	if event == "UI_INFO_MESSAGE" or event == "UI_ERROR_MESSAGE" then
+		local msg = arg2
+		if type(msg) ~= "string" then msg = arg1 end
+		AnnounceMessage(msg)
+		return
+	end
+	if event == "AUCTION_HOUSE_SHOW"
+		or event == "AUCTION_OWNED_LIST_UPDATE"
+		or event == "OWNED_AUCTIONS_UPDATED"
+	then
+		SnapshotOwned()
+		if pendingCreateSummary and event ~= "AUCTION_HOUSE_SHOW" then
+			ScheduleCreateSummary("auction created")
+		end
+		return
+	end
+	if event == "MAIL_INBOX_UPDATE" and inboxPending then
+		return
+	end
+end)
+
+-- File finished loading after Core — init now if login already happened.
+EnsureFilter()
+HookPostApis()
+EnsurePatterns()

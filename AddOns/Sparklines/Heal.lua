@@ -113,6 +113,7 @@ Sparklines.Register({
 	r = 0.45,
 	g = 0.86,
 	b = 0.95,
+	Style = "bars", -- healing each second
 	Poll = function(dt)
 		local healed = MeterSample()
 		if healed ~= nil then

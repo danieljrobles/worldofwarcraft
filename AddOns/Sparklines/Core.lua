@@ -9,9 +9,12 @@ local ADDON = ...
 SparklinesDB = SparklinesDB or {}
 
 local WINDOW = 60 -- one minute of history, one sample per second
-local ROW_H = 42
+local ROW_H = 48
 local PLOT_H = 18
+local LABEL_PAD = 3 -- gap between plot and name under it
 local PAD = 8
+local DEFAULT_BG = { r = 0.05, g = 0.08, b = 0.07, a = 0.92 }
+local EDGE = { r = 0.45, g = 0.78, b = 0.62, a = 0.95 }
 
 local db
 local ui
@@ -26,6 +29,12 @@ local function EnsureDB()
 	db.y = db.y or -80
 	db.shown = db.shown ~= false
 	db.locked = db.locked == true
+	if type(db.bg) ~= "table" then db.bg = {} end
+	local bg = db.bg
+	if type(bg.r) ~= "number" then bg.r = DEFAULT_BG.r end
+	if type(bg.g) ~= "number" then bg.g = DEFAULT_BG.g end
+	if type(bg.b) ~= "number" then bg.b = DEFAULT_BG.b end
+	if type(bg.a) ~= "number" then bg.a = DEFAULT_BG.a end
 end
 
 local function Secret(v)
@@ -64,7 +73,11 @@ local function Rounded(value)
 	return nil
 end
 
--- Public registry. A source is { id, label, r, g, b, Poll = function(dt) return number end }.
+-- Public registry. A source is {
+--   id, label, r, g, b,
+--   Style = "line" | "bars",  -- rates → line; moment hits → bars
+--   Poll = function(dt) return number end
+-- }.
 Sparklines = Sparklines or {}
 Sparklines.sources = Sparklines.sources or {}
 
@@ -155,14 +168,41 @@ local function ShowValue(font, value)
 end
 
 local function ShowReading(font, samples, src)
+	local format = (src and src.Format) or FormatNum
+	local style = (src and src.Style) or "line"
+
+	-- Bars = moments: show this second's amount and the window average.
+	if style == "bars" then
+		local instant = samples[#samples]
+		if Secret(instant) then
+			ShowValue(font, instant)
+			return
+		end
+		local avg = Recent(samples, #samples)
+		if Secret(avg) then
+			ShowValue(font, avg)
+			return
+		end
+		instant = tonumber(instant) or 0
+		avg = tonumber(avg) or 0
+		if instant <= 0 and avg <= 0 then
+			font:SetText("0")
+			return
+		end
+		font:SetText(format(instant) .. "  avg " .. format(avg))
+		return
+	end
+
+	-- Lines = rates: show the reading (Span) and peak.
 	local span = (src and src.Span) or 5
 	local latest = Recent(samples, span)
 	if Secret(latest) then
 		ShowValue(font, latest)
 		return
 	end
-	local format = (src and src.Format) or FormatNum
 	local maxv = PlainMax(samples)
+	local srcPeak = tonumber(src and src.peak)
+	if srcPeak and srcPeak > maxv then maxv = srcPeak end
 	local cur = format(latest)
 	if maxv > 0 then
 		font:SetText(cur .. "  max " .. format(maxv))
@@ -228,8 +268,11 @@ local function DrawSecret(plot, samples, r, g, b)
 	for i = n + 1, #plot.meters do plot.meters[i]:Hide() end
 end
 
-local function DrawLine(plot, samples, r, g, b)
+-- style "line" = rates over time; "bars" = discrete moments / hits this second.
+local function DrawPlot(plot, samples, r, g, b, style)
+	style = style or "line"
 	if HasSecret(samples) then
+		-- Secret combat values can only be drawn as meter bars.
 		DrawSecret(plot, samples, r, g, b)
 		return
 	end
@@ -245,9 +288,9 @@ local function DrawLine(plot, samples, r, g, b)
 	end
 	plot.lines = plot.lines or {}
 	plot.bars = plot.bars or {}
-	local useLines = type(plot.CreateLine) == "function"
 	local n = #samples
-	if useLines then
+	local wantLine = style == "line" and type(plot.CreateLine) == "function"
+	if wantLine then
 		for i = 1, #plot.bars do plot.bars[i]:Hide() end
 		local need = math.max(0, n - 1)
 		for i = 1, need do
@@ -262,7 +305,7 @@ local function DrawLine(plot, samples, r, g, b)
 			local function Y(v)
 				if Secret(v) or type(v) ~= "number" or v <= 0 then return 0 end
 				local y = v / maxv * (h - 2)
-				if y < 3 then y = 3 end
+				if y < 2 then y = 2 end
 				return y
 			end
 			local y1 = Y(samples[i])
@@ -273,10 +316,15 @@ local function DrawLine(plot, samples, r, g, b)
 			line:Show()
 		end
 		for i = need + 1, #plot.lines do plot.lines[i]:Hide() end
+		-- Peak tick marks where the high was. Skip when it's the newest
+		-- sample — flat Gold/XP sums always peak at the right edge and the
+		-- white end-cap looks like a bug.
 		local peak, maxi = PlainMax(samples)
-		if peak > 0 and maxi > 0 then
+		if peak > 0 and maxi > 0 and maxi < n then
 			local x = (maxi - 1) / (n - 1) * w
-			MarkMax(plot, x, h - 2)
+			local y = peak / maxv * (h - 2)
+			if y < 2 then y = 2 end
+			MarkMax(plot, x, y)
 		else
 			HideMax(plot)
 		end
@@ -306,7 +354,7 @@ local function DrawLine(plot, samples, r, g, b)
 		end
 		for i = n + 1, #plot.bars do plot.bars[i]:Hide() end
 		local peak, maxi = PlainMax(samples)
-		if peak > 0 and maxi > 0 then
+		if peak > 0 and maxi > 0 and maxi < n then
 			local x = (maxi - 1) * (w / n) + bw / 2
 			MarkMax(plot, x, peak / maxv * (h - 2))
 		else
@@ -315,10 +363,123 @@ local function DrawLine(plot, samples, r, g, b)
 	end
 end
 
+local function DrawLine(plot, samples, r, g, b)
+	DrawPlot(plot, samples, r, g, b, "line")
+end
+
 local function ApplyLock()
 	if not ui then return end
 	ui:RegisterForDrag("LeftButton")
 	if ui.grip then ui.grip:RegisterForDrag("LeftButton") end
+end
+
+local function ApplyBg()
+	if not ui then return end
+	EnsureDB()
+	local c = db.bg
+	if ui.SetBackdropColor then
+		ui:SetBackdropColor(c.r, c.g, c.b, c.a)
+		ui:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	end
+end
+
+local opts
+
+local function SyncOpts()
+	if not opts then return end
+	EnsureDB()
+	if opts.lockVal then
+		opts.lockVal:SetText(db.locked and "On" or "Off")
+		opts.lockVal:SetTextColor(db.locked and 0.55 or 0.72, db.locked and 0.85 or 0.93, db.locked and 1 or 0.82)
+	end
+	if opts.swatch and db.bg then
+		opts.swatch:SetColorTexture(db.bg.r or 0, db.bg.g or 0, db.bg.b or 0, 1)
+	end
+end
+
+local function OpenBgPicker()
+	EnsureDB()
+	local c = db.bg
+	local prev = { r = c.r, g = c.g, b = c.b, a = c.a }
+	local function ReadRGB()
+		if ColorPickerFrame.GetColorRGB then
+			local r, g, b = ColorPickerFrame:GetColorRGB()
+			return r, g, b
+		end
+		return c.r, c.g, c.b
+	end
+	local function ReadAlpha()
+		if OpacitySliderFrame and OpacitySliderFrame.GetValue then
+			return OpacitySliderFrame:GetValue()
+		end
+		if ColorPickerFrame.GetColorAlpha then
+			return ColorPickerFrame:GetColorAlpha()
+		end
+		return c.a
+	end
+	local function ApplyLive()
+		local r, g, b = ReadRGB()
+		c.r, c.g, c.b = r, g, b
+		c.a = ReadAlpha()
+		ApplyBg()
+		SyncOpts()
+	end
+	local function Cancel(restore)
+		local src = restore or prev
+		c.r, c.g, c.b, c.a = src.r, src.g, src.b, src.a
+		ApplyBg()
+		SyncOpts()
+	end
+	if ColorPickerFrame.SetupColorPickerAndShow then
+		ColorPickerFrame:SetupColorPickerAndShow({
+			r = c.r,
+			g = c.g,
+			b = c.b,
+			opacity = c.a,
+			hasOpacity = true,
+			swatchFunc = ApplyLive,
+			opacityFunc = ApplyLive,
+			cancelFunc = Cancel,
+		})
+		return
+	end
+	ColorPickerFrame.func = ApplyLive
+	ColorPickerFrame.opacityFunc = ApplyLive
+	ColorPickerFrame.cancelFunc = Cancel
+	ColorPickerFrame.hasOpacity = true
+	ColorPickerFrame.opacity = c.a
+	if ColorPickerFrame.SetColorRGB then
+		ColorPickerFrame:SetColorRGB(c.r, c.g, c.b)
+	end
+	if OpacitySliderFrame and OpacitySliderFrame.SetValue then
+		OpacitySliderFrame:SetValue(c.a)
+	end
+	ColorPickerFrame:Show()
+end
+
+local function ClearCharts()
+	for i = 1, #rows do
+		local row = rows[i]
+		row.samples = BlankSamples()
+		if row:IsShown() and row.src then
+			ShowReading(row.value, row.samples, row.src)
+			local src = row.src
+			DrawPlot(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75, src.Style or "line")
+		end
+	end
+end
+
+local function ToggleOpts()
+	if not ui then return end
+	if not opts then return end
+	if opts:IsShown() then
+		opts:Hide()
+	else
+		SyncOpts()
+		opts:ClearAllPoints()
+		opts:SetPoint("TOPRIGHT", ui.optsBtn or ui, "BOTTOMRIGHT", 0, -4)
+		opts:Show()
+	end
 end
 
 local function SavePoint(frame)
@@ -355,14 +516,18 @@ function Sparklines.Layout()
 			rows[i] = row
 		end
 		row:SetHeight(ROW_H)
-		row.label:ClearAllPoints()
-		row.label:SetPoint("TOPLEFT", 6, -1)
+		-- Value on top; plot under it; name tucked under the line with a little padding.
 		row.value:ClearAllPoints()
 		row.value:SetPoint("TOPRIGHT", -6, -1)
+		row.value:SetPoint("TOPLEFT", 6, -1)
+		row.value:SetJustifyH("RIGHT")
 		row.plot:ClearAllPoints()
-		row.plot:SetPoint("BOTTOMLEFT", 6, 3)
-		row.plot:SetPoint("BOTTOMRIGHT", -6, 3)
+		row.plot:SetPoint("TOPLEFT", 6, -14)
+		row.plot:SetPoint("TOPRIGHT", -6, -14)
 		row.plot:SetHeight(PLOT_H)
+		row.label:ClearAllPoints()
+		row.label:SetPoint("TOPLEFT", row.plot, "BOTTOMLEFT", 0, -LABEL_PAD)
+		row.label:SetJustifyH("LEFT")
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", PAD, -18 - (i - 1) * ROW_H)
 		row:SetPoint("TOPRIGHT", -PAD, -18 - (i - 1) * ROW_H)
@@ -371,7 +536,7 @@ function Sparklines.Layout()
 		row.value:SetTextColor(0.85, 0.95, 0.9)
 		row.src = src
 		row:Show()
-		DrawLine(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75)
+		DrawPlot(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75, src.Style or "line")
 	end
 	for i = #sources + 1, #rows do
 		rows[i]:Hide()
@@ -391,72 +556,51 @@ local function Tick()
 	for i = 1, #rows do
 		local row = rows[i]
 		if row:IsShown() and row.src and row.src.Poll then
+			local last = row.samples and row.samples[#row.samples]
 			local ok, value = pcall(row.src.Poll, dt)
-			if not ok or value == nil then value = 0 end
-			if not Secret(value) and type(value) ~= "number" then value = 0 end
+			-- A single failed/nil poll used to write 0 and gouge sum lines (XP/Gold V-dips).
+			if not ok or value == nil then
+				value = last or 0
+			elseif not Secret(value) and type(value) ~= "number" then
+				value = last or 0
+			elseif not Secret(value) and row.src.Style == "line" and type(last) == "number" and value < last and value <= 0 then
+				-- Hold the sum across a spurious zero; real gains are always > 0 additions.
+				value = last
+			end
 			PushSample(row.samples, value)
 			ShowReading(row.value, row.samples, row.src)
 			local src = row.src
-			DrawLine(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75)
+			DrawPlot(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75, src.Style or "line")
 		end
 	end
 end
 
-local function PaintRound(frame, fr, fg, fb, fa, er, eg, eb, ea, rad)
-	local tex = "Interface\\AddOns\\Sparklines\\Media\\round"
-	local R = rad or 8
-	local function parts(layer, outset, cr, cg, cb, ca)
-		local list = {}
-		local function add(l, r, t, b)
-			local p = frame:CreateTexture(nil, layer)
-			p:SetTexture(tex)
-			p:SetTexCoord(l, r, t, b)
-			p:SetVertexColor(cr, cg, cb, ca)
-			list[#list + 1] = p
-			return p
-		end
-		local tl = add(0, 0.25, 0, 0.25)
-		tl:SetSize(R, R)
-		tl:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, outset)
-		local tr = add(0.75, 1, 0, 0.25)
-		tr:SetSize(R, R)
-		tr:SetPoint("TOPRIGHT", frame, "TOPRIGHT", outset, outset)
-		local bl = add(0, 0.25, 0.75, 1)
-		bl:SetSize(R, R)
-		bl:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", -outset, -outset)
-		local br = add(0.75, 1, 0.75, 1)
-		br:SetSize(R, R)
-		br:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, -outset)
-		local top = add(0.25, 0.75, 0, 0.25)
-		top:SetPoint("TOPLEFT", frame, "TOPLEFT", R, outset)
-		top:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -R, outset - R)
-		local bot = add(0.25, 0.75, 0.75, 1)
-		bot:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", R, -outset + R)
-		bot:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, -outset)
-		local left = add(0, 0.25, 0.25, 0.75)
-		left:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, -R)
-		left:SetPoint("BOTTOMRIGHT", frame, "BOTTOMLEFT", -outset + R, R)
-		local right = add(0.75, 1, 0.25, 0.75)
-		right:SetPoint("TOPLEFT", frame, "TOPRIGHT", outset - R, -R)
-		right:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, R)
-		if outset == 0 then
-			local mid = add(0.25, 0.75, 0.25, 0.75)
-			mid:SetPoint("TOPLEFT", frame, "TOPLEFT", R, -R)
-			mid:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, R)
-		end
-		return list
+-- Continuous 1px border. The old round.tga 9-slice left corner gaps.
+local function PaintRound(frame, fr, fg, fb, fa, er, eg, eb, ea, _rad)
+	if frame.SetBackdrop then
+		frame:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+			insets = { left = 1, right = 1, top = 1, bottom = 1 },
+		})
+		frame:SetBackdropColor(fr, fg, fb, fa)
+		frame:SetBackdropBorderColor(er, eg, eb, ea)
 	end
-	if frame.SetBackdropColor then
-		frame:SetBackdropColor(0, 0, 0, 0)
-		frame:SetBackdropBorderColor(0, 0, 0, 0)
+	if frame.roundFill then
+		for i = 1, #frame.roundFill do frame.roundFill[i]:Hide() end
 	end
-	frame.roundFill = parts("BORDER", 0, fr, fg, fb, fa)
-	frame.roundEdge = parts("BACKGROUND", 1, er, eg, eb, ea)
+	if frame.roundEdge then
+		for i = 1, #frame.roundEdge do frame.roundEdge[i]:Hide() end
+	end
+	frame.roundFill = nil
+	frame.roundEdge = nil
 end
 
 local function EdgeColor(frame, r, g, b, a)
-	if not frame.roundEdge then return end
-	for i = 1, #frame.roundEdge do frame.roundEdge[i]:SetVertexColor(r, g, b, a) end
+	if frame.SetBackdropBorderColor then
+		frame:SetBackdropBorderColor(r, g, b, a)
+	end
 end
 
 local function Build()
@@ -470,9 +614,6 @@ local function Build()
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	f:SetBackdropColor(0.05, 0.08, 0.07, 0.92)
-	f:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	PaintRound(f, 0.05, 0.08, 0.07, 0.92, 0.45, 0.78, 0.62, 0.95, 8)
 	f:SetFrameStrata("MEDIUM")
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
@@ -492,8 +633,8 @@ local function Build()
 		edgeSize = 1,
 	})
 	grip:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	grip:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	PaintRound(grip, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 4)
+	grip:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	PaintRound(grip, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
 	grip:EnableMouse(true)
 	grip:SetMovable(true)
 	grip:RegisterForDrag("LeftButton")
@@ -526,7 +667,7 @@ local function Build()
 		GameTooltip:Show()
 	end)
 	grip:SetScript("OnLeave", function(self)
-		EdgeColor(self, 0.45, 0.78, 0.62, 0.95)
+		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
 		GameTooltip:Hide()
 	end)
 	f.grip = grip
@@ -545,8 +686,8 @@ local function Build()
 		edgeSize = 1,
 	})
 	close:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	close:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	PaintRound(close, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 4)
+	close:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	PaintRound(close, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
 	local xlab = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	xlab:SetPoint("CENTER", 0, 0)
 	xlab:SetText("x")
@@ -564,9 +705,120 @@ local function Build()
 		GameTooltip:Show()
 	end)
 	close:SetScript("OnLeave", function(self)
-		EdgeColor(self, 0.45, 0.78, 0.62, 0.95)
+		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
 		GameTooltip:Hide()
 	end)
+
+	local optsBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+	optsBtn:SetSize(14, 14)
+	optsBtn:SetPoint("RIGHT", close, "LEFT", -3, 0)
+	optsBtn:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	optsBtn:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
+	optsBtn:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	PaintRound(optsBtn, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
+	local gear = optsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	gear:SetPoint("CENTER", 0.5, 0)
+	-- UTF-8 gear (⚙), same idea as Quest Route's cog.
+	gear:SetText("\226\154\153")
+	gear:SetTextColor(0.72, 0.93, 0.82)
+	optsBtn:SetScript("OnClick", ToggleOpts)
+	optsBtn:SetScript("OnEnter", function(self)
+		EdgeColor(self, 0.55, 0.85, 1, 1)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText("Options", 1, 1, 1)
+		GameTooltip:AddLine("Background, lock, and chart controls.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	optsBtn:SetScript("OnLeave", function(self)
+		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+		GameTooltip:Hide()
+	end)
+	f.optsBtn = optsBtn
+
+	-- Options panel (opened from the gear).
+	local panel = CreateFrame("Frame", "SparklinesOptions", f, "BackdropTemplate")
+	panel:SetSize(188, 118)
+	panel:SetPoint("TOPRIGHT", optsBtn, "BOTTOMRIGHT", 0, -4)
+	panel:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+		insets = { left = 1, right = 1, top = 1, bottom = 1 },
+	})
+	panel:SetBackdropColor(0.04, 0.07, 0.06, 0.97)
+	panel:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	panel:SetFrameStrata("HIGH")
+	panel:EnableMouse(true)
+	panel:Hide()
+	local optTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	optTitle:SetPoint("TOPLEFT", 8, -7)
+	optTitle:SetText("Options")
+	optTitle:SetTextColor(0.55, 0.85, 1)
+
+	local function OptRow(y, labelText, onClick)
+		local row = CreateFrame("Button", nil, panel, "BackdropTemplate")
+		row:SetHeight(20)
+		row:SetPoint("TOPLEFT", 6, y)
+		row:SetPoint("TOPRIGHT", -6, y)
+		row:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+		})
+		row:SetBackdropColor(0.08, 0.16, 0.13, 0.9)
+		row:SetBackdropBorderColor(0.28, 0.48, 0.40, 0.85)
+		local lab = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		lab:SetPoint("LEFT", 6, 0)
+		lab:SetText(labelText)
+		lab:SetTextColor(0.85, 0.95, 0.9)
+		row.label = lab
+		row:SetScript("OnClick", onClick)
+		row:SetScript("OnEnter", function(self)
+			self:SetBackdropBorderColor(0.55, 0.85, 1, 1)
+		end)
+		row:SetScript("OnLeave", function(self)
+			self:SetBackdropBorderColor(0.28, 0.48, 0.40, 0.85)
+		end)
+		return row
+	end
+
+	local lockRow = OptRow(-24, "Lock position", function()
+		EnsureDB()
+		db.locked = not db.locked
+		ApplyLock()
+		SyncOpts()
+	end)
+	local lockVal = lockRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	lockVal:SetPoint("RIGHT", -6, 0)
+	lockVal:SetText("Off")
+	panel.lockVal = lockVal
+
+	local bgRow = OptRow(-46, "Background", function()
+		OpenBgPicker()
+	end)
+	local swatch = bgRow:CreateTexture(nil, "OVERLAY")
+	swatch:SetSize(12, 12)
+	swatch:SetPoint("RIGHT", -6, 0)
+	swatch:SetColorTexture(DEFAULT_BG.r, DEFAULT_BG.g, DEFAULT_BG.b, 1)
+	panel.swatch = swatch
+
+	OptRow(-68, "Reset background", function()
+		EnsureDB()
+		db.bg.r, db.bg.g, db.bg.b, db.bg.a = DEFAULT_BG.r, DEFAULT_BG.g, DEFAULT_BG.b, DEFAULT_BG.a
+		ApplyBg()
+		SyncOpts()
+	end)
+
+	OptRow(-90, "Clear charts", function()
+		ClearCharts()
+	end)
+
+	opts = panel
+	f.opts = panel
 
 	local empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	empty:SetPoint("CENTER", 0, -6)
@@ -574,7 +826,9 @@ local function Build()
 	f.empty = empty
 
 	ui = f
+	ApplyBg()
 	ApplyLock()
+	SyncOpts()
 	Sparklines.Layout()
 	if db.shown then f:Show() else f:Hide() end
 end
@@ -599,20 +853,27 @@ local function Slash(msg)
 	if msg == "lock" then
 		db.locked = not db.locked
 		ApplyLock()
+		SyncOpts()
 		Print(db.locked and "locked" or "unlocked")
 	elseif msg == "reset" then
-		for i = 1, #rows do
-			rows[i].samples = BlankSamples()
-		end
-		Tick()
+		ClearCharts()
 		Print("charts cleared")
 	elseif msg == "hide" then
 		db.shown = false
+		if opts then opts:Hide() end
 		ui:Hide()
+	elseif msg == "options" or msg == "config" or msg == "opt" then
+		db.shown = true
+		ui:Show()
+		if opts and opts:IsShown() then
+			opts:Hide()
+		else
+			ToggleOpts()
+		end
 	else
 		db.shown = true
 		ui:Show()
-		Print("showing  ·  /sparklines lock  ·  /sparklines reset  ·  /sparklines hide")
+		Print("showing  ·  /sparklines options  ·  /sparklines lock  ·  /sparklines reset  ·  /sparklines hide")
 	end
 end
 

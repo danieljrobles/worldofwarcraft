@@ -405,6 +405,8 @@ local function EnsureDB()
 	db.shown = db.shown == true or db.shown == 1
 	-- Small-screen mode: one row, the current top quest
 	db.minimized = db.minimized == true
+	-- Details panel plate (off = text only over the world)
+	db.detailPanelBg = db.detailPanelBg ~= false
 	-- Opt-in extras (Extras tab) — off until enabled
 	db.lootStackTotal = db.lootStackTotal == true
 	db.repStanding = db.repStanding == true
@@ -1694,9 +1696,6 @@ local function GetQuestRewards(questId)
 	if meta then
 		if meta.name then itemName = meta.name end
 		if meta.tex then tex = meta.tex end
-		if meta.link then
-			-- keep link on the side via caller AttachRewards
-		end
 	elseif LooksLikeBareItemId(itemName, itemId) then
 		itemName = nil
 	end
@@ -1709,15 +1708,88 @@ local function GetQuestRewards(questId)
 		if ok then tex = t end
 	end
 
+	-- Usable / required quest item (Makeshift Bandages, etc.). Nested: 200-local cap.
+	-- Prefer this over the reward icon in the table — same idea as Questie's tracker button.
+	local useId, useTex, useName, useLink
+	do
+		local function finishUse(id, texHint)
+			id = tonumber(id)
+			if not id or id <= 0 then return end
+			useId = id
+			useTex = texHint
+			local um = ResolveItemMeta(id, nil)
+			if um then
+				if um.name then useName = um.name end
+				if um.tex then useTex = um.tex end
+				useLink = um.link
+			end
+			if not useTex and C_Item and C_Item.GetItemIconByID then
+				local ok, t = pcall(C_Item.GetItemIconByID, id)
+				if ok then useTex = t end
+			end
+			if not useTex and GetItemIcon then
+				local ok, t = pcall(GetItemIcon, id)
+				if ok then useTex = t end
+			end
+		end
+
+		if GetQuestLogSpecialItemInfo then
+			local idx = FindQuestLogIndex(questId)
+			if idx then
+				local ok, link, icon = pcall(GetQuestLogSpecialItemInfo, idx)
+				if ok and type(link) == "string" then
+					finishUse(link:match("item:(%d+)"), icon)
+				end
+			end
+		end
+
+		if not useId then
+			local ActiveQuests = Import and Import("ActiveQuests")
+			local acceptance = ActiveQuests and ActiveQuests.Get and ActiveQuests.Get(questId)
+			local quest = acceptance and (acceptance.quest or acceptance) or nil
+			if type(quest) ~= "table" then
+				local QP = Import and Import("QuestiePlayer")
+				quest = QP and QP.currentQuestlog and QP.currentQuestlog[questId]
+			end
+			if type(quest) == "table" then
+				if quest.sourceItemId then
+					finishUse(quest.sourceItemId, nil)
+				end
+				if not useId and type(quest.requiredSourceItems) == "table" then
+					for _, rid in pairs(quest.requiredSourceItems) do
+						finishUse(rid, nil)
+						if useId then break end
+					end
+				end
+			end
+		end
+	end
+
+	local showTex, showName, showId, showLink, showChoice, itemUse
+	if useId or useTex then
+		showTex, showName, showId, showLink = useTex, useName, useId, useLink
+		showChoice, itemUse = false, true
+	else
+		showTex, showName, showId = tex, itemName, itemId
+		showLink = meta and meta.link or nil
+		showChoice, itemUse = isChoice and true or false, false
+	end
+
 	return {
 		xp = xp,
 		money = money,
-		itemTex = tex,
-		itemName = itemName,
-		itemId = itemId,
-		itemLink = meta and meta.link or nil,
-		itemChoice = isChoice and true or false,
-		hasItem = tex ~= nil or itemId ~= nil,
+		itemTex = showTex,
+		itemName = showName,
+		itemId = showId,
+		itemLink = showLink,
+		itemChoice = showChoice,
+		itemUse = itemUse,
+		hasItem = showTex ~= nil or showId ~= nil,
+		rewardItemTex = tex,
+		rewardItemName = itemName,
+		rewardItemId = itemId,
+		rewardItemLink = meta and meta.link or nil,
+		rewardItemChoice = isChoice and true or false,
 	}
 end
 
@@ -1731,7 +1803,13 @@ local function AttachRewards(row)
 	row.itemId = r.itemId
 	row.itemLink = r.itemLink
 	row.itemChoice = r.itemChoice
+	row.itemUse = r.itemUse
 	row.hasItem = r.hasItem
+	row.rewardItemTex = r.rewardItemTex
+	row.rewardItemName = r.rewardItemName
+	row.rewardItemId = r.rewardItemId
+	row.rewardItemLink = r.rewardItemLink
+	row.rewardItemChoice = r.rewardItemChoice
 	return row
 end
 
@@ -2512,66 +2590,56 @@ function COL.HoverMark(b, on)
 	end
 end
 
--- Rounded fill and a 1px edge. The corner art is Media/round.tga.
-function COL.Round(frame, fr, fg, fb, fa, er, eg, eb, ea, rad)
+-- Fill + continuous 1px border. Uses WHITE8X8 backdrop so corners meet.
+-- (The old Media/round.tga 9-slice left gaps at every corner on Forever.)
+function COL.Round(frame, fr, fg, fb, fa, er, eg, eb, ea, _rad)
 	if not frame then return end
-	local tex = "Interface\\AddOns\\QuestRoute\\Media\\round"
-	local R = rad or 8
-	local function parts(layer, outset)
-		local list = {}
-		local function add(l, r, t, b)
-			local p = frame:CreateTexture(nil, layer)
-			p:SetTexture(tex)
-			p:SetTexCoord(l, r, t, b)
-			list[#list + 1] = p
-			return p
-		end
-		local tl = add(0, 0.25, 0, 0.25)
-		tl:SetSize(R, R)
-		tl:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, outset)
-		local tr = add(0.75, 1, 0, 0.25)
-		tr:SetSize(R, R)
-		tr:SetPoint("TOPRIGHT", frame, "TOPRIGHT", outset, outset)
-		local bl = add(0, 0.25, 0.75, 1)
-		bl:SetSize(R, R)
-		bl:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", -outset, -outset)
-		local br = add(0.75, 1, 0.75, 1)
-		br:SetSize(R, R)
-		br:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, -outset)
-		local top = add(0.25, 0.75, 0, 0.25)
-		top:SetPoint("TOPLEFT", frame, "TOPLEFT", R, outset)
-		top:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -R, outset - R)
-		local bot = add(0.25, 0.75, 0.75, 1)
-		bot:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", R, -outset + R)
-		bot:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, -outset)
-		local left = add(0, 0.25, 0.25, 0.75)
-		left:SetPoint("TOPLEFT", frame, "TOPLEFT", -outset, -R)
-		left:SetPoint("BOTTOMRIGHT", frame, "BOTTOMLEFT", -outset + R, R)
-		local right = add(0.75, 1, 0.25, 0.75)
-		right:SetPoint("TOPLEFT", frame, "TOPRIGHT", outset - R, -R)
-		right:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", outset, R)
-		if outset == 0 then
-			local mid = add(0.25, 0.75, 0.25, 0.75)
-			mid:SetPoint("TOPLEFT", frame, "TOPLEFT", R, -R)
-			mid:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -R, R)
-		end
-		local cr, cg, cb, ca = fr, fg, fb, fa
-		if outset ~= 0 then cr, cg, cb, ca = er, eg, eb, ea end
-		for i = 1, #list do list[i]:SetVertexColor(cr, cg, cb, ca) end
-		return list
+	if frame.SetBackdrop then
+		frame:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Buttons\\WHITE8X8",
+			edgeSize = 1,
+			insets = { left = 1, right = 1, top = 1, bottom = 1 },
+		})
+		frame:SetBackdropColor(fr, fg, fb, fa)
+		frame:SetBackdropBorderColor(er, eg, eb, ea)
 	end
-	if frame.SetBackdropColor then
-		frame:SetBackdropColor(0, 0, 0, 0)
-		frame:SetBackdropBorderColor(0, 0, 0, 0)
+	-- Hide any leftover 9-slice pieces from an older build in the same session.
+	if frame.roundFill then
+		for i = 1, #frame.roundFill do frame.roundFill[i]:Hide() end
 	end
-	frame.roundFill = parts("BORDER", 0)
-	frame.roundEdge = parts("BACKGROUND", 1)
+	if frame.roundEdge then
+		for i = 1, #frame.roundEdge do frame.roundEdge[i]:Hide() end
+	end
+	frame.roundFill = nil
+	frame.roundEdge = nil
+	if not frame.roundSolid then
+		local solid = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+		solid:SetColorTexture(fr, fg, fb, fa)
+		solid:SetPoint("TOPLEFT", 1, -1)
+		solid:SetPoint("BOTTOMRIGHT", -1, 1)
+		frame.roundSolid = solid
+	else
+		frame.roundSolid:SetColorTexture(fr, fg, fb, fa)
+		frame.roundSolid:Show()
+	end
 end
 
 function COL.RoundColors(frame, fr, fg, fb, fa, er, eg, eb, ea)
-	if not frame or not frame.roundFill then return end
-	for i = 1, #frame.roundFill do frame.roundFill[i]:SetVertexColor(fr, fg, fb, fa) end
-	for i = 1, #frame.roundEdge do frame.roundEdge[i]:SetVertexColor(er, eg, eb, ea) end
+	if not frame then return end
+	if frame.roundSolid then
+		frame.roundSolid:SetColorTexture(fr, fg, fb, fa)
+	end
+	if frame.SetBackdropColor then
+		frame:SetBackdropColor(fr, fg, fb, fa)
+		frame:SetBackdropBorderColor(er, eg, eb, ea)
+	end
+	if frame.roundFill then
+		for i = 1, #frame.roundFill do frame.roundFill[i]:SetVertexColor(fr, fg, fb, fa) end
+	end
+	if frame.roundEdge then
+		for i = 1, #frame.roundEdge do frame.roundEdge[i]:SetVertexColor(er, eg, eb, ea) end
+	end
 end
 
 function COL.Check(parent)
@@ -2796,6 +2864,34 @@ function COL.MarkButton(parent, glyph)
 	b:SetScript("OnEnter", function(self) COL.HoverMark(self, true) end)
 	b:SetScript("OnLeave", function(self) COL.HoverMark(self, false) end)
 	return b
+end
+
+--- Bind a SecureActionButton to use a bag item (quest bandages, etc.).
+--- Left-click uses when wantUse and the item is owned; otherwise caller handles click.
+function COL.SetItemUseButton(btn, itemId, wantUse)
+	if not btn then return false end
+	itemId = tonumber(itemId)
+	local count = 0
+	if itemId and GetItemCount then
+		local ok, n = pcall(GetItemCount, itemId)
+		if ok then count = tonumber(n) or 0 end
+	end
+	local canUse = wantUse and itemId and count > 0
+	btn._qrUse = canUse and true or false
+	btn._qrUseId = canUse and itemId or nil
+	if InCombatLockdown and InCombatLockdown() then
+		return canUse
+	end
+	if btn.SetAttribute then
+		if canUse then
+			btn:SetAttribute("type1", "item")
+			btn:SetAttribute("item1", "item:" .. tostring(itemId))
+		else
+			btn:SetAttribute("type1", nil)
+			btn:SetAttribute("item1", nil)
+		end
+	end
+	return canUse
 end
 
 function COL.PanelButton(parent)
@@ -3125,6 +3221,8 @@ local function PaintRow(btn, index, row)
 				cells.item.btn.itemId = row.itemId
 				cells.item.btn.itemLink = row.itemLink
 				cells.item.btn.itemName = row.itemName
+				cells.item.btn.itemUse = row.itemUse and true or false
+				COL.SetItemUseButton(cells.item.btn, row.itemId, row.itemUse == true)
 				if hasIcon and cells.item.icon then
 					cells.item.icon:SetTexture(row.itemTex)
 					cells.item.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
@@ -3206,7 +3304,9 @@ local function PaintRow(btn, index, row)
 	end
 	if cells.map and cells.map.btn and cells.map.label then
 		cells.map.btn.row = row
-		cells.map.label:SetText("M")
+		if not SetIcon(cells.map.label, "compass", 12) then
+			cells.map.label:SetText("M")
+		end
 		if row.spawn then
 			cells.map.label:SetTextColor(0.72, 0.93, 0.82)
 			cells.map.bg:SetColorTexture(0.08, 0.20, 0.16, 0.95)
@@ -4158,9 +4258,10 @@ local function DetailAcquireRow(d)
 		itemIcon:Hide()
 		row.itemIcon = itemIcon
 
-		local itemBtn = CreateFrame("Button", nil, row)
+		local itemBtn = CreateFrame("Button", "QuestRouteDetailItem" .. i, row, "SecureActionButtonTemplate")
 		itemBtn:SetSize(DETAIL_VALUE_W, 18)
 		itemBtn:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
+		itemBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		itemBtn:Hide()
 		itemBtn:SetScript("OnEnter", function(self)
 			if not self.itemId then return end
@@ -4171,6 +4272,10 @@ local function DetailAcquireRow(d)
 				GameTooltip:SetItemByID(self.itemId)
 			else
 				GameTooltip:SetText(self.itemName or ("Item #" .. tostring(self.itemId)), 1, 1, 1)
+			end
+			GameTooltip:AddLine(" ")
+			if self._qrUse then
+				GameTooltip:AddLine("Click: use item", 0.55, 1, 0.65)
 			end
 			GameTooltip:Show()
 		end)
@@ -4192,6 +4297,8 @@ local function DetailAcquireRow(d)
 		row.itemBtn.itemId = nil
 		row.itemBtn.itemLink = nil
 		row.itemBtn.itemName = nil
+		row.itemBtn.itemUse = nil
+		COL.SetItemUseButton(row.itemBtn, nil, false)
 	end
 	return row
 end
@@ -4245,7 +4352,7 @@ local function DetailAddSpacer(d, px)
 	DetailPushY(d, px or 8)
 end
 
-local function DetailAddItemKV(d, key, itemId, itemName, itemLink, itemTex)
+local function DetailAddItemKV(d, key, itemId, itemName, itemLink, itemTex, asUse)
 	if not itemId and not itemName then return end
 	local row = DetailAcquireRow(d)
 	row.label:SetText(tostring(key))
@@ -4286,6 +4393,8 @@ local function DetailAddItemKV(d, key, itemId, itemName, itemLink, itemTex)
 		row.itemBtn.itemId = itemId
 		row.itemBtn.itemLink = itemLink
 		row.itemBtn.itemName = label
+		row.itemBtn.itemUse = asUse and true or false
+		COL.SetItemUseButton(row.itemBtn, itemId, asUse and true or false)
 		row.itemBtn:ClearAllPoints()
 		row.itemBtn:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
 		row.itemBtn:SetWidth(DETAIL_VALUE_W)
@@ -4317,6 +4426,17 @@ local function BuildDetailPanel()
 	d:EnableMouse(true)
 	d:Hide()
 	d.rows = {}
+	-- Nested: apply / clear the details plate without a new file-scope local.
+	d.ApplyBg = function(self)
+		EnsureDB()
+		local on = db.detailPanelBg ~= false
+		if on then
+			COL.RoundColors(self, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1)
+		else
+			COL.RoundColors(self, 0.05, 0.07, 0.11, 0, 0.35, 0.65, 0.85, 0)
+		end
+	end
+	d:ApplyBg()
 
 	local close = COL.MarkButton(d, "x")
 	close:SetPoint("TOPRIGHT", -6, -6)
@@ -4610,24 +4730,33 @@ local function FillQuestDetails(d, row, skipAsync)
 		DetailAddKV(d, "Next leg", YardsText(row.dist) .. " yd (chained)", 0.7, 0.85, 1)
 	end
 
+	if row.itemUse and (row.itemId or row.itemTex) then
+		DetailAddSpacer(d, 10)
+		DetailAddHeader(d, "USE ITEM")
+		DetailAddItemKV(d, "Required", row.itemId, row.itemName, row.itemLink, row.itemTex, true)
+		if row.itemId then
+			DetailAddKV(d, "Item ID", tostring(row.itemId), 0.55, 0.6, 0.65)
+		end
+	end
+
 	DetailAddSpacer(d, 10)
 	DetailAddHeader(d, "REWARDS")
 	DetailAddKV(d, "XP", FormatXP(row.xp), 0.45, 0.95, 0.45)
 	DetailAddKV(d, "Gold", FormatMoney(row.money), 1, 0.85, 0.25)
-	if row.hasItem or row.itemId then
-		DetailAddItemKV(
-			d,
-			row.itemChoice and "Choice" or "Item",
-			row.itemId,
-			row.itemName,
-			row.itemLink,
-			row.itemTex
-		)
-		if row.itemId then
-			DetailAddKV(d, "Item ID", tostring(row.itemId), 0.55, 0.6, 0.65)
+	do
+		local rid = row.rewardItemId or ((not row.itemUse) and row.itemId) or nil
+		local rname = row.rewardItemName or ((not row.itemUse) and row.itemName) or nil
+		local rlink = row.rewardItemLink or ((not row.itemUse) and row.itemLink) or nil
+		local rtex = row.rewardItemTex or ((not row.itemUse) and row.itemTex) or nil
+		local rchoice = row.rewardItemChoice or ((not row.itemUse) and row.itemChoice)
+		if rid or rtex then
+			DetailAddItemKV(d, rchoice and "Choice" or "Item", rid, rname, rlink, rtex)
+			if rid then
+				DetailAddKV(d, "Item ID", tostring(rid), 0.55, 0.6, 0.65)
+			end
+		else
+			DetailAddKV(d, "Item", "—")
 		end
-	else
-		DetailAddKV(d, "Item", "—")
 	end
 
 	if info.starter or info.finisher then
@@ -4873,6 +5002,31 @@ BuildSettings = function(parent)
 	end)
 	pinSticky:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.pinSticky = pinSticky
+
+	y = y - 28
+	local detailBg = COL.Check(routePage)
+	detailBg:SetPoint("TOPLEFT", 4, y)
+	detailBg:SetChecked(db.detailPanelBg ~= false)
+	local detailBgLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	detailBgLabel:SetPoint("LEFT", detailBg, "RIGHT", 2, 0)
+	detailBgLabel:SetText("Details background")
+	detailBg:SetScript("OnClick", function(self)
+		EnsureDB()
+		db.detailPanelBg = self:GetChecked() and true or false
+		if detailUI and detailUI.ApplyBg then
+			detailUI:ApplyBg()
+		end
+		Print("details background " .. (db.detailPanelBg and "on" or "off"))
+	end)
+	detailBg:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Details background", 1, 1, 1)
+		GameTooltip:AddLine("On: dark plate behind the quest details panel (default).", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Off: text and icons only — see the world through the panel.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	detailBg:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	s.detailBg = detailBg
 
 	y = y - 30
 	local topLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -5245,6 +5399,7 @@ BuildSettings = function(parent)
 		chain:SetChecked(db.chain ~= false)
 		arrowCb:SetChecked(db.setArrow ~= false)
 		pinSticky:SetChecked(db.pinSticky ~= false)
+		detailBg:SetChecked(db.detailPanelBg ~= false)
 		rankDrop:SetValue(ClampTopN(db.topN))
 		lootTotal:SetChecked(db.lootStackTotal == true)
 		repStanding:SetChecked(db.repStanding == true)
@@ -5557,7 +5712,7 @@ BuildUI = function()
 		for _, def in ipairs(COL_DEFS) do
 			local cell = {}
 			if def.key == "item" then
-				local itemHit = CreateFrame("Button", nil, btn)
+				local itemHit = CreateFrame("Button", "QuestRouteRowItem" .. i, btn, "SecureActionButtonTemplate")
 				itemHit:SetSize(22, 22)
 				itemHit:EnableMouse(true)
 				itemHit:RegisterForClicks("LeftButtonUp", "RightButtonUp")
@@ -5571,9 +5726,12 @@ BuildUI = function()
 				cell.empty = MakeText(btn, "GameFontDisableSmall", "CENTER")
 				cell.empty:SetText("—")
 				itemHit:SetScript("OnClick", function(self, button)
+					-- Usable quest item: left-click is handled by SecureActionButton (use item).
+					if self._qrUse and button ~= "RightButton" then
+						return
+					end
 					local row = self.row or (self:GetParent() and self:GetParent().row)
 					if not row then return end
-					-- Item cell: open/keep details popped (don't yank TomTom for a reward peek)
 					ShowQuestDetails(row, { noArrow = true })
 					if detailUI then
 						detailUI:Show()
@@ -5592,10 +5750,15 @@ BuildUI = function()
 							GameTooltip:SetText(self.itemName or ("Item #" .. tostring(self.itemId)), 1, 1, 1)
 						end
 						GameTooltip:AddLine(" ")
-						GameTooltip:AddLine("Click: open quest details (stays open)", 0.55, 0.85, 1)
+						if self._qrUse then
+							GameTooltip:AddLine("Click: use item", 0.55, 1, 0.65)
+							GameTooltip:AddLine("Right-click: quest details", 0.55, 0.85, 1)
+						else
+							GameTooltip:AddLine("Click: open quest details (stays open)", 0.55, 0.85, 1)
+						end
 					elseif row then
 						GameTooltip:SetText(row.title or "Quest", 1, 1, 1)
-						GameTooltip:AddLine("No item reward cached", 0.7, 0.7, 0.7)
+						GameTooltip:AddLine("No quest/use item cached", 0.7, 0.7, 0.7)
 						GameTooltip:AddLine("Click: open quest details", 0.55, 0.85, 1)
 					end
 					GameTooltip:Show()
@@ -5717,7 +5880,9 @@ BuildUI = function()
 				bg:SetColorTexture(0.08, 0.20, 0.16, 0.95)
 				local label = mapBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 				label:SetPoint("CENTER")
-				label:SetText("M")
+				if not SetIcon(label, "compass", 12) then
+					label:SetText("M")
+				end
 				label:SetTextColor(0.72, 0.93, 0.82)
 				mapBtn:SetScript("OnClick", function(self)
 					local row = self.row or (self:GetParent() and self:GetParent().row)
@@ -5794,7 +5959,7 @@ BuildUI = function()
 			GameTooltip:AddDoubleLine("XP", FormatXP(r.xp), 0.7, 0.7, 0.7, 0.5, 1, 0.5)
 			GameTooltip:AddDoubleLine("Gold", FormatMoney(r.money), 0.7, 0.7, 0.7, 1, 0.85, 0.25)
 			if r.hasItem then
-				local label = r.itemChoice and "Choice item" or "Reward item"
+				local label = r.itemUse and "Use item" or (r.itemChoice and "Choice item" or "Reward item")
 				GameTooltip:AddDoubleLine(label, r.itemName or ("item " .. tostring(r.itemId or "?")), 0.7, 0.7, 0.7, 0.9, 0.85, 1)
 			end
 			if r.walkYards then
@@ -6473,6 +6638,13 @@ SlashCmdList.QUESTROUTE = function(msg)
 		if sub == "status" or sub == "sum" or sub == "summary" then
 			if QuestRouteAuctionChat and QuestRouteAuctionChat.PrintSummary then
 				QuestRouteAuctionChat.PrintSummary()
+			end
+		elseif sub:match("^test") then
+			local name = (rest or ""):match("^%S+%s+(.+)$")
+			if QuestRouteAuctionChat and QuestRouteAuctionChat.TestSold then
+				QuestRouteAuctionChat.TestSold(name)
+			else
+				Print("auction chat module missing")
 			end
 		else
 			local on

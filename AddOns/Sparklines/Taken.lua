@@ -119,6 +119,7 @@ Sparklines.Register({
 	r = 0.95,
 	g = 0.48,
 	b = 0.42,
+	Style = "bars", -- damage taken each second
 	Poll = function(dt)
 		local taken = MeterSample()
 		if taken ~= nil then

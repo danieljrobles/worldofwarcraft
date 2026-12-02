@@ -1,10 +1,6 @@
 --[[
-  Gold per second. One point per second, for the last minute.
-
-  The purse is read on PLAYER_MONEY and once a second. A loot line is
-  counted only when that read did not already include it. The first purse
-  read is remembered and not drawn. A stale purse read does not erase a
-  loot line that arrived ahead of it.
+  Gold gained. Each tick adds this second's gold into a running sum.
+  No ×60 / ×3600 rate — just the total stored so far, plus a peak.
 ]]
 
 local COPPER = 10000
@@ -13,13 +9,15 @@ local bucket = 0
 local primed = false
 local credit = 0
 local seenAt, seenAmt = 0, 0
+local total = 0 -- gold gained (gold units)
+local peak = 0
 
 local function Secret(v)
 	return Sparklines and Sparklines.Secret and Sparklines.Secret(v)
 end
 
-local function FormatGold(n)
-	n = tonumber(n) or 0
+local function FormatGold(amount)
+	local n = tonumber(amount) or 0
 	if n <= 0 then return "0" end
 	if n >= 100 then return string.format("%.0fg", n) end
 	if n >= 1 then return string.format("%.1fg", n) end
@@ -73,11 +71,11 @@ end
 local function CoinAmount(text)
 	if Secret(text) or type(text) ~= "string" then return nil end
 	text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-	local total, found = 0, false
+	local totalCopper, found = 0, false
 	local function take(pattern, mult)
 		local n = text:match(pattern)
 		if n then
-			total = total + (tonumber(n) or 0) * mult
+			totalCopper = totalCopper + (tonumber(n) or 0) * mult
 			found = true
 		end
 	end
@@ -96,7 +94,7 @@ local function CoinAmount(text)
 		take("(%d+)%s*[Ss]ilver", 100)
 		take("(%d+)%s*[Cc]opper", 1)
 	end
-	if found and total > 0 then return total end
+	if found and totalCopper > 0 then return totalCopper end
 	return nil
 end
 
@@ -129,21 +127,27 @@ end)
 pcall(watch.RegisterEvent, watch, "PLAYER_MONEY")
 pcall(watch.RegisterEvent, watch, "CHAT_MSG_MONEY")
 
-Sparklines.Register({
+local def = {
 	id = "gold",
-	label = "G/s",
+	label = "Gold",
 	r = 0.95,
 	g = 0.78,
 	b = 0.28,
 	Format = FormatGold,
-	Span = 60,
-	Poll = function(dt)
+	Style = "line",
+	Span = 1,
+	peak = 0,
+	Poll = function()
 		NotePurse()
-		dt = dt or 1
-		if dt <= 0 then dt = 1 end
-		local copper = bucket
+		local gold = (bucket or 0) / COPPER
 		bucket = 0
-		if copper <= 0 then return 0 end
-		return (copper / COPPER) / dt
+		if gold > 0 then
+			total = total + gold
+			if total > peak then peak = total end
+			def.peak = peak
+		end
+		return total
 	end,
-})
+}
+
+Sparklines.Register(def)
