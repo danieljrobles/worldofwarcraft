@@ -55,8 +55,12 @@ local function Fit(text, width, alignRight)
 	return raw .. pad
 end
 
--- Fixed 13-char money column: "9999g 99s 99c" / "-------------"
-local MONEY_W = 13
+-- Client coin icons (same textures as the backpack money).
+local COIN_G = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:1:0|t"
+local COIN_S = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:1:0|t"
+local COIN_C = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:1:0|t"
+-- Visible digits only (icons are not characters): "9999" "99" "99"
+local MONEY_W = 8
 local function MoneyCol(copper)
 	copper = math.floor(tonumber(copper) or 0)
 	if copper <= 0 then
@@ -67,8 +71,8 @@ local function MoneyCol(copper)
 	local c = copper % 100
 	if g > 9999 then g = 9999 end
 	return string.format(
-		"|cffffd100%4dg|r |cffc0c0c0%02ds|r |cffc8602e%02dc|r",
-		g, s, c
+		"|cffffd100%4d|r%s|cffc0c0c0%02d|r%s|cffc8602e%02d|r%s",
+		g, COIN_G, s, COIN_S, c, COIN_C
 	)
 end
 

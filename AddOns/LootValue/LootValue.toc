@@ -2,7 +2,7 @@
 ## Title: Loot Value
 ## Notes: On creature tooltips, show drop vendor and auction values. Also adds vend/AH on item tooltips. Uses Questie drop data when available; ForeverDrops is optional.
 ## Author: Burro
-## Version: 1.0.3
+## Version: 1.0.4
 ## OptionalDeps: Questie, QuestieDB, Auctionator, ForeverDrops
 ## SavedVariables: LootValueDB
 

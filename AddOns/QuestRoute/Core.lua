@@ -411,17 +411,30 @@ local function EnsureDB()
 	db.minimized = db.minimized == true
 	-- Details panel plate (off = text only over the world)
 	db.detailPanelBg = db.detailPanelBg ~= false
-	-- Opt-in extras (Extras tab) — off until enabled
+	-- Extras start off. This once-clears the old defaults that had turned them on.
+	if db.extrasDefaultOff ~= true then
+		db.lootStackTotal = false
+		db.repStanding = false
+		db.mapLevels = false
+		db.junkVendorTotal = false
+		db.fishLevels = false
+		db.auctionChat = false
+		db.auctionChatSet = true
+		db.extrasDefaultOff = true
+	end
+	-- That switch cleared extras already in use. Put those three back once.
+	if db.extrasKeep ~= true then
+		db.mapLevels = true
+		db.lootStackTotal = true
+		db.repStanding = true
+		db.extrasKeep = true
+	end
 	db.lootStackTotal = db.lootStackTotal == true
 	db.repStanding = db.repStanding == true
 	db.mapLevels = db.mapLevels == true
 	db.junkVendorTotal = db.junkVendorTotal == true
 	db.fishLevels = db.fishLevels == true
-	-- First load turns sale stats on. After that, the Extras checkbox wins.
-	if db.auctionChatSet ~= true then
-		db.auctionChat = true
-		db.auctionChatSet = true
-	end
+	db.auctionChat = db.auctionChat == true
 	db.point = db.point or "CENTER"
 	db.rel = db.rel or "CENTER"
 	db.x = db.x or 280
@@ -484,19 +497,18 @@ local function LootUnitSell(itemId)
 	return 0
 end
 
--- Always the same visible width (11): "9999g99s99c" / "-----------"
--- so vendor and ah columns share one grid in proportional chat fonts.
+-- Client coin icons. Digit width stays fixed so vend and ah still share a grid.
 local function LootMoneyText(copper)
 	copper = math.floor(tonumber(copper) or 0)
 	if copper <= 0 then
-		return "|cff9aa0a6-----------|r"
+		return "|cff9aa0a6--------|r"
 	end
 	local g = math.floor(copper / 10000)
 	local s = math.floor((copper % 10000) / 100)
 	local c = copper % 100
 	if g > 9999 then g = 9999 end
 	return string.format(
-		"|cffffd100%4dg|r|cffc0c0c0%02ds|r|cffc8602e%02dc|r",
+		"|cffffd100%4d|r|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:1:0|t|cffc0c0c0%02d|r|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:1:0|t|cffc8602e%02d|r|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:1:0|t",
 		g, s, c
 	)
 end
@@ -1011,7 +1023,17 @@ end
 local function IsTurnIn(quest)
 	if not quest then return false end
 	local complete = quest.IsComplete and quest:IsComplete()
-	return complete == 1 or quest.isComplete == true
+	if complete == 1 or quest.isComplete == true or quest.isComplete == 1 then
+		return true
+	end
+	-- Questie's flag can lag the log. The log is what shows "Ready for turn-in".
+	local qid = quest.Id or quest.id or quest.questId
+	local idx = FindQuestLogIndex(qid)
+	if idx and GetQuestLogTitle then
+		local _, _, _, _, _, isComplete = GetQuestLogTitle(idx)
+		if isComplete == 1 then return true end
+	end
+	return false
 end
 
 local function QuestLevel(quest)
@@ -1427,44 +1449,136 @@ local function FindQuestForTarget(npcId, npcName)
 	return nil
 end
 
--- Compact need text lives on combatFocus (not a chunk local — Core is at the 200 cap).
+-- Only objectives this mob actually counts toward. Lives on combatFocus (Core is at the 200-local cap).
 combatFocus.RefreshNeeds = function(questId)
 	questId = tonumber(questId) or questId
 	combatFocus.needsText = nil
-	if not questId then return end
-	local objs = ObjectivesFromQuestLog(questId)
-	if type(objs) ~= "table" or #objs == 0 then return objs end
-	local bits = {}
-	for i = 1, #objs do
-		local plain = tostring(objs[i] or "")
-			:gsub("|c%x%x%x%x%x%x%x%x", "")
-			:gsub("|r", "")
-			:gsub("^%s+", "")
-			:gsub("%s+$", "")
-		if plain ~= "" then
-			-- Drop Kill/Collect/OBJECTIVE tags for the short banner form.
-			plain = plain:gsub("^%u+%s+", "")
-			local have, need, name = plain:match("(%d+)%s*/%s*(%d+)%s+(.+)")
-			if not have then
-				name, have, need = plain:match("(.+):%s*(%d+)%s*/%s*(%d+)$")
+	local bullets = {}
+	if not questId then return bullets end
+	local npcId = tonumber(combatFocus.npcId)
+	local npcName = type(combatFocus.npcName) == "string" and combatFocus.npcName or nil
+	local nameLower = npcName and npcName:lower() or nil
+
+	local function cleanName(text)
+		text = tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		text = text:gsub("^%s+", ""):gsub("%s+$", "")
+		text = text:gsub("^%u+%s+", "")
+		text = text:gsub("^%d+%s*/%s*%d+%s+", "")
+		text = text:gsub(":%s*%d+%s*/%s*%d+%s*$", "")
+		text = text:gsub("%s+%d+%s*/%s*%d+%s*$", "")
+		return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+	end
+
+	local rows = {}
+	local function push(name, have, need, done)
+		name = cleanName(name)
+		if name == "" then return end
+		have, need = tonumber(have), tonumber(need)
+		if have and need and need > 0 and have >= need then done = true end
+		local key = name:lower()
+		for i = 1, #rows do
+			if rows[i].key == key then return end
+		end
+		rows[#rows + 1] = { key = key, name = name, have = have, need = need, done = done and true or false }
+	end
+
+	local function listed(spawnList)
+		if not spawnList or not npcId then return false end
+		return spawnList[npcId] ~= nil or spawnList[tostring(npcId)] ~= nil
+	end
+
+	local function consider(obj)
+		if type(obj) ~= "table" or obj.IsSourceItem or obj.IsRequiredSourceItem then return end
+		local otype = tostring(obj.Type or obj.type or ""):lower()
+		local oid = tonumber(obj.Id or obj.id)
+		local hit = false
+		if otype == "item" or otype == "object" then
+			hit = listed(obj.spawnList)
+		else
+			if npcId and oid and oid == npcId then hit = true end
+			if not hit then hit = listed(obj.spawnList) end
+			if not hit and nameLower and #nameLower > 2 then
+				local text = obj.Description or obj.description or obj.Name or obj.name or obj.Text or obj.text or ""
+				if type(text) == "function" then
+					local ok, v = pcall(text, obj)
+					text = ok and v or ""
+				end
+				if type(text) == "string" and text:lower():find(nameLower, 1, true) then hit = true end
 			end
-			if not have then
-				name, have, need = plain:match("(.+)%s+(%d+)%s*/%s*(%d+)$")
-			end
-			if have and need then
-				name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
-				if #name > 24 then name = name:sub(1, 21) .. "..." end
-				bits[#bits + 1] = string.format("%s %s/%s", name, have, need)
-			else
-				if #plain > 28 then plain = plain:sub(1, 25) .. "..." end
-				bits[#bits + 1] = plain
+		end
+		if not hit then return end
+		local text = obj.Description or obj.description or obj.Name or obj.name or obj.Text or obj.text or ""
+		if type(text) == "function" then
+			local ok, v = pcall(text, obj)
+			text = ok and v or ""
+		end
+		local have = obj.Collected or obj.collected or obj.NumFulfilled or obj.numFulfilled
+		local need = obj.Needed or obj.needed or obj.NumRequired or obj.numRequired
+		local done = obj.Completed or obj.completed or obj.finished
+		if type(text) == "string" and (not have or not need) then
+			local h, n = text:match("(%d+)%s*/%s*(%d+)")
+			have, need = have or h, need or n
+		end
+		push(text, have, need, done)
+	end
+
+	local ActiveQuests = Import and Import("ActiveQuests")
+	local quest
+	if ActiveQuests and ActiveQuests.Get then
+		local ok, acc = pcall(ActiveQuests.Get, questId)
+		if ok and type(acc) == "table" then quest = acc.quest or acc end
+	end
+	if quest then
+		if quest.Objectives then
+			for _, obj in pairs(quest.Objectives) do consider(obj) end
+		end
+		if quest.ObjectiveData then
+			for _, obj in pairs(quest.ObjectiveData) do consider(obj) end
+		end
+		if quest.SpecialObjectives then
+			for _, obj in pairs(quest.SpecialObjectives) do consider(obj) end
+		end
+	end
+
+	-- No structured hit: keep a log line only when it names this mob.
+	if #rows == 0 and nameLower and #nameLower > 2 then
+		local raw = ObjectivesFromQuestLog(questId)
+		if type(raw) == "table" then
+			for i = 1, #raw do
+				local plain = tostring(raw[i]):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+				if plain:lower():find(nameLower, 1, true) then
+					local have, need = plain:match("(%d+)%s*/%s*(%d+)")
+					push(plain, have, need, have and need and tonumber(have) >= tonumber(need))
+				end
 			end
 		end
 	end
-	if #bits > 0 then
-		combatFocus.needsText = table.concat(bits, " · ")
+
+	table.sort(rows, function(a, b)
+		if a.done ~= b.done then return not a.done end
+		return a.name < b.name
+	end)
+
+	local pending
+	for i = 1, #rows do
+		local row = rows[i]
+		local count = ""
+		if row.have and row.need and row.need > 0 then
+			count = string.format("%d/%d  ", row.have, row.need)
+		end
+		if row.done then
+			bullets[#bullets + 1] = "|cff3dba7a•|r  |cff7dffa8" .. count .. row.name .. "|r"
+		else
+			bullets[#bullets + 1] = "|cffffcc66•|r  |cffffcc66" .. count .. "|r|cffffffff" .. row.name .. "|r"
+			if not pending then pending = "|cffffcc66" .. count .. row.name .. "|r" end
+		end
 	end
-	return objs
+	if pending then
+		combatFocus.needsText = pending
+	elseif #bullets > 0 then
+		combatFocus.needsText = "|cff7dffa8done|r"
+	end
+	return bullets
 end
 
 local function ClearCombatFocus(silent)
@@ -1474,6 +1588,7 @@ local function ClearCombatFocus(silent)
 	combatFocus.npcName = nil
 	combatFocus.announced = nil
 	combatFocus.needsText = nil
+	combatFocus.npcId = nil
 	if had and not silent and UpdateCombatFocusUI then
 		UpdateCombatFocusUI()
 	end
@@ -1481,12 +1596,15 @@ end
 
 local function ApplyCombatFocus(questId, title, row, shelved)
 	if shelved or not questId then return end
-	local changed = combatFocus.questId ~= questId
+	-- The fight is over. Don't hold the arrow on the kill pack while the turn-in is right here.
+	if row and row.turnIn then
+		if combatFocus.questId == questId then
+			ClearCombatFocus(true)
+		end
+		return
+	end
 	combatFocus.questId = questId
 	combatFocus.title = title
-	if changed then
-		combatFocus.announced = nil
-	end
 	-- Promote arrow only when waypoints are on and nothing is manually pinned
 	if WaypointsEnabled() and not arrowManual then
 		if row then
@@ -1500,21 +1618,22 @@ local function ApplyCombatFocus(questId, title, row, shelved)
 			end
 		end
 	end
-	if changed and not combatFocus.announced then
-		combatFocus.announced = true
-		local msg = "|cff55ff88ON TASK|r " .. tostring(title)
-		local objs = combatFocus.RefreshNeeds(questId)
-		Print(msg .. " — holding route on this pack")
-		if type(objs) == "table" then
-			for i = 1, #objs do
-				Print("   " .. objs[i])
+	local stamp = tostring(questId) .. "\0" .. tostring(combatFocus.npcId or combatFocus.npcName or "")
+	if combatFocus.announced ~= stamp then
+		combatFocus.announced = stamp
+		local bullets = combatFocus.RefreshNeeds(questId)
+		Print("|cff55ff88On task|r  |cffffffff" .. tostring(title) .. "|r")
+		if type(combatFocus.npcName) == "string" and combatFocus.npcName ~= "" then
+			Print("   |cff8ec8d8" .. combatFocus.npcName .. "|r")
+		end
+		if type(bullets) == "table" then
+			for i = 1, #bullets do
+				Print("   " .. bullets[i])
 			end
 		end
-		local flash = msg
-		if combatFocus.needsText and combatFocus.needsText ~= "" then
-			flash = msg .. " · " .. combatFocus.needsText
-		end
 		if UIErrorsFrame and UIErrorsFrame.AddMessage then
+			local flash = "|cff55ff88On task|r  " .. tostring(title)
+			if combatFocus.needsText then flash = flash .. "   " .. combatFocus.needsText end
 			UIErrorsFrame:AddMessage(flash, 0.45, 1, 0.8)
 		end
 	else
@@ -1541,6 +1660,7 @@ local function EvaluateCombatFocus()
 	-- UnitName can be a secret value. Do not call the global SafeString; it is not ours and errors.
 	local rawName = UnitName("target")
 	local npcName = (type(rawName) == "string") and rawName or nil
+	combatFocus.npcId = npcId
 	combatFocus.npcName = npcName
 	local questId, title, row, shelved = FindQuestForTarget(npcId, npcName)
 	if questId and not shelved then
@@ -1568,18 +1688,25 @@ end
 local function FormatMoney(copper)
 	copper = SafeNumber(copper) or 0
 	if copper <= 0 then return "—" end
+	if GetCoinTextureString then
+		local ok, text = pcall(GetCoinTextureString, copper, 12)
+		if ok and type(text) == "string" and text ~= "" then return text end
+	end
 	local g = math.floor(copper / 10000)
 	local s = math.floor((copper % 10000) / 100)
 	local c = copper % 100
+	local coinG = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:1:0|t"
+	local coinS = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:1:0|t"
+	local coinC = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:1:0|t"
 	if g > 0 then
-		if s > 0 then return string.format("%dg %ds", g, s) end
-		return string.format("%dg", g)
+		if s > 0 then return string.format("%d%s %d%s", g, coinG, s, coinS) end
+		return string.format("%d%s", g, coinG)
 	end
 	if s > 0 then
-		if c > 0 then return string.format("%ds %dc", s, c) end
-		return string.format("%ds", s)
+		if c > 0 then return string.format("%d%s %d%s", s, coinS, c, coinC) end
+		return string.format("%d%s", s, coinS)
 	end
-	return string.format("%dc", c)
+	return string.format("%d%s", c, coinC)
 end
 
 --- True when a "name" is just a bare item id (uncached tooltip data).
@@ -1935,10 +2062,12 @@ local function ScoreLeg(fromWorld, row, playerLevel, ctx)
 		nearbyScale = 0.55
 	end
 
-	-- Lower cost = do sooner
+	-- Lower cost = do sooner. A finished quest has no fight left, elite tag or not.
 	local cost = yards / 50
 	cost = cost + LevelGapCost({ level = qLevel }, playerLevel)
-	cost = cost + DifficultyCost(row.difficulty)
+	if not row.turnIn then
+		cost = cost + DifficultyCost(row.difficulty)
+	end
 	cost = cost - NearbyLevelBonus(gap, walk, nearbyScale)
 	cost = cost - 70 * (row.progress or 0)
 	-- Incomplete hard elites: don't lead the route just because XP looks good
@@ -1967,8 +2096,9 @@ local function ScoreLeg(fromWorld, row, playerLevel, ctx)
 		cost = cost - 20 * cluster -- still nice, but not the main signal
 	end
 
-	-- You're fighting this quest's mobs right now — keep it as the live focus
-	if combatFocus.questId and row.id == combatFocus.questId then
+	-- You're fighting this quest's mobs right now — keep it as the live focus.
+	-- A ready turn-in is not a pack. Don't drag the route back to the corpses.
+	if combatFocus.questId and row.id == combatFocus.questId and not row.turnIn then
 		cost = cost - 250
 	end
 
@@ -1976,6 +2106,13 @@ local function ScoreLeg(fromWorld, row, playerLevel, ctx)
 
 	if row.turnIn then
 		cost = cost - TurnInBonus(yards)
+		-- Next to the hand-in: do it. Low level and elite no longer matter.
+		if walk and walk <= NEARBY_YARDS then
+			cost = cost - 450
+			if walk <= ULTRA_LOCAL_YARDS then
+				cost = cost - 450
+			end
+		end
 		if gap > 2 then
 			cost = cost - LevelGapCost({ level = qLevel }, playerLevel)
 		end
@@ -2195,22 +2332,37 @@ function combatFocus.OrderByRank(rows, playerWorld, playerLevel)
 		if mode == "xp" then
 			return -(tonumber(row.xp) or 0)
 		end
+		local yards = tonumber(row.rawDist) or tonumber(row.dist) or 999999
+		if row.far then yards = 999999 end
+		-- A hand-in you can see is the easy move. Level and elite do not outrank it.
+		if row.turnIn then
+			local cost = yards / 25
+			if yards <= 500 then
+				cost = cost - 5000
+			elseif yards <= 1200 then
+				cost = cost - 3500
+			elseif yards <= 2500 then
+				cost = cost - 800
+			else
+				cost = cost + 1500
+			end
+			return cost
+		end
 		local diff = row.difficulty
 		local sev = diff and tonumber(diff.severity) or 0
 		local gap = (tonumber(row.level) or playerLevel or 1) - (playerLevel or 1)
-		local cost = sev * 400
+		local cost = 800 + yards / 25 + sev * 400
 		if gap > 2 then
 			cost = cost + (gap - 2) * 80
 		elseif gap > 0 then
 			cost = cost + gap * 20
-		elseif gap < 0 then
-			cost = cost + gap * 12
+		elseif gap < -7 then
+			cost = cost - 40
 		end
-		if row.turnIn then cost = cost - 200 end
 		cost = cost - (tonumber(row.progress) or 0) * 90
 		if diff and diff.dungeon then cost = cost + 280 end
 		if diff and diff.raid then cost = cost + 420 end
-		if diff and diff.eliteQuest and not row.turnIn then cost = cost + 120 end
+		if diff and diff.eliteQuest then cost = cost + 120 end
 		return cost
 	end
 	table.sort(rest, function(a, b)
@@ -2243,11 +2395,18 @@ local function BuildRouteQuestie()
 	for questId, acceptance in ActiveQuests.Iterate() do
 		local quest = acceptance and acceptance.quest
 		if quest then
+			local turnIn = IsTurnIn(quest)
 			local ok, spawn, zone, name, dist = pcall(DistanceUtils.GetNearestSpawnForQuest, quest)
+			-- Log says ready, but Questie may still be pointing at the kill camp.
+			if turnIn and quest.Finisher and DistanceUtils.GetNearestFinisherOrStarter then
+				local okF, fSpawn, fZone, fName, fDist = pcall(DistanceUtils.GetNearestFinisherOrStarter, quest.Finisher)
+				if okF and fSpawn and type(fDist) == "number" and fDist < 400000 then
+					ok, spawn, zone, name, dist = true, fSpawn, fZone, fName, fDist
+				end
+			end
 			if ok and spawn and dist and dist < 400000 then
 				local progress = ObjectiveProgress(quest)
 				local qLevel = QuestLevel(quest)
-				local turnIn = IsTurnIn(quest)
 				local difficulty = AssessQuestDifficulty(quest, questId, playerLevel)
 
 				local objWorld
@@ -2628,7 +2787,7 @@ local function SyncWaypointAfterRoute(force)
 
 	if not lastRoute or #lastRoute == 0 then
 		ClearArrow()
-		if detailUI and detailUI:IsShown() then detailUI:Hide() end
+		if detailUI and detailUI:IsShown() then COL.HideSafe(detailUI) end
 		return
 	end
 
@@ -2675,7 +2834,7 @@ local function SyncWaypointAfterRoute(force)
 		end
 		if not still then
 			detailUI.stickyOpen = nil
-			detailUI:Hide()
+			COL.HideSafe(detailUI)
 		end
 	end
 
@@ -2784,8 +2943,10 @@ function COL.RoundColors(frame, fr, fg, fb, fa, er, eg, eb, ea)
 end
 
 function COL.Check(parent)
-	local b = CreateFrame("CheckButton", nil, parent)
+	local b = CreateFrame("Button", nil, parent)
 	b:SetSize(14, 14)
+	b:RegisterForClicks("LeftButtonUp")
+	b:SetHitRectInsets(-4, -210, -4, -4)
 	local edge = b:CreateTexture(nil, "BACKGROUND")
 	edge:SetAllPoints()
 	edge:SetColorTexture(1, 1, 1, 1)
@@ -2798,9 +2959,16 @@ function COL.Check(parent)
 	mark:SetSize(10, 10)
 	mark:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\check")
 	b.edge, b.bg, b.mark = edge, bg, mark
-	function b.Paint(self)
-		local on = self:GetChecked() and true or false
-		if on then
+	b.checked = false
+	function b:GetChecked()
+		return self.checked and true or false
+	end
+	function b:SetChecked(on)
+		self.checked = on and true or false
+		self:Paint()
+	end
+	function b:Paint()
+		if self.checked then
 			self.edge:SetVertexColor(0.45, 0.78, 0.66, 1)
 			self.bg:SetVertexColor(0.18, 0.42, 0.34, 1)
 			self.mark:SetVertexColor(0.94, 1, 0.98, 1)
@@ -2811,7 +2979,17 @@ function COL.Check(parent)
 			self.mark:Hide()
 		end
 	end
-	hooksecurefunc(b, "SetChecked", function(self) self:Paint() end)
+	local rawSet = b.SetScript
+	function b:SetScript(event, handler)
+		if event == "OnClick" and type(handler) == "function" then
+			rawSet(self, event, function(self, ...)
+				self:SetChecked(not self:GetChecked())
+				return handler(self, ...)
+			end)
+		else
+			rawSet(self, event, handler)
+		end
+	end
 	b:HookScript("OnEnter", function(self) self.edge:SetVertexColor(0.55, 0.85, 1, 1) end)
 	b:HookScript("OnLeave", function(self) self:Paint() end)
 	b:SetChecked(false)
@@ -3016,6 +3194,53 @@ function COL.MarkButton(parent, glyph)
 	return b
 end
 
+--- Hide fails in combat once a frame has a secure child (quest item buttons).
+function COL.HideSafe(frame)
+	if not frame then return end
+	if InCombatLockdown and InCombatLockdown() and frame.IsProtected and frame:IsProtected() then
+		return
+	end
+	frame:Hide()
+end
+
+--- Same mark as COL.MarkButton, but the click hides the parent from secure code so it works in combat.
+function COL.SecureHideButton(parent, glyph)
+	local b = CreateFrame("Button", nil, parent, "SecureHandlerClickTemplate,BackdropTemplate")
+	b:SetSize(22, 22)
+	b:EnableMouse(true)
+	b:RegisterForClicks("AnyUp")
+	b:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
+	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
+	COL.Round(b, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 5)
+	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	lab:SetPoint("CENTER", 0, 1)
+	lab:SetText(glyph or "x")
+	lab:SetTextColor(0.72, 0.93, 0.82)
+	b.label = lab
+	b:SetFontString(lab)
+	local hi = b:CreateTexture(nil, "HIGHLIGHT")
+	hi:SetAllPoints()
+	hi:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\round")
+	hi:SetVertexColor(0.45, 0.82, 0.62, 0.16)
+	b:SetScript("OnEnter", function(self) COL.HoverMark(self, true) end)
+	b:SetScript("OnLeave", function(self) COL.HoverMark(self, false) end)
+	if b.SetFrameRef then
+		b:SetFrameRef("panel", parent)
+		b:SetAttribute("_onclick", [[
+			local panel = self:GetFrameRef("panel")
+			if panel then panel:Hide() end
+			local extra = self:GetFrameRef("extra")
+			if extra then extra:Hide() end
+		]])
+	end
+	return b
+end
+
 --- Bind a SecureActionButton to use a bag item (quest bandages, etc.).
 --- Left-click uses when wantUse and the item is owned; otherwise caller handles click.
 function COL.SetItemUseButton(btn, itemId, wantUse)
@@ -3088,7 +3313,7 @@ local COL_DEFS = {
 	{ key = "prog", label = "Prog", width = 52, justify = "CENTER" },
 	{ key = "dist", label = "Dist", width = 78, justify = "RIGHT" },
 	{ key = "xp", label = "XP", width = 52, justify = "RIGHT" },
-	{ key = "gold", label = "Gold", width = 72, justify = "RIGHT" },
+	{ key = "gold", label = "Gold", width = 108, justify = "RIGHT" },
 	{ key = "item", label = "Item", width = 28, justify = "CENTER" },
 	{ key = "prio", label = "Prio", width = 46, justify = "CENTER", prio = true },
 	{ key = "hard", label = "Hard", width = 36, justify = "CENTER", mark = "hard" },
@@ -3499,9 +3724,8 @@ UpdateCombatFocusUI = function()
 		if combatFocus.questId and combatFocus.title then
 			-- Keep need counts live while the fight stays on this quest.
 			combatFocus.RefreshNeeds(combatFocus.questId)
-			local mob = combatFocus.npcName and (" · " .. combatFocus.npcName) or ""
-			local needs = combatFocus.needsText and (" · " .. combatFocus.needsText) or ""
-			ui.focusBanner:SetText("|cff55ff88ON TASK|r  " .. combatFocus.title .. mob .. needs)
+			local needs = combatFocus.needsText and ("   " .. combatFocus.needsText) or ""
+			ui.focusBanner:SetText("|cff55ff88ON TASK|r  " .. combatFocus.title .. needs)
 			ui.focusBanner:Show()
 		else
 			ui.focusBanner:SetText("")
@@ -4076,7 +4300,7 @@ end
 HideQuestDetails = function()
 	if detailUI then
 		detailUI.stickyOpen = nil
-		detailUI:Hide()
+		COL.HideSafe(detailUI)
 	end
 end
 
@@ -4592,8 +4816,9 @@ local function BuildDetailPanel()
 	end
 	d:ApplyBg()
 
-	local close = COL.MarkButton(d, "x")
+	local close = COL.SecureHideButton(d, "x")
 	close:SetPoint("TOPRIGHT", -6, -6)
+	close:SetFrameLevel((d:GetFrameLevel() or 1) + 20)
 	close:SetScript("OnClick", HideQuestDetails)
 
 	local title = d:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -4943,7 +5168,7 @@ local function RefreshOpenQuestDetails()
 	end
 	if not fresh then
 		detailUI.stickyOpen = nil
-		detailUI:Hide()
+		COL.HideSafe(detailUI)
 		return
 	end
 
@@ -5587,7 +5812,7 @@ function combatFocus.BuildRank(f)
 		{ key = "gold", label = "Gold", w = 44, tip = "Highest gold reward first." },
 		{ key = "xp", label = "XP", w = 32, tip = "Highest experience first." },
 		{ key = "near", label = "Near", w = 44, tip = "Closest stops first. Uses the chained path." },
-		{ key = "ease", label = "Easy", w = 44, tip = "Easiest first: on-level work and turn-ins before elites." },
+		{ key = "ease", label = "Easy", w = 44, tip = "A turn-in next to you comes first, even if the quest is low level. Then shorter, safer work." },
 	}
 	f.rankBtns = {}
 	local x = 1
@@ -5721,7 +5946,7 @@ BuildUI = function()
 	focusBanner:Hide()
 	f.focusBanner = focusBanner
 
-	local close = COL.MarkButton(f, "x")
+	local close = COL.SecureHideButton(f, "x")
 	close:SetPoint("TOPRIGHT", -4, -4)
 	close:SetFrameLevel((f:GetFrameLevel() or 1) + 8)
 	close:SetScript("OnClick", function()
@@ -6175,62 +6400,141 @@ BuildUI = function()
 			end
 			local r = self.row
 			if not r then return end
+			-- Same column pattern as Better Forever XP: muted label, value on the right.
+			-- Long single lines were stretching the tip so the values sat far away.
+			local LR, LG, LB = 0.72, 0.77, 0.86
+			local function Pair(left, right, rr, rg, rb)
+				GameTooltip:AddDoubleLine(left, right or "—", LR, LG, LB, rr or 1, rg or 1, rb or 1)
+			end
+			local function Section(title)
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine(title, 0.45, 0.84, 1)
+			end
+			local function Wrap(text)
+				text = StripUiCodes(text):gsub("%s+", " ")
+				local width, lines = 38, 0
+				while text ~= "" and lines < 3 do
+					lines = lines + 1
+					if #text <= width or lines == 3 then
+						if #text > width then text = text:sub(1, width - 3) .. "..." end
+						GameTooltip:AddLine(text, LR, LG, LB)
+						return
+					end
+					local cut = text:sub(1, width)
+					local sp = cut:match("^.*() ")
+					if not sp or sp < 10 then sp = width end
+					GameTooltip:AddLine(text:sub(1, sp - 1), LR, LG, LB)
+					text = text:sub(sp + 1)
+				end
+			end
+			local function TaskParts(line)
+				local plain = StripUiCodes(line)
+				local rest = plain:match("^[A-Z]+%s+(.+)$") or plain
+				local have, need, name = rest:match("^(%d+)%s*/%s*(%d+)%s+(.+)$")
+				if not have then
+					name, have, need = rest:match("^(.-)%s*:?%s*(%d+)%s*/%s*(%d+)$")
+				end
+				if have and name and name ~= "" then
+					return name, have .. "/" .. need, tonumber(have) >= tonumber(need)
+				end
+				return rest, nil, false
+			end
+
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:ClearLines()
 			GameTooltip:AddLine(r.title or "Quest", 1, 1, 1)
-			local pinned = arrowManual and r.id and lastArrowQuestId and r.id == lastArrowQuestId
-			if pinned then
-				GameTooltip:AddLine("Pinned · Right-click again to return to auto #1", 1, 0.85, 0.4)
-			else
-				GameTooltip:AddLine("Click: details  ·  Right-click: pin arrow", 0.6, 0.85, 1)
-			end
-			GameTooltip:AddLine("+ = promote  ·  - = demote  ·  M = map  ·  H / S = shelve", 0.75, 0.75, 0.8)
-			if r.priority then
-				GameTooltip:AddLine("Manual priority P" .. tostring(r.priority) .. " — done before auto pathing", 0.45, 1, 0.7)
-			end
-			if r.mark == "hard" then
-				GameTooltip:AddLine("Shelved: too hard (click H again, or +" .. HARD_CLEAR_LEVELS .. " levels)", 1, 0.5, 0.4)
-			elseif r.mark == "skip" then
-				GameTooltip:AddLine("Shelved: skipped (click S again to restore)", 1, 0.9, 0.45)
-			end
-			if r.zoneName or r.targetName then
-				GameTooltip:AddLine((r.zoneName or "") .. (r.targetName and (" · " .. r.targetName) or ""), 0.7, 0.7, 0.75)
-			end
+			local sub = r.zoneName or ""
 			if r.turnIn then
-				GameTooltip:AddLine("Ready to turn in", 0.4, 1, 0.4)
+				sub = (sub ~= "" and (sub .. "  •  ") or "") .. "Ready to turn in"
+			elseif r.mark == "hard" then
+				sub = (sub ~= "" and (sub .. "  •  ") or "") .. "Shelved, too hard"
+			elseif r.mark == "skip" then
+				sub = (sub ~= "" and (sub .. "  •  ") or "") .. "Skipped"
 			end
-			if r.difficulty and (r.difficulty.severity or 0) > 0 then
-				local sev = r.difficulty.severity
-				local cR, cG, cB = 1, 0.85, 0.35
-				if sev >= 3 then cR, cG, cB = 1, 0.4, 0.35
-				elseif sev == 2 then cR, cG, cB = 1, 0.55, 0.3 end
-				GameTooltip:AddLine(r.difficulty.reason or "Hard for your level", cR, cG, cB)
+			if sub ~= "" then
+				GameTooltip:AddLine(sub, 0.88, 0.92, 1)
 			end
-			GameTooltip:AddLine(" ")
+
+			local infoOk, info = pcall(CollectQuestDetails, r)
+			if infoOk and type(info) == "table" then
+				local objs = info.objectives or {}
+				if #objs > 0 or r.turnIn then
+					Section("Task")
+				end
+				local shown = 0
+				for i = 1, #objs do
+					if shown >= 4 then break end
+					local line = objs[i]
+					if type(line) == "string" and line ~= "" then
+						local name, qty, done = TaskParts(line)
+						if #name > 32 then name = name:sub(1, 29) .. "..." end
+						if qty then
+							if done then
+								Pair(name, qty, 0.55, 1, 0.64)
+							else
+								Pair(name, qty, 1, 0.82, 0.42)
+							end
+						else
+							Pair(name, "—")
+						end
+						shown = shown + 1
+					end
+				end
+				if #objs > 4 then
+					Pair("More", "+" .. (#objs - 4))
+				end
+				if shown == 0 and r.turnIn then
+					Pair("Turn in", info.finisher or "Ready", 0.55, 1, 0.64)
+				end
+				local desc = info.description and info.description[1]
+				if type(desc) == "string" and desc ~= "" then
+					desc = StripUiCodes(desc):gsub("%s+", " ")
+					local sentence = desc:match("^(.-%. )") or desc:match("^(.-%.)") or desc
+					local same = false
+					for i = 1, math.min(4, #objs) do
+						if StripUiCodes(objs[i]):find(sentence, 1, true) then same = true end
+					end
+					if sentence ~= "" and not same then
+						GameTooltip:AddLine(" ")
+						Wrap(sentence)
+					end
+				end
+			end
+
+			Section("Route")
 			if r.fromYouYards then
-				GameTooltip:AddDoubleLine("From you", YardsText(r.fromYouYards) .. " yd", 0.7, 0.7, 0.7, 0.55, 0.95, 0.75)
+				Pair("From you", YardsText(r.fromYouYards) .. " yd", 0.55, 1, 0.64)
 			end
 			if r.legIndex and r.legIndex > 1 and r.dist then
-				GameTooltip:AddDoubleLine("Next leg (chain)", YardsText(r.dist) .. " yd", 0.7, 0.7, 0.7, 0.7, 0.85, 1)
+				Pair("Next leg", YardsText(r.dist) .. " yd", 0.7, 0.85, 1)
 			end
-			GameTooltip:AddDoubleLine("XP", FormatXP(r.xp), 0.7, 0.7, 0.7, 0.5, 1, 0.5)
-			GameTooltip:AddDoubleLine("Gold", FormatMoney(r.money), 0.7, 0.7, 0.7, 1, 0.85, 0.25)
+			Pair("XP", FormatXP(r.xp), 0.55, 1, 0.64)
+			Pair("Gold", FormatMoney(r.money), 1, 0.82, 0.42)
 			if r.hasItem then
-				local label = r.itemUse and "Use item" or (r.itemChoice and "Choice item" or "Reward item")
-				GameTooltip:AddDoubleLine(label, r.itemName or ("item " .. tostring(r.itemId or "?")), 0.7, 0.7, 0.7, 0.9, 0.85, 1)
+				local label = r.itemUse and "Use" or (r.itemChoice and "Choice" or "Item")
+				local item = r.itemName or ("item " .. tostring(r.itemId or "?"))
+				if #item > 22 then item = item:sub(1, 19) .. "..." end
+				Pair(label, item, 0.9, 0.85, 1)
 			end
 			if r.walkYards then
-				GameTooltip:AddDoubleLine("Walk", YardsText(r.walkYards) .. " yd", 0.7, 0.7, 0.7, 0.8, 0.8, 0.8)
+				Pair("Walk", YardsText(r.walkYards) .. " yd")
 			end
 			if r.flyYards then
-				GameTooltip:AddDoubleLine("Fly", YardsText(r.flyYards) .. " equiv." .. (r.travelVia and (" · " .. r.travelVia) or ""), 0.7, 0.7, 0.7, 0.5, 0.9, 0.6)
-			elseif QuestRouteFlight and QuestRouteFlight.LearnedCount() == 0 then
-				GameTooltip:AddLine("Open a flight master to teach flight points", 1, 0.85, 0.4)
+				Pair("Fly", YardsText(r.flyYards) .. " yd", 0.55, 1, 0.64)
 			end
 			if (r.cluster or 0) > 0 then
-				GameTooltip:AddLine(
-					string.format("Cluster: %d other quest(s) nearby — preferred pack", r.cluster),
-					0.55, 0.9, 0.65
-				)
+				Pair("Nearby", tostring(r.cluster), 0.55, 1, 0.64)
+			end
+			if r.priority then
+				Pair("Pin", "P" .. tostring(r.priority), 0.55, 1, 0.64)
+			end
+
+			GameTooltip:AddLine(" ")
+			local pinned = arrowManual and r.id and lastArrowQuestId and r.id == lastArrowQuestId
+			if pinned then
+				GameTooltip:AddLine("Pinned  •  Right-click to clear", 0.55, 0.62, 0.72)
+			else
+				GameTooltip:AddLine("Click for details  •  Right-click to pin", 0.55, 0.62, 0.72)
 			end
 			GameTooltip:Show()
 		end)
@@ -6368,6 +6672,9 @@ BuildUI = function()
 
 	BuildSettings(f)
 	BuildDetailPanel()
+	if close.SetFrameRef and detailUI then
+		close:SetFrameRef("extra", detailUI)
+	end
 	ui = f
 	LayoutColumns()
 end
@@ -6375,8 +6682,8 @@ end
 HideRoute = function()
 	EnsureDB()
 	db.shown = false
-	if ui then ui:Hide() end
-	if settingsUI then settingsUI:Hide() end
+	if ui then COL.HideSafe(ui) end
+	if settingsUI then COL.HideSafe(settingsUI) end
 	HideQuestDetails()
 end
 

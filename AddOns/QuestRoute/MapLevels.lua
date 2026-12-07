@@ -308,54 +308,99 @@ local function DrawMask(canvas, cells, n, r, g, b, alpha)
 			end
 		end
 	end
-	for iy = minY, maxY do
-		local ix = minX
-		local y = (iy - 1) / n
-		while ix <= maxX do
-			if has(ix, iy) and not has(ix, iy - 1) then
-				local x0 = ix
-				while ix <= maxX and has(ix, iy) and not has(ix, iy - 1) do ix = ix + 1 end
-				AddLine(canvas, (x0 - 1) / n, y, (ix - 1) / n, y, r, g, b, 2)
-			else
-				ix = ix + 1
-			end
+	-- Marching squares: straight borders stay straight, corners become diagonals
+	-- instead of a staircase. Colinear pieces are joined into one stroke.
+	local buckets = { h = {}, v = {}, a = {}, b = {} }
+	local function quant(v)
+		return math.floor(v * n * 2 + 0.5)
+	end
+	local function push(bucket, k, constant, lo, hi)
+		local row = bucket[k]
+		if not row then
+			row = { c = constant, spans = {} }
+			bucket[k] = row
 		end
-		ix = minX
-		y = iy / n
-		while ix <= maxX do
-			if has(ix, iy) and not has(ix, iy + 1) then
-				local x0 = ix
-				while ix <= maxX and has(ix, iy) and not has(ix, iy + 1) do ix = ix + 1 end
-				AddLine(canvas, (x0 - 1) / n, y, (ix - 1) / n, y, r, g, b, 2)
-			else
-				ix = ix + 1
+		row.spans[#row.spans + 1] = { lo, hi }
+	end
+	local function edge(x1, y1, x2, y2)
+		local dx, dy = x2 - x1, y2 - y1
+		if math.abs(dy) < 1e-5 then
+			if x1 > x2 then x1, x2 = x2, x1 end
+			push(buckets.h, quant(y1), y1, x1, x2)
+		elseif math.abs(dx) < 1e-5 then
+			if y1 > y2 then y1, y2 = y2, y1 end
+			push(buckets.v, quant(x1), x1, y1, y2)
+		elseif dx * dy > 0 then
+			if x1 > x2 then x1, x2 = x2, x1 end
+			push(buckets.a, quant(y1 - x1), y1 - x1, x1, x2)
+		else
+			if x1 > x2 then x1, x2 = x2, x1 end
+			push(buckets.b, quant(y1 + x1), y1 + x1, x1, x2)
+		end
+	end
+	for iy = minY - 1, maxY do
+		for ix = minX - 1, maxX do
+			local nw = has(ix, iy) and 1 or 0
+			local ne = has(ix + 1, iy) and 2 or 0
+			local sw = has(ix, iy + 1) and 4 or 0
+			local se = has(ix + 1, iy + 1) and 8 or 0
+			local mask = nw + ne + sw + se
+			if mask ~= 0 and mask ~= 15 then
+				local upx, upy = ix / n, (iy - 0.5) / n
+				local rtx, rty = (ix + 0.5) / n, iy / n
+				local dnx, dny = ix / n, (iy + 0.5) / n
+				local lfx, lfy = (ix - 0.5) / n, iy / n
+				if mask == 1 or mask == 14 then
+					edge(lfx, lfy, upx, upy)
+				elseif mask == 2 or mask == 13 then
+					edge(upx, upy, rtx, rty)
+				elseif mask == 4 or mask == 11 then
+					edge(lfx, lfy, dnx, dny)
+				elseif mask == 8 or mask == 7 then
+					edge(rtx, rty, dnx, dny)
+				elseif mask == 3 or mask == 12 then
+					edge(lfx, lfy, rtx, rty)
+				elseif mask == 5 or mask == 10 then
+					edge(upx, upy, dnx, dny)
+				elseif mask == 6 then
+					edge(upx, upy, rtx, rty)
+					edge(lfx, lfy, dnx, dny)
+				elseif mask == 9 then
+					edge(lfx, lfy, upx, upy)
+					edge(rtx, rty, dnx, dny)
+				end
 			end
 		end
 	end
-	for ix = minX, maxX do
-		local iy = minY
-		local x = (ix - 1) / n
-		while iy <= maxY do
-			if has(ix, iy) and not has(ix - 1, iy) then
-				local y0 = iy
-				while iy <= maxY and has(ix, iy) and not has(ix - 1, iy) do iy = iy + 1 end
-				AddLine(canvas, x, (y0 - 1) / n, x, (iy - 1) / n, r, g, b, 2)
-			else
-				iy = iy + 1
-			end
-		end
-		iy = minY
-		x = ix / n
-		while iy <= maxY do
-			if has(ix, iy) and not has(ix + 1, iy) then
-				local y0 = iy
-				while iy <= maxY and has(ix, iy) and not has(ix + 1, iy) do iy = iy + 1 end
-				AddLine(canvas, x, (y0 - 1) / n, x, (iy - 1) / n, r, g, b, 2)
-			else
-				iy = iy + 1
+	local function stroke(bucket, kind)
+		for _, row in pairs(bucket) do
+			local spans = row.spans
+			table.sort(spans, function(p, s) return p[1] < s[1] end)
+			local i = 1
+			while i <= #spans do
+				local lo, hi = spans[i][1], spans[i][2]
+				local j = i + 1
+				while j <= #spans and spans[j][1] <= hi + (0.6 / n) do
+					if spans[j][2] > hi then hi = spans[j][2] end
+					j = j + 1
+				end
+				if kind == "h" then
+					AddLine(canvas, lo, row.c, hi, row.c, r, g, b, 2)
+				elseif kind == "v" then
+					AddLine(canvas, row.c, lo, row.c, hi, r, g, b, 2)
+				elseif kind == "a" then
+					AddLine(canvas, lo, lo + row.c, hi, hi + row.c, r, g, b, 2)
+				else
+					AddLine(canvas, lo, row.c - lo, hi, row.c - hi, r, g, b, 2)
+				end
+				i = j
 			end
 		end
 	end
+	stroke(buckets.h, "h")
+	stroke(buckets.v, "v")
+	stroke(buckets.a, "a")
+	stroke(buckets.b, "b")
 	local count = #cells
 	return (sx / count - 0.5) / n, (sy / count - 0.5) / n
 end
