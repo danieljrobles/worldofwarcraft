@@ -9,9 +9,9 @@ local ADDON = ...
 SparklinesDB = SparklinesDB or {}
 
 local WINDOW = 60 -- one minute of history, one sample per second
-local ROW_H = 48
+local ROW_H = 40
 local PLOT_H = 18
-local LABEL_PAD = 3 -- gap between plot and name under it
+local LABEL_PAD = 3 -- gap between plot and name/value under it
 local PAD = 8
 local DEFAULT_BG = { r = 0.05, g = 0.08, b = 0.07, a = 0.92 }
 local EDGE = { r = 0.45, g = 0.78, b = 0.62, a = 0.95 }
@@ -171,6 +171,20 @@ local function ShowReading(font, samples, src)
 	local format = (src and src.Format) or FormatNum
 	local style = (src and src.Style) or "line"
 
+	-- Sum = running total in the readout; chart samples are per-second gains.
+	if style == "sum" then
+		local total = tonumber(src and src.total) or 0
+		local peak = tonumber(src and src.peak) or total
+		if peak < total then peak = total end
+		local cur = format(total)
+		if peak > 0 then
+			font:SetText(cur .. "  max " .. format(peak))
+		else
+			font:SetText(cur)
+		end
+		return
+	end
+
 	-- Bars = moments: show this second's amount and the window average.
 	if style == "bars" then
 		local instant = samples[#samples]
@@ -237,6 +251,52 @@ local function HideMeters(plot)
 	for i = 1, #plot.meters do plot.meters[i]:Hide() end
 end
 
+local function SampleTipText(src, value)
+	if Secret(value) then
+		return Rounded(value) or "?"
+	end
+	local format = (src and src.Format) or FormatNum
+	return format(tonumber(value) or 0)
+end
+
+-- Full-height hover strips so each second's column can show its value.
+local function LayoutHits(plot, n, w, h)
+	plot.hits = plot.hits or {}
+	local slot = w / n
+	local level = (plot:GetFrameLevel() or 1) + 6
+	for i = 1, n do
+		local hit = plot.hits[i]
+		if not hit then
+			hit = CreateFrame("Button", nil, plot)
+			hit:SetScript("OnEnter", function(self)
+				local samples = plot.samples
+				local src = plot.src
+				if not samples then return end
+				local idx = self.index
+				local age = #samples - idx
+				local when = age <= 0 and "now" or (tostring(age) .. "s ago")
+				local label = (src and src.label) or "Value"
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:SetText(label .. "  ·  " .. when, 1, 1, 1)
+				GameTooltip:AddLine(SampleTipText(src, samples[idx]), 0.85, 0.95, 0.9, true)
+				GameTooltip:Show()
+			end)
+			hit:SetScript("OnLeave", function()
+				GameTooltip:Hide()
+			end)
+			plot.hits[i] = hit
+		end
+		hit.index = i
+		hit:SetFrameLevel(level)
+		hit:EnableMouse(true)
+		hit:ClearAllPoints()
+		hit:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", (i - 1) * slot, 0)
+		hit:SetSize(math.max(1, slot), h)
+		hit:Show()
+	end
+	for i = n + 1, #plot.hits do plot.hits[i]:Hide() end
+end
+
 local function DrawSecret(plot, samples, r, g, b)
 	HideMax(plot)
 	local w = plot:GetWidth() or 1
@@ -266,11 +326,13 @@ local function DrawSecret(plot, samples, r, g, b)
 		bar:Show()
 	end
 	for i = n + 1, #plot.meters do plot.meters[i]:Hide() end
+	LayoutHits(plot, n, w, h)
 end
 
--- style "line" = rates over time; "bars" = discrete moments / hits this second.
+-- style "line" = rates; "bars" = per-second amounts.
 local function DrawPlot(plot, samples, r, g, b, style)
 	style = style or "line"
+	plot.samples = samples
 	if HasSecret(samples) then
 		-- Secret combat values can only be drawn as meter bars.
 		DrawSecret(plot, samples, r, g, b)
@@ -316,9 +378,7 @@ local function DrawPlot(plot, samples, r, g, b, style)
 			line:Show()
 		end
 		for i = need + 1, #plot.lines do plot.lines[i]:Hide() end
-		-- Peak tick marks where the high was. Skip when it's the newest
-		-- sample — flat Gold/XP sums always peak at the right edge and the
-		-- white end-cap looks like a bug.
+		-- Peak tick marks where the high was. Skip when it's the newest sample.
 		local peak, maxi = PlainMax(samples)
 		if peak > 0 and maxi > 0 and maxi < n then
 			local x = (maxi - 1) / (n - 1) * w
@@ -361,6 +421,7 @@ local function DrawPlot(plot, samples, r, g, b, style)
 			HideMax(plot)
 		end
 	end
+	LayoutHits(plot, n, w, h)
 end
 
 local function DrawLine(plot, samples, r, g, b)
@@ -516,18 +577,17 @@ function Sparklines.Layout()
 			rows[i] = row
 		end
 		row:SetHeight(ROW_H)
-		-- Value on top; plot under it; name tucked under the line with a little padding.
-		row.value:ClearAllPoints()
-		row.value:SetPoint("TOPRIGHT", -6, -1)
-		row.value:SetPoint("TOPLEFT", 6, -1)
-		row.value:SetJustifyH("RIGHT")
+		-- Plot on top; name + value together under the line (avoids value looking like the next row's).
 		row.plot:ClearAllPoints()
-		row.plot:SetPoint("TOPLEFT", 6, -14)
-		row.plot:SetPoint("TOPRIGHT", -6, -14)
+		row.plot:SetPoint("TOPLEFT", 6, -2)
+		row.plot:SetPoint("TOPRIGHT", -6, -2)
 		row.plot:SetHeight(PLOT_H)
 		row.label:ClearAllPoints()
 		row.label:SetPoint("TOPLEFT", row.plot, "BOTTOMLEFT", 0, -LABEL_PAD)
 		row.label:SetJustifyH("LEFT")
+		row.value:ClearAllPoints()
+		row.value:SetPoint("TOPRIGHT", row.plot, "BOTTOMRIGHT", 0, -LABEL_PAD)
+		row.value:SetJustifyH("RIGHT")
 		row:ClearAllPoints()
 		row:SetPoint("TOPLEFT", PAD, -18 - (i - 1) * ROW_H)
 		row:SetPoint("TOPRIGHT", -PAD, -18 - (i - 1) * ROW_H)
@@ -535,7 +595,9 @@ function Sparklines.Layout()
 		row.label:SetTextColor(src.r or 0.72, src.g or 0.93, src.b or 0.82)
 		row.value:SetTextColor(0.85, 0.95, 0.9)
 		row.src = src
+		row.plot.src = src
 		row:Show()
+		ShowReading(row.value, row.samples, src)
 		DrawPlot(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75, src.Style or "line")
 	end
 	for i = #sources + 1, #rows do
@@ -570,6 +632,7 @@ local function Tick()
 			PushSample(row.samples, value)
 			ShowReading(row.value, row.samples, row.src)
 			local src = row.src
+			row.plot.src = src
 			DrawPlot(row.plot, row.samples, src.r or 0.55, src.g or 0.95, src.b or 0.75, src.Style or "line")
 		end
 	end

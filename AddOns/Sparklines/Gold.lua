@@ -1,6 +1,6 @@
 --[[
-  Gold gained. Each tick adds this second's gold into a running sum.
-  No ×60 / ×3600 rate — just the total stored so far, plus a peak.
+  Gold sparkline. Same idea as DPS/Taken: one bar per second = gold gained
+  that second. Readout is instant + window average. No hourly rate, no sum.
 ]]
 
 local COPPER = 10000
@@ -9,8 +9,6 @@ local bucket = 0
 local primed = false
 local credit = 0
 local seenAt, seenAmt = 0, 0
-local total = 0 -- gold gained (gold units)
-local peak = 0
 
 local function Secret(v)
 	return Sparklines and Sparklines.Secret and Sparklines.Secret(v)
@@ -127,27 +125,18 @@ end)
 pcall(watch.RegisterEvent, watch, "PLAYER_MONEY")
 pcall(watch.RegisterEvent, watch, "CHAT_MSG_MONEY")
 
-local def = {
+Sparklines.Register({
 	id = "gold",
 	label = "Gold",
 	r = 0.95,
 	g = 0.78,
 	b = 0.28,
 	Format = FormatGold,
-	Style = "line",
-	Span = 1,
-	peak = 0,
+	Style = "bars",
 	Poll = function()
 		NotePurse()
 		local gold = (bucket or 0) / COPPER
 		bucket = 0
-		if gold > 0 then
-			total = total + gold
-			if total > peak then peak = total end
-			def.peak = peak
-		end
-		return total
+		return gold
 	end,
-}
-
-Sparklines.Register(def)
+})

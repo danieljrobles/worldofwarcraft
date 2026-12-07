@@ -63,7 +63,7 @@ local lastArrowQuestId -- quest the live TomTom pin is for
 local arrowManual = false -- true = user picked a row; keep until that quest leaves the route
 local detailUI -- quest detail side panel
 -- Live combat focus: target matches an active quest objective
-local combatFocus = { questId = nil, title = nil, npcName = nil, announced = nil }
+local combatFocus = { questId = nil, title = nil, npcName = nil, announced = nil, needsText = nil }
 local lastTaxiLearnAt = 0 -- debounce TAXIMAP_OPENED (fires twice often)
 -- Forward decls (Lua 5.1) for UI helpers used from TomTom sync
 local UpdatePinChrome, ClearManualPin, UpdateCombatFocusUI, SetArrow, SetWaypointsEnabled, ResolveUiMapId, AdviseNoMapPin
@@ -397,6 +397,10 @@ local function EnsureDB()
 	db.autoRefresh = db.autoRefresh ~= false -- refresh list when quest log changes
 	db.chat = db.chat == true -- UI by default; /route chat on for spam in chat
 	db.chain = db.chain ~= false -- greedy path: next stop from previous, not only from you
+	-- near = chained path. gold / xp / ease reorder the unpinned list.
+	if db.rankBy ~= "gold" and db.rankBy ~= "xp" and db.rankBy ~= "ease" then
+		db.rankBy = "near"
+	end
 	-- true = row pick sticks through quest updates; false = next update returns to #1
 	db.pinSticky = db.pinSticky ~= false
 	-- Hard/Skip rows hidden from the list by default (still in db.marks; /route shelved to show)
@@ -480,20 +484,21 @@ local function LootUnitSell(itemId)
 	return 0
 end
 
+-- Always the same visible width (11): "9999g99s99c" / "-----------"
+-- so vendor and ah columns share one grid in proportional chat fonts.
 local function LootMoneyText(copper)
 	copper = math.floor(tonumber(copper) or 0)
-	if copper <= 0 then return "|cff9aa0a6—|r" end
+	if copper <= 0 then
+		return "|cff9aa0a6-----------|r"
+	end
 	local g = math.floor(copper / 10000)
 	local s = math.floor((copper % 10000) / 100)
 	local c = copper % 100
-	-- Compact g/s/c text (no coin textures) so the column stays aligned in chat.
-	if g > 0 then
-		return string.format("|cffffd100%dg|r|cffc0c0c0%ds|r|cffc8602e%dc|r", g, s, c)
-	end
-	if s > 0 then
-		return string.format("|cffc0c0c0%ds|r|cffc8602e%dc|r", s, c)
-	end
-	return string.format("|cffc8602e%dc|r", c)
+	if g > 9999 then g = 9999 end
+	return string.format(
+		"|cffffd100%4dg|r|cffc0c0c0%02ds|r|cffc8602e%02dc|r",
+		g, s, c
+	)
 end
 
 local function FilterLootStackTotal(_, _event, msg, ...)
@@ -518,17 +523,33 @@ local function FilterLootStackTotal(_, _event, msg, ...)
 	local held = bags + bank
 	local unit = LootUnitSell(itemId)
 	local est = unit > 0 and (unit * held) or 0
-	local num = function(n)
-		return BreakUpLargeNumbers and BreakUpLargeNumbers(n) or tostring(n)
+	-- Auctionator market unit × held (same basis as vendor column).
+	local ah = 0
+	local link = msg:match("(|Hitem:.-|h.-|h)")
+	if Auctionator and Auctionator.API and Auctionator.API.v1 then
+		local api = Auctionator.API.v1
+		if link and api.GetAuctionPriceByItemLink then
+			local ok, price = pcall(api.GetAuctionPriceByItemLink, "QuestRoute", link)
+			if ok and type(price) == "number" and price > 0 then ah = price end
+		end
+		if ah <= 0 and api.GetAuctionPriceByItemID then
+			local ok, price = pcall(api.GetAuctionPriceByItemID, "QuestRoute", itemId)
+			if ok and type(price) == "number" and price > 0 then ah = price end
+		end
 	end
+	local ahEst = ah > 0 and (ah * held) or 0
+	-- Fixed-width fields (digit pads, not spaces) so pipes line up across loot rows.
+	-- Chat fonts are proportional; spaces drift, digits stay much closer.
 	return false, msg .. "|n" .. string.format(
-		"   %s |cff9aa0a6%s|r |cffffffff%s|r  %s  |cff9aa0a6%s|r |cffffffff%s|r  %s  %s",
+		"   %s |cff9aa0a6bags|r|cffffffff%5d|r %s |cff9aa0a6bank|r|cffffffff%5d|r %s |cff9aa0a6vend|r%s %s |cff9aa0a6ah  |r%s",
 		CHAT_MARK,
-		ChatFit("bags", 6), ChatFit(num(bags), 6, true),
+		bags,
 		CHAT_PIPE,
-		ChatFit("bank", 6), ChatFit(num(bank), 6, true),
+		bank,
 		CHAT_PIPE,
-		LootMoneyText(est)
+		LootMoneyText(est),
+		CHAT_PIPE,
+		LootMoneyText(ahEst)
 	), ...
 end
 
@@ -1406,12 +1427,53 @@ local function FindQuestForTarget(npcId, npcName)
 	return nil
 end
 
+-- Compact need text lives on combatFocus (not a chunk local — Core is at the 200 cap).
+combatFocus.RefreshNeeds = function(questId)
+	questId = tonumber(questId) or questId
+	combatFocus.needsText = nil
+	if not questId then return end
+	local objs = ObjectivesFromQuestLog(questId)
+	if type(objs) ~= "table" or #objs == 0 then return objs end
+	local bits = {}
+	for i = 1, #objs do
+		local plain = tostring(objs[i] or "")
+			:gsub("|c%x%x%x%x%x%x%x%x", "")
+			:gsub("|r", "")
+			:gsub("^%s+", "")
+			:gsub("%s+$", "")
+		if plain ~= "" then
+			-- Drop Kill/Collect/OBJECTIVE tags for the short banner form.
+			plain = plain:gsub("^%u+%s+", "")
+			local have, need, name = plain:match("(%d+)%s*/%s*(%d+)%s+(.+)")
+			if not have then
+				name, have, need = plain:match("(.+):%s*(%d+)%s*/%s*(%d+)$")
+			end
+			if not have then
+				name, have, need = plain:match("(.+)%s+(%d+)%s*/%s*(%d+)$")
+			end
+			if have and need then
+				name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+				if #name > 24 then name = name:sub(1, 21) .. "..." end
+				bits[#bits + 1] = string.format("%s %s/%s", name, have, need)
+			else
+				if #plain > 28 then plain = plain:sub(1, 25) .. "..." end
+				bits[#bits + 1] = plain
+			end
+		end
+	end
+	if #bits > 0 then
+		combatFocus.needsText = table.concat(bits, " · ")
+	end
+	return objs
+end
+
 local function ClearCombatFocus(silent)
 	local had = combatFocus.questId
 	combatFocus.questId = nil
 	combatFocus.title = nil
 	combatFocus.npcName = nil
 	combatFocus.announced = nil
+	combatFocus.needsText = nil
 	if had and not silent and UpdateCombatFocusUI then
 		UpdateCombatFocusUI()
 	end
@@ -1441,10 +1503,22 @@ local function ApplyCombatFocus(questId, title, row, shelved)
 	if changed and not combatFocus.announced then
 		combatFocus.announced = true
 		local msg = "|cff55ff88ON TASK|r " .. tostring(title)
+		local objs = combatFocus.RefreshNeeds(questId)
 		Print(msg .. " — holding route on this pack")
-		if UIErrorsFrame and UIErrorsFrame.AddMessage then
-			UIErrorsFrame:AddMessage(msg, 0.45, 1, 0.8)
+		if type(objs) == "table" then
+			for i = 1, #objs do
+				Print("   " .. objs[i])
+			end
 		end
+		local flash = msg
+		if combatFocus.needsText and combatFocus.needsText ~= "" then
+			flash = msg .. " · " .. combatFocus.needsText
+		end
+		if UIErrorsFrame and UIErrorsFrame.AddMessage then
+			UIErrorsFrame:AddMessage(flash, 0.45, 1, 0.8)
+		end
+	else
+		combatFocus.RefreshNeeds(questId)
 	end
 	if UpdateCombatFocusUI then UpdateCombatFocusUI() end
 end
@@ -2087,6 +2161,72 @@ local function ApplyManualPriority(active, playerWorld, playerLevel)
 	return head
 end
 
+function combatFocus.RankNote()
+	EnsureDB()
+	if db.rankBy == "gold" then return "by gold" end
+	if db.rankBy == "xp" then return "by experience" end
+	if db.rankBy == "ease" then return "by ease" end
+	if db.chain == false then return "from you" end
+	return "chained path"
+end
+
+--- Manual pins stay first. gold / xp / ease then reorder the rest.
+--- near keeps the chained path from ApplyManualPriority.
+function combatFocus.OrderByRank(rows, playerWorld, playerLevel)
+	EnsureDB()
+	local ordered = ApplyManualPriority(rows, playerWorld, playerLevel)
+	local mode = db.rankBy
+	if mode ~= "gold" and mode ~= "xp" and mode ~= "ease" then
+		return ordered
+	end
+	local head, rest = {}, {}
+	for i = 1, #ordered do
+		local row = ordered[i]
+		if row.priority then
+			head[#head + 1] = row
+		else
+			rest[#rest + 1] = row
+		end
+	end
+	local function metric(row)
+		if mode == "gold" then
+			return -(tonumber(row.money) or 0)
+		end
+		if mode == "xp" then
+			return -(tonumber(row.xp) or 0)
+		end
+		local diff = row.difficulty
+		local sev = diff and tonumber(diff.severity) or 0
+		local gap = (tonumber(row.level) or playerLevel or 1) - (playerLevel or 1)
+		local cost = sev * 400
+		if gap > 2 then
+			cost = cost + (gap - 2) * 80
+		elseif gap > 0 then
+			cost = cost + gap * 20
+		elseif gap < 0 then
+			cost = cost + gap * 12
+		end
+		if row.turnIn then cost = cost - 200 end
+		cost = cost - (tonumber(row.progress) or 0) * 90
+		if diff and diff.dungeon then cost = cost + 280 end
+		if diff and diff.raid then cost = cost + 420 end
+		if diff and diff.eliteQuest and not row.turnIn then cost = cost + 120 end
+		return cost
+	end
+	table.sort(rest, function(a, b)
+		local ka, kb = metric(a), metric(b)
+		if ka ~= kb then return ka < kb end
+		local da = tonumber(a.rawDist) or tonumber(a.dist) or 999999
+		local dbv = tonumber(b.rawDist) or tonumber(b.dist) or 999999
+		if da ~= dbv then return da < dbv end
+		return tostring(a.title or "") < tostring(b.title or "")
+	end)
+	for i = 1, #rest do
+		head[#head + 1] = rest[i]
+	end
+	return head
+end
+
 --- Build scored rows from Questie ActiveQuests (walk vs fly aware, chained path).
 local function BuildRouteQuestie()
 	local ActiveQuests = Import("ActiveQuests")
@@ -2191,7 +2331,7 @@ local function BuildRouteQuestie()
 		end
 	end
 
-	local ordered = ApplyManualPriority(active, playerWorld, playerLevel)
+	local ordered = combatFocus.OrderByRank(active, playerWorld, playerLevel)
 	-- Annotate true distance-from-you (Dist column was showing chain-leg yards and
 	-- looked like "13 yd away" when that was only 13 yd from the previous stop).
 	if playerWorld and QuestRouteFlight then
@@ -2254,7 +2394,7 @@ local function BuildRouteFallback()
 		end
 	end
 	table.sort(active, function(a, b) return a.cost < b.cost end)
-	active = ApplyManualPriority(active, nil, playerLevel)
+	active = combatFocus.OrderByRank(active, nil, playerLevel)
 	for _, row in ipairs(shelved) do
 		active[#active + 1] = row
 	end
@@ -2287,7 +2427,8 @@ local function BuildRoute()
 			end
 		end
 		if rows then
-			local mode = (db.chain ~= false) and "chain" or "questie"
+			local mode = (db.rankBy == "gold" or db.rankBy == "xp" or db.rankBy == "ease") and db.rankBy
+				or ((db.chain ~= false) and "chain" or "questie")
 			if WaitingOnCoords() and #rows > 0 then
 				-- Had some spawns but no self-position for Dist / chaining
 				mode = PlayerOnTaxi() and "taxi" or "no-coords"
@@ -2644,31 +2785,29 @@ end
 
 function COL.Check(parent)
 	local b = CreateFrame("CheckButton", nil, parent)
-	b:SetSize(18, 18)
-	local tex = "Interface\\AddOns\\QuestRoute\\Media\\round"
+	b:SetSize(14, 14)
 	local edge = b:CreateTexture(nil, "BACKGROUND")
-	edge:SetPoint("TOPLEFT", -1, 1)
-	edge:SetPoint("BOTTOMRIGHT", 1, -1)
-	edge:SetTexture(tex)
+	edge:SetAllPoints()
+	edge:SetColorTexture(1, 1, 1, 1)
 	local bg = b:CreateTexture(nil, "BORDER")
 	bg:SetPoint("TOPLEFT", 1, -1)
 	bg:SetPoint("BOTTOMRIGHT", -1, 1)
-	bg:SetTexture(tex)
+	bg:SetColorTexture(1, 1, 1, 1)
 	local mark = b:CreateTexture(nil, "ARTWORK")
 	mark:SetPoint("CENTER", 0, 0)
-	mark:SetSize(12, 12)
+	mark:SetSize(10, 10)
 	mark:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\check")
 	b.edge, b.bg, b.mark = edge, bg, mark
 	function b.Paint(self)
 		local on = self:GetChecked() and true or false
 		if on then
-			self.bg:SetVertexColor(0.32, 0.62, 0.48, 1)
-			self.edge:SetVertexColor(0.72, 0.93, 0.82, 1)
-			self.mark:SetVertexColor(0.94, 1, 0.97, 1)
+			self.edge:SetVertexColor(0.45, 0.78, 0.66, 1)
+			self.bg:SetVertexColor(0.18, 0.42, 0.34, 1)
+			self.mark:SetVertexColor(0.94, 1, 0.98, 1)
 			self.mark:Show()
 		else
-			self.bg:SetVertexColor(0.08, 0.20, 0.16, 1)
-			self.edge:SetVertexColor(0.45, 0.78, 0.62, 1)
+			self.edge:SetVertexColor(0.28, 0.40, 0.48, 0.95)
+			self.bg:SetVertexColor(0.05, 0.08, 0.11, 1)
 			self.mark:Hide()
 		end
 	end
@@ -2699,7 +2838,7 @@ function COL.Menu(owner)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	COL.Round(m, 0.99, 0.99, 1, 0.98, 0.82, 0.84, 0.88, 1, 6)
+	COL.Round(m, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1, 6)
 	m.rows = {}
 	m.items = {}
 	m.owner = owner
@@ -2718,28 +2857,28 @@ function COL.Menu(owner)
 			local row = self.rows[i]
 			if not row then
 				row = CreateFrame("Button", nil, self)
-				row:SetHeight(28)
+				row:SetHeight(22)
 				local bg = row:CreateTexture(nil, "BACKGROUND")
 				bg:SetAllPoints()
-				bg:SetColorTexture(0.94, 0.95, 0.96, 0)
+				bg:SetColorTexture(0.05, 0.07, 0.11, 0)
 				row.bg = bg
 				local ic = row:CreateFontString(nil, "OVERLAY")
 				ic:SetPoint("LEFT", 8, 0)
 				row.icon = ic
 				local lab = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 				lab:SetPoint("LEFT", 12, 0)
-				lab:SetTextColor(0.13, 0.14, 0.16)
+				lab:SetTextColor(0.86, 0.93, 0.96)
 				row.lab = lab
 				local line = self:CreateTexture(nil, "ARTWORK")
 				line:SetHeight(1)
-				line:SetColorTexture(0.88, 0.89, 0.91, 1)
+				line:SetColorTexture(0.25, 0.45, 0.58, 0.85)
 				line:Hide()
 				row.line = line
 				row:SetScript("OnEnter", function(self)
-					self.bg:SetColorTexture(0.94, 0.95, 0.96, 1)
+					self.bg:SetColorTexture(0.12, 0.22, 0.30, 1)
 				end)
 				row:SetScript("OnLeave", function(self)
-					self.bg:SetColorTexture(0.94, 0.95, 0.96, 0)
+					self.bg:SetColorTexture(0.05, 0.07, 0.11, 0)
 				end)
 				self.rows[i] = row
 			end
@@ -2758,7 +2897,7 @@ function COL.Menu(owner)
 			row.lab:SetText(item.text)
 			row.lab:ClearAllPoints()
 			if item.icon and SetIcon(row.icon, item.icon, 13) then
-				row.icon:SetTextColor(0.42, 0.45, 0.50)
+				row.icon:SetTextColor(0.55, 0.85, 1)
 				row.icon:Show()
 				row.lab:SetPoint("LEFT", 30, 0)
 			else
@@ -2770,7 +2909,7 @@ function COL.Menu(owner)
 				if item.click then item.click() end
 			end)
 			row:Show()
-			y = y - 28
+			y = y - 22
 		end
 		for i = #self.items + 1, #self.rows do
 			self.rows[i]:Hide()
@@ -2788,21 +2927,32 @@ end
 
 function COL.Drop(parent)
 	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
-	b:SetSize(148, 28)
+	b:SetSize(148, 22)
 	b:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	COL.Round(b, 1, 1, 1, 1, 0.82, 0.84, 0.88, 1, 5)
+	COL.Round(b, 0.06, 0.09, 0.12, 1, 0.28, 0.42, 0.50, 0.9, 5)
 	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	lab:SetPoint("LEFT", 10, 0)
-	lab:SetTextColor(0.13, 0.14, 0.16)
+	lab:SetPoint("LEFT", 8, 0)
+	lab:SetPoint("RIGHT", -16, 0)
+	lab:SetJustifyH("LEFT")
+	lab:SetTextColor(0.86, 0.91, 0.94)
 	b.value = lab
-	local mark = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	mark:SetPoint("RIGHT", -8, 0)
-	mark:SetText("v")
-	mark:SetTextColor(0.45, 0.48, 0.52)
+	-- Pixel caret. A font "v" sits too heavy in this row.
+	local caret = {
+		{ 7, 1, 1 },
+		{ 5, 1, 0 },
+		{ 3, 1, -1 },
+		{ 1, 1, -2 },
+	}
+	for i = 1, #caret do
+		local t = b:CreateTexture(nil, "OVERLAY")
+		t:SetSize(caret[i][1], 1)
+		t:SetPoint("RIGHT", -7, caret[i][3])
+		t:SetColorTexture(0.55, 0.78, 0.88, 0.95)
+	end
 	b.menu = COL.Menu(b)
 	function b:SetValue(text)
 		self.value:SetText(text or "")
@@ -2830,10 +2980,10 @@ function COL.Drop(parent)
 		end
 	end)
 	b:SetScript("OnEnter", function(self)
-		COL.RoundColors(self, 1, 1, 1, 1, 0.55, 0.85, 1, 1)
+		COL.RoundColors(self, 0.08, 0.12, 0.16, 1, 0.45, 0.72, 0.88, 1)
 	end)
 	b:SetScript("OnLeave", function(self)
-		COL.RoundColors(self, 1, 1, 1, 1, 0.82, 0.84, 0.88, 1)
+		COL.RoundColors(self, 0.06, 0.09, 0.12, 1, 0.28, 0.42, 0.50, 0.9)
 	end)
 	return b
 end
@@ -3347,8 +3497,11 @@ UpdateCombatFocusUI = function()
 	if not ui then return end
 	if ui.focusBanner then
 		if combatFocus.questId and combatFocus.title then
+			-- Keep need counts live while the fight stays on this quest.
+			combatFocus.RefreshNeeds(combatFocus.questId)
 			local mob = combatFocus.npcName and (" · " .. combatFocus.npcName) or ""
-			ui.focusBanner:SetText("|cff55ff88ON TASK|r  " .. combatFocus.title .. mob)
+			local needs = combatFocus.needsText and (" · " .. combatFocus.needsText) or ""
+			ui.focusBanner:SetText("|cff55ff88ON TASK|r  " .. combatFocus.title .. mob .. needs)
 			ui.focusBanner:Show()
 		else
 			ui.focusBanner:SetText("")
@@ -3677,7 +3830,7 @@ SetWaypointsEnabled = function(on, quiet)
 		SyncWaypointAfterRoute(true)
 	end
 	if ui and ui.sub then
-		local chainNote = db.chain ~= false and "chained path" or "from you"
+		local chainNote = combatFocus.RankNote()
 		local pinNote = want and "" or " · |cffffaa55waypoints paused|r"
 		ui.sub:SetText(string.format("%d quests · %s%s", #lastRoute, chainNote, pinNote))
 	end
@@ -3817,7 +3970,7 @@ local function RefreshUI(mode)
 
 	local visible = VisibleRouteRows()
 	local n = #visible
-	local chainNote = db.chain ~= false and "chained path" or "from you"
+	local chainNote = combatFocus.RankNote()
 	if mode == "taxi" then
 		chainNote = "|cffffcc66on flight path — no coords yet|r"
 	elseif mode == "no-coords" then
@@ -3835,6 +3988,7 @@ local function RefreshUI(mode)
 	end
 	local markNote = shelved > 0 and string.format(" · %d shelved", shelved) or ""
 	ui.sub:SetText(string.format("%s · %d quests · %s%s%s", tostring(mode or "route"), #lastRoute, chainNote, pinNote, markNote))
+	if ui.PaintRank then ui.PaintRank() end
 	for i = 1, MAX_ROWS do
 		PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
 	end
@@ -4865,11 +5019,11 @@ BuildSettings = function(parent)
 	})
 	s:SetBackdropColor(0.06, 0.08, 0.12, 0.97)
 	s:SetBackdropBorderColor(0.35, 0.65, 0.85, 0.95)
-	COL.Round(s, 0.98, 0.98, 0.99, 0.98, 0.82, 0.84, 0.88, 1, 8)
+	COL.Round(s, 0.05, 0.07, 0.11, 0.97, 0.35, 0.65, 0.85, 0.95, 8)
 	local title = s:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOPLEFT", 14, -12)
 	title:SetText("Settings")
-	title:SetTextColor(0.12, 0.13, 0.15)
+	title:SetTextColor(0.55, 0.85, 1)
 	s:SetFrameStrata("DIALOG")
 	s:SetClampedToScreen(true)
 	s:EnableMouse(true)
@@ -4891,7 +5045,7 @@ BuildSettings = function(parent)
 		p:Hide()
 		local bg = p:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
-		bg:SetColorTexture(0.98, 0.98, 0.99, 1)
+		bg:SetColorTexture(0.05, 0.07, 0.11, 1)
 		return p
 	end
 
@@ -4912,7 +5066,7 @@ BuildSettings = function(parent)
 		cb:SetPoint("TOPLEFT", 4, y)
 		cb:SetChecked(ColVisible(def.key))
 		local label = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+		label:SetPoint("LEFT", cb, "RIGHT", 6, 0)
 		label:SetText(def.label)
 		cb:SetScript("OnClick", function(self)
 			EnsureDB()
@@ -4922,7 +5076,7 @@ BuildSettings = function(parent)
 				RefreshUI("questie")
 			end
 		end)
-		y = y - 24
+		y = y - 20
 	end
 
 	y = y - 6
@@ -4936,7 +5090,7 @@ BuildSettings = function(parent)
 	chain:SetPoint("TOPLEFT", 4, y)
 	chain:SetChecked(db.chain ~= false)
 	local chainLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	chainLabel:SetPoint("LEFT", chain, "RIGHT", 2, 0)
+	chainLabel:SetPoint("LEFT", chain, "RIGHT", 6, 0)
 	chainLabel:SetText("Chained path")
 	chain:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -4952,12 +5106,12 @@ BuildSettings = function(parent)
 	chain:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.chain = chain
 
-	y = y - 28
+	y = y - 22
 	local arrowCb = COL.Check(routePage)
 	arrowCb:SetPoint("TOPLEFT", 4, y)
 	arrowCb:SetChecked(db.setArrow ~= false)
 	local arrowLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	arrowLabel:SetPoint("LEFT", arrowCb, "RIGHT", 2, 0)
+	arrowLabel:SetPoint("LEFT", arrowCb, "RIGHT", 6, 0)
 	arrowLabel:SetText("TomTom waypoints")
 	arrowCb:SetScript("OnClick", function(self)
 		SetWaypointsEnabled(self:GetChecked() and true or false, false)
@@ -4972,12 +5126,12 @@ BuildSettings = function(parent)
 	arrowCb:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.arrowCb = arrowCb
 
-	y = y - 28
+	y = y - 22
 	local pinSticky = COL.Check(routePage)
 	pinSticky:SetPoint("TOPLEFT", 4, y)
 	pinSticky:SetChecked(db.pinSticky ~= false)
 	local pinLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	pinLabel:SetPoint("LEFT", pinSticky, "RIGHT", 2, 0)
+	pinLabel:SetPoint("LEFT", pinSticky, "RIGHT", 6, 0)
 	pinLabel:SetText("Pin overrides auto")
 	pinSticky:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5003,12 +5157,12 @@ BuildSettings = function(parent)
 	pinSticky:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.pinSticky = pinSticky
 
-	y = y - 28
+	y = y - 22
 	local detailBg = COL.Check(routePage)
 	detailBg:SetPoint("TOPLEFT", 4, y)
 	detailBg:SetChecked(db.detailPanelBg ~= false)
 	local detailBgLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	detailBgLabel:SetPoint("LEFT", detailBg, "RIGHT", 2, 0)
+	detailBgLabel:SetPoint("LEFT", detailBg, "RIGHT", 6, 0)
 	detailBgLabel:SetText("Details background")
 	detailBg:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5030,17 +5184,19 @@ BuildSettings = function(parent)
 
 	y = y - 30
 	local topLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	topLabel:SetPoint("TOPLEFT", 8, y)
+	topLabel:SetPoint("TOPLEFT", 4, y)
 	topLabel:SetText("Quests to rank")
 	local rankList = {}
 	for n = 1, TOP_N_MAX do rankList[n] = n end
 	local rankDrop = COL.Drop(routePage)
-	rankDrop:SetPoint("TOPLEFT", 8, y - 18)
+	rankDrop:SetPoint("TOPLEFT", 4, y - 16)
 	rankDrop:SetChoices(rankList, ClampTopN(db.topN), function(n)
 		SetTopN(n, true)
 	end)
+	rankDrop:SetPoint("RIGHT", routePage, "RIGHT", -4, 0)
+	rankDrop:SetHeight(22)
 	rankDrop:SetScript("OnEnter", function(self)
-		COL.RoundColors(self, 1, 1, 1, 1, 0.55, 0.85, 1, 1)
+		COL.RoundColors(self, 0.08, 0.12, 0.16, 1, 0.45, 0.72, 0.88, 1)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("Quests to rank", 1, 1, 1)
 		GameTooltip:AddLine("How many quests appear in the ranked list (1–" .. tostring(TOP_N_MAX) .. "). Does not change Hard/Skip shelving.", 0.8, 0.8, 0.8, true)
@@ -5067,13 +5223,13 @@ BuildSettings = function(parent)
 	extrasHint:SetWordWrap(true)
 	extrasHint:SetTextColor(0.65, 0.7, 0.75)
 	extrasHint:SetText("Off by default. Turn on only what you want.")
-	ey = ey - 28
+	ey = ey - 22
 
 	local lootTotal = COL.Check(extrasPage)
 	lootTotal:SetPoint("TOPLEFT", 4, ey)
 	lootTotal:SetChecked(db.lootStackTotal == true)
 	local lootLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	lootLabel:SetPoint("LEFT", lootTotal, "RIGHT", 2, 0)
+	lootLabel:SetPoint("LEFT", lootTotal, "RIGHT", 6, 0)
 	lootLabel:SetText("chat: loot details")
 	lootTotal:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5084,19 +5240,20 @@ BuildSettings = function(parent)
 	lootTotal:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("chat: loot details", 1, 1, 1)
-		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows bags, bank, and vendor value under the loot line.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows bags, bank, vendor, and auction value under the loot line.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Auction uses Auctionator prices when available.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Off by default. Useful while farming quest reagents.", 0.55, 0.85, 1, true)
 		GameTooltip:Show()
 	end)
 	lootTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.lootTotal = lootTotal
 
-	ey = ey - 28
+	ey = ey - 22
 	local junkTotal = COL.Check(extrasPage)
 	junkTotal:SetPoint("TOPLEFT", 4, ey)
 	junkTotal:SetChecked(db.junkVendorTotal == true)
 	local junkLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	junkLabel:SetPoint("LEFT", junkTotal, "RIGHT", 2, 0)
+	junkLabel:SetPoint("LEFT", junkTotal, "RIGHT", 6, 0)
 	junkLabel:SetText("chat: junk vendor value")
 	junkTotal:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5116,12 +5273,12 @@ BuildSettings = function(parent)
 	junkTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.junkTotal = junkTotal
 
-	ey = ey - 28
+	ey = ey - 22
 	local repStanding = COL.Check(extrasPage)
 	repStanding:SetPoint("TOPLEFT", 4, ey)
 	repStanding:SetChecked(db.repStanding == true)
 	local repLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	repLabel:SetPoint("LEFT", repStanding, "RIGHT", 2, 0)
+	repLabel:SetPoint("LEFT", repStanding, "RIGHT", 6, 0)
 	repLabel:SetText("chat: reputation details")
 	repStanding:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5148,12 +5305,12 @@ BuildSettings = function(parent)
 	repStanding:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.repStanding = repStanding
 
-	ey = ey - 28
+	ey = ey - 22
 	local auctionChat = COL.Check(extrasPage)
 	auctionChat:SetPoint("TOPLEFT", 4, ey)
 	auctionChat:SetChecked(db.auctionChat == true)
 	local auctionLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	auctionLabel:SetPoint("LEFT", auctionChat, "RIGHT", 2, 0)
+	auctionLabel:SetPoint("LEFT", auctionChat, "RIGHT", 6, 0)
 	auctionLabel:SetText("chat: auction details")
 	auctionChat:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5176,12 +5333,12 @@ BuildSettings = function(parent)
 	auctionChat:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.auctionChat = auctionChat
 
-	ey = ey - 28
+	ey = ey - 22
 	local fishLevels = COL.Check(extrasPage)
 	fishLevels:SetPoint("TOPLEFT", 4, ey)
 	fishLevels:SetChecked(db.fishLevels == true)
 	local fishLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	fishLabel:SetPoint("LEFT", fishLevels, "RIGHT", 2, 0)
+	fishLabel:SetPoint("LEFT", fishLevels, "RIGHT", 6, 0)
 	fishLabel:SetText("map: fishing level ranges")
 	fishLevels:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5201,12 +5358,12 @@ BuildSettings = function(parent)
 	fishLevels:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.fishLevels = fishLevels
 
-	ey = ey - 28
+	ey = ey - 22
 	local mapLevels = COL.Check(extrasPage)
 	mapLevels:SetPoint("TOPLEFT", 4, ey)
 	mapLevels:SetChecked(db.mapLevels == true)
 	local mapLevelsLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	mapLevelsLabel:SetPoint("LEFT", mapLevels, "RIGHT", 2, 0)
+	mapLevelsLabel:SetPoint("LEFT", mapLevels, "RIGHT", 6, 0)
 	mapLevelsLabel:SetText("map: level ranges")
 	mapLevels:SetScript("OnClick", function(self)
 		EnsureDB()
@@ -5346,8 +5503,9 @@ BuildSettings = function(parent)
 	}
 	local pageNames = { route = "Quest Route", extras = "Extras", about = "About" }
 	local pageDrop = COL.Drop(s)
-	pageDrop:SetSize(168, 28)
-	pageDrop:SetPoint("TOPLEFT", 14, -40)
+	pageDrop:SetPoint("TOPLEFT", 12, -38)
+	pageDrop:SetPoint("RIGHT", s, "RIGHT", -12, 0)
+	pageDrop:SetHeight(22)
 	pageDrop:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
 
 	local function ShowPage(page)
@@ -5374,19 +5532,23 @@ BuildSettings = function(parent)
 	s.ShowPage = ShowPage
 	ShowPage("route")
 
-	local function Darken(frame)
+	local function Soften(frame)
 		if not frame or not frame.GetNumRegions then return end
 		for i = 1, frame:GetNumRegions() do
 			local region = select(i, frame:GetRegions())
 			if region and region.GetObjectType and region:GetObjectType() == "FontString" then
-				region:SetTextColor(0.16, 0.17, 0.20)
+				local r, g, b = region:GetTextColor()
+				if r and g and b and r > 0.9 and g > 0.9 and b > 0.9 then
+					region:SetTextColor(0.82, 0.88, 0.92)
+				end
 			end
 		end
 	end
-	Darken(routePage)
-	Darken(extrasPage)
-	Darken(about)
-	Darken(child)
+	Soften(routePage)
+	Soften(extrasPage)
+	Soften(about)
+	Soften(child)
+
 	s:HookScript("OnHide", COL.CloseMenus)
 	local function ShutMenus() COL.CloseMenus() end
 	s:HookScript("OnMouseDown", ShutMenus)
@@ -5411,6 +5573,99 @@ BuildSettings = function(parent)
 
 	settingsUI = s
 	return s
+end
+
+function combatFocus.BuildRank(f)
+	if not f or f.rankHost then return end
+	local host = CreateFrame("Frame", nil, f, "BackdropTemplate")
+	host:SetHeight(20)
+	host:SetFrameLevel((f:GetFrameLevel() or 1) + 8)
+	COL.Round(host, 0.04, 0.06, 0.09, 0.94, 0.26, 0.40, 0.48, 0.85, 4)
+	f.rankHost = host
+
+	local defs = {
+		{ key = "gold", label = "Gold", w = 44, tip = "Highest gold reward first." },
+		{ key = "xp", label = "XP", w = 32, tip = "Highest experience first." },
+		{ key = "near", label = "Near", w = 44, tip = "Closest stops first. Uses the chained path." },
+		{ key = "ease", label = "Easy", w = 44, tip = "Easiest first: on-level work and turn-ins before elites." },
+	}
+	f.rankBtns = {}
+	local x = 1
+	for i = 1, #defs do
+		local def = defs[i]
+		local b = CreateFrame("Button", nil, host)
+		b:SetSize(def.w, 18)
+		b:SetPoint("LEFT", x, 0)
+		local fill = b:CreateTexture(nil, "BACKGROUND")
+		fill:SetPoint("TOPLEFT", 0, 0)
+		fill:SetPoint("BOTTOMRIGHT", 0, 0)
+		fill:SetColorTexture(0.05, 0.08, 0.11, 1)
+		b.fill = fill
+		if i < #defs then
+			local div = host:CreateTexture(nil, "ARTWORK")
+			div:SetWidth(1)
+			div:SetPoint("TOP", b, "TOPRIGHT", 0, -3)
+			div:SetPoint("BOTTOM", b, "BOTTOMRIGHT", 0, 3)
+			div:SetColorTexture(0.26, 0.40, 0.48, 0.9)
+		end
+		local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		lab:SetPoint("CENTER", 0, 0)
+		lab:SetText(def.label)
+		b.label = lab
+		b:SetFontString(lab)
+		b.key = def.key
+		b.tip = def.tip
+		b:SetScript("OnClick", function(self)
+			EnsureDB()
+			if db.rankBy ~= self.key then
+				db.rankBy = self.key
+				Print("ranking " .. combatFocus.RankNote())
+				ShowRoute(false)
+			end
+			if f.PaintRank then f.PaintRank() end
+		end)
+		b:SetScript("OnEnter", function(self)
+			if self.fill and db.rankBy ~= self.key then
+				self.fill:SetColorTexture(0.10, 0.16, 0.20, 1)
+			end
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText(self:GetText() or "Rank", 1, 1, 1)
+			GameTooltip:AddLine(self.tip or "", 0.8, 0.8, 0.8, true)
+			GameTooltip:AddLine("Pins you promoted stay at the top.", 0.55, 0.85, 1, true)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", function()
+			GameTooltip:Hide()
+			if f.PaintRank then f.PaintRank() end
+		end)
+		f.rankBtns[i] = b
+		x = x + def.w
+	end
+	host:SetWidth(x + 1)
+	host:SetPoint("TOPRIGHT", -8, -30)
+	if f.sub and f.title then
+		f.sub:ClearAllPoints()
+		f.sub:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -1)
+		f.sub:SetPoint("RIGHT", host, "LEFT", -8, 0)
+	end
+
+	function f.PaintRank()
+		EnsureDB()
+		local mode = db.rankBy or "near"
+		local btns = f.rankBtns
+		if not btns then return end
+		for n = 1, #btns do
+			local b = btns[n]
+			if b.key == mode then
+				if b.fill then b.fill:SetColorTexture(0.16, 0.36, 0.32, 1) end
+				if b.label then b.label:SetTextColor(0.92, 0.98, 1) end
+			else
+				if b.fill then b.fill:SetColorTexture(0.05, 0.08, 0.11, 0.2) end
+				if b.label then b.label:SetTextColor(0.62, 0.74, 0.78) end
+			end
+		end
+	end
+	f.PaintRank()
 end
 
 BuildUI = function()
@@ -5597,6 +5852,7 @@ BuildUI = function()
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn
+	combatFocus.BuildRank(f)
 
 	local refresh = COL.PanelButton(f)
 	refresh:SetSize(70, 22)
@@ -6031,7 +6287,7 @@ BuildUI = function()
 		if ui.minLabel then
 			ui.minLabel:SetText(mini and "+" or "-")
 		end
-		local chrome = { ui.title, ui.sub, ui.header, ui.hint, ui.refresh, ui.autoBtn, ui.arrowBtn, ui.optsBtn }
+		local chrome = { ui.title, ui.sub, ui.header, ui.hint, ui.refresh, ui.autoBtn, ui.arrowBtn, ui.optsBtn, ui.rankHost }
 		for _, w in ipairs(chrome) do
 			if w then
 				if mini then w:Hide() else w:Show() end
@@ -6484,6 +6740,7 @@ local function Help()
 	Print("/route top <n> · /route flights · /route options · /route reset")
 	Print("/route arrow on|off — pause or play TomTom from the panel")
 	Print("/route auto|chain|chat on|off — toggles")
+	Print("/route rank gold|xp|near|ease — list order")
 	Print("/route levels [on|off] — map level ranges (Extras; off by default)")
 	Print("/route junk [on|off] — junk vendor total on bags (Extras; off by default)")
 	Print("/route fishing [on|off] — fishing skill on map (Extras; off by default)")
@@ -6658,6 +6915,20 @@ SlashCmdList.QUESTROUTE = function(msg)
 			end
 			Print("auction chat " .. (db.auctionChat and "on" or "off"))
 		end
+	elseif cmd == "rank" or cmd == "sort" then
+		local sub = (rest or ""):lower()
+		if sub == "gold" or sub == "g" then db.rankBy = "gold"
+		elseif sub == "xp" or sub == "exp" or sub == "experience" then db.rankBy = "xp"
+		elseif sub == "near" or sub == "proximity" or sub == "dist" then db.rankBy = "near"
+		elseif sub == "ease" or sub == "easy" then db.rankBy = "ease"
+		else
+			Print("rank is " .. tostring(db.rankBy or "near") .. " · /route rank gold|xp|near|ease")
+			return
+		end
+		BuildUI()
+		if ui and ui.PaintRank then ui.PaintRank() end
+		Print("ranking " .. combatFocus.RankNote())
+		ShowRoute(false)
 	elseif cmd == "chain" then
 		local sub = (rest or ""):lower()
 		if sub == "on" then db.chain = true

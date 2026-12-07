@@ -1,14 +1,12 @@
 --[[
-  Experience gained. Each tick adds this second's XP into a running sum.
-  No ×60 / ×3600 rate — just the total stored so far, plus a peak.
+  XP sparkline. Same idea as DPS/Taken: one bar per second = XP gained
+  that second. Readout is instant + window average. No hourly rate, no sum.
 ]]
 
 local lastXP
 local lastLevel
 local bucket = 0
 local primed = false
-local total = 0 -- XP gained
-local peak = 0
 
 local function Secret(v)
 	return Sparklines and Sparklines.Secret and Sparklines.Secret(v)
@@ -79,27 +77,18 @@ pcall(watch.RegisterEvent, watch, "PLAYER_XP_UPDATE")
 pcall(watch.RegisterEvent, watch, "PLAYER_LEVEL_UP")
 pcall(watch.RegisterEvent, watch, "PLAYER_ENTERING_WORLD")
 
-local def = {
+Sparklines.Register({
 	id = "xp",
 	label = "XP",
 	r = 0.55,
 	g = 0.82,
 	b = 1.00,
 	Format = FormatXp,
-	Style = "line",
-	Span = 1,
-	peak = 0,
+	Style = "bars",
 	Poll = function()
 		NoteXP()
 		local xp = bucket or 0
 		bucket = 0
-		if xp > 0 then
-			total = total + xp
-			if total > peak then peak = total end
-			def.peak = peak
-		end
-		return total
+		return xp
 	end,
-}
-
-Sparklines.Register(def)
+})

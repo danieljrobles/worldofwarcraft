@@ -1,0 +1,437 @@
+--[[
+  Loot Value — vendor + auction prices for creature drops and item tips.
+
+  Creature hover: lists known drops with vend / AH (Questie drop tables).
+  ForeverDrops is optional enrichment only — not required.
+  Item hover: always appends vend + AH for that item.
+]]
+
+local ADDON = ...
+
+LootValueDB = LootValueDB or {}
+
+local PREFIX = "|cff2f6f8f▌|r|cff8fd0f0 Loot Value|r|cff555555 · |r"
+local GREY = "|cff9aa0a6"
+local HEAD = "|cff8fd0f0Loot Value|r"
+local MAX_LINES = 8
+local MIN_CHANCE = 0.5 -- hide tiny % noise
+
+local db
+local byNpc -- npcId -> { { id, chance }, ... } sorted
+local indexBuilt = false
+local indexBuilding = false
+
+local function EnsureDB()
+	if type(LootValueDB) ~= "table" then LootValueDB = {} end
+	db = LootValueDB
+	if db.enabled == nil then db.enabled = true end
+	if db.itemTips == nil then db.itemTips = true end
+	if db.unitTips == nil then db.unitTips = true end
+end
+
+local function Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
+end
+
+-- Visible length ignoring color / texture codes (for column padding).
+local function PlainLen(text)
+	local plain = tostring(text or "")
+		:gsub("|c%x%x%x%x%x%x%x%x", "")
+		:gsub("|r", "")
+		:gsub("|T.-|t", "")
+		:gsub("|A.-|a", "")
+	return #plain
+end
+
+local function Fit(text, width, alignRight)
+	local raw = tostring(text or "")
+	local len = PlainLen(raw)
+	if len > width then
+		local plain = raw:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		return plain:sub(1, math.max(1, width - 2)) .. ".."
+	end
+	local pad = string.rep(" ", width - len)
+	if alignRight then return pad .. raw end
+	return raw .. pad
+end
+
+-- Fixed 13-char money column: "9999g 99s 99c" / "-------------"
+local MONEY_W = 13
+local function MoneyCol(copper)
+	copper = math.floor(tonumber(copper) or 0)
+	if copper <= 0 then
+		return GREY .. string.rep("-", MONEY_W) .. "|r"
+	end
+	local g = math.floor(copper / 10000)
+	local s = math.floor((copper % 10000) / 100)
+	local c = copper % 100
+	if g > 9999 then g = 9999 end
+	return string.format(
+		"|cffffd100%4dg|r |cffc0c0c0%02ds|r |cffc8602e%02dc|r",
+		g, s, c
+	)
+end
+
+local function ChanceCol(chance)
+	chance = tonumber(chance) or 0
+	if chance <= 0 then
+		return GREY .. Fit("--", 6, true) .. "|r"
+	end
+	-- Digits pad more evenly than spaces in the default tooltip font.
+	return GREY .. string.format("%5.1f%%", chance) .. "|r"
+end
+
+local function ColGap()
+	return "  "
+end
+
+-- Must be defined before PriceCols/RowRight — Lua locals are not forward-visible.
+local function VendorCopper(itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return 0 end
+	-- Classic GetItemInfo: 11th return is vendor sell price (copper).
+	if GetItemInfo then
+		local ok, sell = pcall(function()
+			return select(11, GetItemInfo(itemId))
+		end)
+		if ok and type(sell) == "number" and sell > 0 then return sell end
+	end
+	if C_Item and C_Item.GetItemInfo then
+		local ok, a, b, c, d, e, f, g, h, i, j, k = pcall(C_Item.GetItemInfo, itemId)
+		if ok then
+			if type(a) == "table" and type(a.sellPrice) == "number" and a.sellPrice > 0 then
+				return a.sellPrice
+			end
+			-- Multi-return form (same layout as GetItemInfo).
+			if type(k) == "number" and k > 0 then return k end
+		end
+	end
+	-- Auctionator vendor cache (items seen at vendors / scanned).
+	if Auctionator and Auctionator.API and Auctionator.API.v1
+		and Auctionator.API.v1.GetVendorPriceByItemID then
+		local ok, price = pcall(Auctionator.API.v1.GetVendorPriceByItemID, "LootValue", itemId)
+		if ok and type(price) == "number" and price > 0 then return price end
+	end
+	return 0
+end
+
+local function AuctionCopper(itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return 0 end
+	if not (Auctionator and Auctionator.API and Auctionator.API.v1) then return 0 end
+	local api = Auctionator.API.v1
+	if api.GetAuctionPriceByItemID then
+		local ok, price = pcall(api.GetAuctionPriceByItemID, "LootValue", itemId)
+		if ok and type(price) == "number" and price > 0 then return price end
+	end
+	return 0
+end
+
+local function PriceCols(itemId)
+	return MoneyCol(VendorCopper(itemId)) .. ColGap() .. MoneyCol(AuctionCopper(itemId))
+end
+
+local function HeaderRight()
+	return GREY
+		.. Fit("%", 6, true)
+		.. ColGap()
+		.. Fit("vend", MONEY_W, true)
+		.. ColGap()
+		.. Fit("ah", MONEY_W, true)
+		.. "|r"
+end
+
+local function RowRight(itemId, chance)
+	return ChanceCol(chance) .. ColGap() .. PriceCols(itemId)
+end
+
+local NAME_W = 18
+
+local function ItemName(itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return Fit("item?", NAME_W) end
+	if GetItemInfo then
+		local ok, name, _, quality = pcall(GetItemInfo, itemId)
+		if ok and type(name) == "string" and name ~= "" then
+			local hex = "|cffffffff"
+			if ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality] then
+				hex = ITEM_QUALITY_COLORS[quality].hex or hex
+			end
+			return Fit(hex .. name .. "|r", NAME_W)
+		end
+	end
+	-- Request cache fill for next hover.
+	if C_Item and C_Item.RequestLoadItemDataByID then
+		pcall(C_Item.RequestLoadItemDataByID, itemId)
+	elseif GetItemInfo then
+		pcall(GetItemInfo, itemId)
+	end
+	return Fit(GREY .. "item #" .. itemId .. "|r", NAME_W)
+end
+
+local function ParseCreatureId(guid)
+	if type(guid) ~= "string" then return nil end
+	local id = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+		or guid:match("^Creature%-%d+%-%d+%-%d+%-(%d+)%-")
+		or guid:match("Creature%-.-%-(%d+)%-%x+$")
+	return tonumber(id)
+end
+
+local function IngestDropTable(tbl, into)
+	if type(tbl) ~= "table" then return end
+	for itemId, npcs in pairs(tbl) do
+		itemId = tonumber(itemId)
+		if itemId and type(npcs) == "table" then
+			for npcId, chance in pairs(npcs) do
+				npcId = tonumber(npcId)
+				chance = tonumber(chance)
+				if npcId and chance and chance >= 0 then
+					local list = into[npcId]
+					if not list then
+						list = {}
+						into[npcId] = list
+					end
+					local prev = list[itemId]
+					if not prev or chance > prev then
+						list[itemId] = chance
+					end
+				end
+			end
+		end
+	end
+end
+
+local function FinalizeIndex(raw)
+	byNpc = {}
+	for npcId, items in pairs(raw) do
+		local rows = {}
+		for itemId, chance in pairs(items) do
+			if chance >= MIN_CHANCE then
+				rows[#rows + 1] = { id = itemId, chance = chance }
+			end
+		end
+		table.sort(rows, function(a, b)
+			if a.chance == b.chance then return a.id < b.id end
+			return a.chance > b.chance
+		end)
+		byNpc[npcId] = rows
+	end
+	indexBuilt = true
+	indexBuilding = false
+end
+
+local function TryQuestieDropDB()
+	local DropDB
+	if QuestieLoader and QuestieLoader.ImportModule then
+		local ok, mod = pcall(function()
+			return QuestieLoader:ImportModule("DropDB")
+		end)
+		if ok then DropDB = mod end
+	end
+	if type(DropDB) ~= "table" then return nil end
+	if not DropDB.tableWowhead and not DropDB.tablePserver then return nil end
+	return DropDB
+end
+
+local function BuildIndex()
+	if indexBuilt or indexBuilding then return end
+	indexBuilding = true
+	local raw = {}
+
+	local DropDB = TryQuestieDropDB()
+	if DropDB then
+		IngestDropTable(DropDB.tableCorrections, raw)
+		IngestDropTable(DropDB.tablePserver, raw)
+		IngestDropTable(DropDB.tableWowhead, raw)
+	end
+
+	-- Optional ForeverDrops enrichment (not required).
+	local FD = ForeverDrops and ForeverDrops.Data
+	if FD and FD.DropsOf and type(FD.Get) == "function" then
+		-- Only merge when we already have Questie rows for that NPC, or when
+		-- Questie gave us nothing at all for this session yet — still OK to
+		-- walk ForeverDrops keys if present.
+		if type(ForeverDropsDB) == "table" or true then
+			-- ForeverDrops stores under agg via D.Get("M:"..id); DropsOf needs a key.
+			-- Without enumerating all keys, per-NPC merge happens in DropsForNpc.
+		end
+	end
+
+	FinalizeIndex(raw)
+end
+
+local function ForeverDropsForNpc(npcId)
+	local FD = ForeverDrops and ForeverDrops.Data
+	if not (FD and FD.DropsOf) then return nil end
+	local ok, drops = pcall(FD.DropsOf, "M:" .. npcId)
+	if not ok or type(drops) ~= "table" then return nil end
+	local rows = {}
+	for i = 1, #drops do
+		local d = drops[i]
+		if type(d) == "table" and d.id then
+			local chance = tonumber(d.chance)
+			-- ForeverDrops chance is 0–1; Questie uses 0–100.
+			if chance and chance > 0 and chance <= 1 then chance = chance * 100 end
+			rows[#rows + 1] = { id = tonumber(d.id), chance = chance or 0 }
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.chance == b.chance then return (a.id or 0) < (b.id or 0) end
+		return a.chance > b.chance
+	end)
+	return rows
+end
+
+local function DropsForNpc(npcId)
+	npcId = tonumber(npcId)
+	if not npcId then return nil end
+	BuildIndex()
+	local rows = byNpc and byNpc[npcId]
+	if rows and #rows > 0 then return rows end
+	-- Fall back to ForeverDrops only when Questie has no row for this NPC.
+	return ForeverDropsForNpc(npcId)
+end
+
+local function AddItemPrices(tt, itemId)
+	if not db or not db.itemTips then return end
+	itemId = tonumber(itemId)
+	if not itemId then return end
+	tt:AddLine(" ")
+	tt:AddDoubleLine(
+		HEAD,
+		GREY .. Fit("vend", MONEY_W, true) .. ColGap() .. Fit("ah", MONEY_W, true) .. "|r",
+		1, 1, 1, 1, 1, 1
+	)
+	tt:AddDoubleLine(
+		Fit("  ", NAME_W),
+		PriceCols(itemId),
+		1, 1, 1, 1, 1, 1
+	)
+	tt:Show()
+end
+
+local function AddUnitPrices(tt, unit)
+	if not db or not db.unitTips then return end
+	if not unit or UnitIsPlayer(unit) then return end
+	local guid = UnitGUID(unit)
+	local npcId = ParseCreatureId(guid)
+	if not npcId then return end
+	local drops = DropsForNpc(npcId)
+	if not drops or #drops == 0 then return end
+
+	tt:AddLine(" ")
+	tt:AddLine(HEAD)
+	tt:AddDoubleLine(
+		GREY .. Fit("item", NAME_W) .. "|r",
+		HeaderRight(),
+		1, 1, 1, 1, 1, 1
+	)
+	local n = math.min(MAX_LINES, #drops)
+	for i = 1, n do
+		local d = drops[i]
+		tt:AddDoubleLine(
+			ItemName(d.id),
+			RowRight(d.id, d.chance),
+			1, 1, 1, 1, 1, 1
+		)
+	end
+	if #drops > MAX_LINES then
+		tt:AddLine(GREY .. "+" .. (#drops - MAX_LINES) .. " more drops|r")
+	end
+	tt:Show()
+end
+
+local function ItemIdFromTooltip(tt)
+	if not tt or not tt.GetItem then return nil end
+	local ok, _name, link = pcall(tt.GetItem, tt)
+	if not ok or type(link) ~= "string" then return nil end
+	return tonumber(link:match("item:(%d+)"))
+end
+
+local function OnItem(tt)
+	if not db or not db.enabled or tt.lvItemDone then return end
+	tt.lvItemDone = true
+	local id = ItemIdFromTooltip(tt)
+	if id then AddItemPrices(tt, id) end
+end
+
+local function OnUnit(tt)
+	if not db or not db.enabled or tt.lvUnitDone then return end
+	tt.lvUnitDone = true
+	local ok, _name, unit = pcall(tt.GetUnit, tt)
+	if not ok or type(unit) ~= "string" then return end
+	AddUnitPrices(tt, unit)
+end
+
+local function HookTooltip(tt)
+	if not tt or tt.lvHooked then return end
+	tt.lvHooked = true
+	tt:HookScript("OnTooltipCleared", function(self)
+		self.lvItemDone = nil
+		self.lvUnitDone = nil
+	end)
+	if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall) then
+		if tt.HasScript and tt:HasScript("OnTooltipSetItem") then
+			tt:HookScript("OnTooltipSetItem", OnItem)
+		end
+		if tt.HasScript and tt:HasScript("OnTooltipSetUnit") then
+			tt:HookScript("OnTooltipSetUnit", OnUnit)
+		end
+	end
+end
+
+local function Install()
+	EnsureDB()
+	HookTooltip(GameTooltip)
+	HookTooltip(ItemRefTooltip)
+	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt)
+			if tt == GameTooltip or tt == ItemRefTooltip then OnItem(tt) end
+		end)
+		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tt)
+			if tt == GameTooltip then OnUnit(tt) end
+		end)
+	end
+	-- Questie drop tables may finish loading after us.
+	if C_Timer and C_Timer.After then
+		C_Timer.After(3, function()
+			indexBuilt = false
+			BuildIndex()
+		end)
+	end
+end
+
+SLASH_LOOTVALUE1 = "/lootvalue"
+SLASH_LOOTVALUE2 = "/lv"
+SlashCmdList.LOOTVALUE = function(msg)
+	EnsureDB()
+	msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if msg == "off" then
+		db.enabled = false
+		Print("off")
+	elseif msg == "on" then
+		db.enabled = true
+		Print("on")
+	elseif msg == "rebuild" then
+		indexBuilt = false
+		BuildIndex()
+		local n = 0
+		if byNpc then for _ in pairs(byNpc) do n = n + 1 end end
+		Print("index rebuilt · " .. n .. " NPCs")
+	else
+		Print((db.enabled and "on" or "off") .. "  ·  /lootvalue on|off|rebuild")
+	end
+end
+
+local boot = CreateFrame("Frame")
+boot:RegisterEvent("ADDON_LOADED")
+boot:RegisterEvent("PLAYER_LOGIN")
+boot:SetScript("OnEvent", function(_, event, name)
+	if event == "ADDON_LOADED" and name == ADDON then
+		EnsureDB()
+	elseif event == "PLAYER_LOGIN" then
+		EnsureDB()
+		Install()
+		Print("loaded  ·  /lootvalue")
+	end
+end)
