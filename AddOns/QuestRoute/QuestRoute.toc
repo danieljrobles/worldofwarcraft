@@ -2,7 +2,7 @@
 ## Title: Quest Route
 ## Notes: Smart quest order for Forever — Map button, elite difficulty, fly plans, level-range outlines.
 ## Author: Burro
-## Version: 1.8.70
+## Version: 1.8.72
 ## OptionalDeps: Questie, QuestieDB, TomTom, AllTheThings, Baganator, Peddler, Auctionator
 ## SavedVariables: QuestRouteDB
 

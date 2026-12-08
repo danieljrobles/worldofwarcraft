@@ -55,25 +55,45 @@ local function Fit(text, width, alignRight)
 	return raw .. pad
 end
 
--- Client coin icons (same textures as the backpack money).
-local COIN_G = "|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:1:0|t"
-local COIN_S = "|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:1:0|t"
-local COIN_C = "|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:1:0|t"
--- Visible digits only (icons are not characters): "9999" "99" "99"
-local MONEY_W = 8
+-- Same three slots on every row. A missing coin is a clear spacer, not a black square.
+local function CoinIcon(file)
+	return "|TInterface\\MoneyFrame\\" .. file .. ":13:13:1:0|t"
+end
+local G_ON = CoinIcon("UI-GoldIcon")
+local S_ON = CoinIcon("UI-SilverIcon")
+local C_ON = CoinIcon("UI-CopperIcon")
+local COIN_OFF = "|TInterface\\AddOns\\LootValue\\Media\\blank:13:13:1:0|t"
+local GOLD_W, SILVER_W, COPPER_W = 3, 2, 2
+local MONEY_W = GOLD_W + SILVER_W + COPPER_W
+-- Leading places are invisible zeros, not spaces. Digits share one width; spaces do not,
+-- so a space-padded 7 sat left of a 55 and the coins no longer stacked.
+local function Denom(n, width, color, iconOn, iconOff)
+	local invis = "|c000000000|r"
+	local places = ""
+	if n > 0 then
+		if n > (10 ^ width) - 1 then n = (10 ^ width) - 1 end
+		local shown = tostring(n)
+		for _ = 1, width - #shown do
+			places = places .. invis
+		end
+		return places .. "|cff" .. color .. shown .. "|r" .. iconOn
+	end
+	for _ = 1, width do
+		places = places .. invis
+	end
+	return places .. iconOff
+end
 local function MoneyCol(copper)
 	copper = math.floor(tonumber(copper) or 0)
-	if copper <= 0 then
-		return GREY .. string.rep("-", MONEY_W) .. "|r"
-	end
 	local g = math.floor(copper / 10000)
 	local s = math.floor((copper % 10000) / 100)
 	local c = copper % 100
-	if g > 9999 then g = 9999 end
-	return string.format(
-		"|cffffd100%4d|r%s|cffc0c0c0%02d|r%s|cffc8602e%02d|r%s",
-		g, COIN_G, s, COIN_S, c, COIN_C
-	)
+	return Denom(g, GOLD_W, "ffd100", G_ON, COIN_OFF)
+		.. Denom(s, SILVER_W, "c7c7cf", S_ON, COIN_OFF)
+		.. Denom(c, COPPER_W, "c8602e", C_ON, COIN_OFF)
+end
+local function MoneyHead(label)
+	return Fit(label, MONEY_W) .. COIN_OFF .. COIN_OFF .. COIN_OFF
 end
 
 local function ChanceCol(chance)
@@ -139,9 +159,9 @@ local function HeaderRight()
 	return GREY
 		.. Fit("%", 6, true)
 		.. ColGap()
-		.. Fit("vend", MONEY_W, true)
+		.. MoneyHead("vend")
 		.. ColGap()
-		.. Fit("ah", MONEY_W, true)
+		.. MoneyHead("ah")
 		.. "|r"
 end
 

@@ -497,27 +497,38 @@ local function LootUnitSell(itemId)
 	return 0
 end
 
--- Client coin icons. Digit width stays fixed so vend and ah still share a grid.
+-- Coin icons, same rules as the backpack: skip a denomination that is zero.
 local function LootMoneyText(copper)
 	copper = math.floor(tonumber(copper) or 0)
 	if copper <= 0 then
-		return "|cff9aa0a6--------|r"
+		return "|cff9aa0a6----|r"
+	end
+	if GetCoinTextureString then
+		local ok, text = pcall(GetCoinTextureString, copper, 14)
+		if ok and type(text) == "string" and text ~= "" then return text end
 	end
 	local g = math.floor(copper / 10000)
 	local s = math.floor((copper % 10000) / 100)
 	local c = copper % 100
-	if g > 9999 then g = 9999 end
-	return string.format(
-		"|cffffd100%4d|r|TInterface\\MoneyFrame\\UI-GoldIcon:12:12:1:0|t|cffc0c0c0%02d|r|TInterface\\MoneyFrame\\UI-SilverIcon:12:12:1:0|t|cffc8602e%02d|r|TInterface\\MoneyFrame\\UI-CopperIcon:12:12:1:0|t",
-		g, s, c
-	)
+	local bits = {}
+	if g > 0 then
+		bits[#bits + 1] = string.format("|cffffd100%d|r|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t", g)
+	end
+	if s > 0 or (g > 0 and c > 0) then
+		bits[#bits + 1] = string.format("|cffc7c7cf%d|r|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t", s)
+	end
+	if c > 0 or #bits == 0 then
+		bits[#bits + 1] = string.format("|cffc8602e%d|r|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t", c)
+	end
+	return table.concat(bits, " ")
 end
 
 local function FilterLootStackTotal(_, _event, msg, ...)
 	EnsureDB()
 	if not db.lootStackTotal then return false end
 	if type(msg) ~= "string" then return false end
-	if msg:find(CHAT_MARK, 1, true) or msg:find("%(%d+%s+total%)") then return false end
+	-- "(12 total)" is Loot Stack Total's tag. Still add bags / vend / ah under it.
+	if msg:find(CHAT_MARK, 1, true) then return false end
 	local itemId = tonumber(msg:match("|Hitem:(%d+)"))
 	if not itemId then return false end
 	local maxStack = LootItemMaxStack(itemId)
