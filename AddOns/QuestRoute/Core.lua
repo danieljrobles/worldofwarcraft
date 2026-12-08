@@ -2515,7 +2515,7 @@ local function BuildRouteQuestie()
 				elseif QuestRouteFlight.Distance then
 					row.fromYouYards = QuestRouteFlight.Distance(playerWorld, row.world)
 				end
-			elseif SafeNumber(row.rawDist) then
+			elseif not row.far and SafeNumber(row.rawDist) and SafeNumber(row.rawDist) < 400000 then
 				row.fromYouYards = SafeNumber(row.rawDist)
 			end
 		end
@@ -2878,27 +2878,111 @@ local COL = {
 	questLeft = 34,
 	pad = 6,
 	gap = 4,
+	-- Bagsmith's modern skin: warm charcoal, gold accent, quiet chips.
+	bg = { 0.10, 0.095, 0.08, 0.985 },
+	edge = { 0.36, 0.33, 0.28, 1 },
+	text = { 0.84, 0.83, 0.79 },
+	muted = { 0.56, 0.55, 0.51 },
+	heading = { 0.93, 0.91, 0.88 },
+	accent = { 0.98, 0.78, 0.46 },
+	line = { 0.23, 0.22, 0.20, 1 },
+	chip = { 0.15, 0.145, 0.13, 1 },
 }
 
--- Brand controls. Not new chunk locals: Core.lua is at the 200-local cap.
--- Dark green fill, green edge, cyan hover. Never the red Blizzard close button.
+-- Not new chunk locals: Core.lua is at the 200-local cap.
+-- Chip fill, hairline edge, gold hover. Never the red Blizzard close button.
 function COL.HoverMark(b, on)
-	if not b then return end
-	if b.roundEdge then
-		local r, g, bv, a = 0.45, 0.78, 0.62, 0.95
-		if on then r, g, bv, a = 0.55, 0.85, 1, 1 end
-		for i = 1, #b.roundEdge do b.roundEdge[i]:SetVertexColor(r, g, bv, a) end
-		if b.label then b.label:SetTextColor(on and 0.85 or 0.72, on and 0.97 or 0.93, on and 1 or 0.82) end
-		return
+	if not b or not b.SetBackdropBorderColor then return end
+	local e = on and COL.accent or COL.line
+	local ink = on and COL.accent or COL.text
+	b:SetBackdropBorderColor(e[1], e[2], e[3], 1)
+	if b.label then b.label:SetTextColor(ink[1], ink[2], ink[3]) end
+end
+
+function COL.SkinWindow(frame, alpha)
+	if not frame or not frame.SetBackdrop then return end
+	local a = alpha
+	if a == nil then a = COL.bg[4] end
+	frame:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 14,
+		insets = { left = 3, right = 3, top = 3, bottom = 3 },
+	})
+	frame:SetBackdropColor(COL.bg[1], COL.bg[2], COL.bg[3], a)
+	frame:SetBackdropBorderColor(COL.edge[1], COL.edge[2], COL.edge[3], a > 0 and 1 or 0)
+	if frame.roundSolid then frame.roundSolid:Hide() end
+end
+
+function COL.BringUp(frame)
+	if not frame then return end
+	if frame.SetToplevel then frame:SetToplevel(true) end
+	if frame.Raise then frame:Raise() end
+end
+
+function COL.Chip(frame)
+	if not frame then return end
+	local c, e = COL.chip, COL.line
+	COL.Round(frame, c[1], c[2], c[3], 1, e[1], e[2], e[3], 1, 0)
+	if frame.label then frame.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3]) end
+end
+
+function COL.RememberRow(parent, row, text)
+	parent.searchRows = parent.searchRows or {}
+	row.search = text or ""
+	parent.searchRows[#parent.searchRows + 1] = row
+end
+
+-- A settings heading with a hairline under it. Returns the next y.
+function COL.SettingHead(parent, y, text)
+	local row = CreateFrame("Frame", nil, parent)
+	row:SetPoint("TOPLEFT", 2, y)
+	row:SetPoint("RIGHT", parent, "RIGHT", -2, 0)
+	row:SetHeight(26)
+	row.kind = "head"
+	local fs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	fs:SetPoint("TOPLEFT", 0, -2)
+	fs:SetText(text)
+	fs:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
+	local line = row:CreateTexture(nil, "ARTWORK")
+	line:SetHeight(1)
+	line:SetPoint("BOTTOMLEFT", 0, 2)
+	line:SetPoint("BOTTOMRIGHT", 0, 2)
+	line:SetColorTexture(COL.line[1], COL.line[2], COL.line[3], 1)
+	COL.RememberRow(parent, row, text)
+	return y - 30
+end
+
+-- Name on the left, checkbox on the right, muted note under the name.
+-- Returns the checkbox and the next y.
+function COL.SettingCheck(parent, y, label, help)
+	local row = CreateFrame("Frame", nil, parent)
+	row:SetPoint("TOPLEFT", 2, y)
+	row:SetPoint("RIGHT", parent, "RIGHT", -2, 0)
+	row.kind = "check"
+	local name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	name:SetPoint("TOPLEFT", 0, -2)
+	name:SetText(label or "")
+	name:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
+	local box = COL.Check(row)
+	box:SetPoint("TOPRIGHT", -2, -2)
+	box:SetHitRectInsets(-260, -2, -4, -8)
+	local used = 28
+	if type(help) == "string" and help ~= "" then
+		local sub = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		sub:SetPoint("TOPLEFT", 0, -16)
+		sub:SetPoint("RIGHT", box, "LEFT", -14, 0)
+		sub:SetJustifyH("LEFT")
+		sub:SetWordWrap(true)
+		sub:SetText(help)
+		sub:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+		local h = sub:GetStringHeight() or 12
+		if h < 12 then h = 12 end
+		used = 18 + h + 10
 	end
-	if not b.SetBackdropBorderColor then return end
-	if on then
-		b:SetBackdropBorderColor(0.55, 0.85, 1, 1)
-		if b.label then b.label:SetTextColor(0.85, 0.97, 1) end
-	else
-		b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-		if b.label then b.label:SetTextColor(0.72, 0.93, 0.82) end
-	end
+	row:SetHeight(used)
+	COL.RememberRow(parent, row, (label or "") .. " " .. (help or ""))
+	return box, y - used - 2
 end
 
 -- Fill + continuous 1px border. Uses WHITE8X8 backdrop so corners meet.
@@ -2980,13 +3064,13 @@ function COL.Check(parent)
 	end
 	function b:Paint()
 		if self.checked then
-			self.edge:SetVertexColor(0.45, 0.78, 0.66, 1)
-			self.bg:SetVertexColor(0.18, 0.42, 0.34, 1)
-			self.mark:SetVertexColor(0.94, 1, 0.98, 1)
+			self.edge:SetVertexColor(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+			self.bg:SetVertexColor(0.29, 0.24, 0.16, 1)
+			self.mark:SetVertexColor(0.98, 0.95, 0.88, 1)
 			self.mark:Show()
 		else
-			self.edge:SetVertexColor(0.28, 0.40, 0.48, 0.95)
-			self.bg:SetVertexColor(0.05, 0.08, 0.11, 1)
+			self.edge:SetVertexColor(COL.line[1], COL.line[2], COL.line[3], 1)
+			self.bg:SetVertexColor(COL.bg[1], COL.bg[2], COL.bg[3], 1)
 			self.mark:Hide()
 		end
 	end
@@ -3001,7 +3085,9 @@ function COL.Check(parent)
 			rawSet(self, event, handler)
 		end
 	end
-	b:HookScript("OnEnter", function(self) self.edge:SetVertexColor(0.55, 0.85, 1, 1) end)
+	b:HookScript("OnEnter", function(self)
+		self.edge:SetVertexColor(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+	end)
 	b:HookScript("OnLeave", function(self) self:Paint() end)
 	b:SetChecked(false)
 	return b
@@ -3027,7 +3113,7 @@ function COL.Menu(owner)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	COL.Round(m, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1, 6)
+	COL.SkinWindow(m, 0.98)
 	m.rows = {}
 	m.items = {}
 	m.owner = owner
@@ -3049,25 +3135,25 @@ function COL.Menu(owner)
 				row:SetHeight(22)
 				local bg = row:CreateTexture(nil, "BACKGROUND")
 				bg:SetAllPoints()
-				bg:SetColorTexture(0.05, 0.07, 0.11, 0)
+				bg:SetColorTexture(COL.bg[1], COL.bg[2], COL.bg[3], 0)
 				row.bg = bg
 				local ic = row:CreateFontString(nil, "OVERLAY")
 				ic:SetPoint("LEFT", 8, 0)
 				row.icon = ic
 				local lab = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 				lab:SetPoint("LEFT", 12, 0)
-				lab:SetTextColor(0.86, 0.93, 0.96)
+				lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 				row.lab = lab
 				local line = self:CreateTexture(nil, "ARTWORK")
 				line:SetHeight(1)
-				line:SetColorTexture(0.25, 0.45, 0.58, 0.85)
+				line:SetColorTexture(COL.line[1], COL.line[2], COL.line[3], 1)
 				line:Hide()
 				row.line = line
 				row:SetScript("OnEnter", function(self)
-					self.bg:SetColorTexture(0.12, 0.22, 0.30, 1)
+					self.bg:SetColorTexture(0.21, 0.19, 0.15, 1)
 				end)
 				row:SetScript("OnLeave", function(self)
-					self.bg:SetColorTexture(0.05, 0.07, 0.11, 0)
+					self.bg:SetColorTexture(COL.bg[1], COL.bg[2], COL.bg[3], 0)
 				end)
 				self.rows[i] = row
 			end
@@ -3086,7 +3172,7 @@ function COL.Menu(owner)
 			row.lab:SetText(item.text)
 			row.lab:ClearAllPoints()
 			if item.icon and SetIcon(row.icon, item.icon, 13) then
-				row.icon:SetTextColor(0.55, 0.85, 1)
+				row.icon:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 				row.icon:Show()
 				row.lab:SetPoint("LEFT", 30, 0)
 			else
@@ -3122,12 +3208,12 @@ function COL.Drop(parent)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	COL.Round(b, 0.06, 0.09, 0.12, 1, 0.28, 0.42, 0.50, 0.9, 5)
+	COL.Chip(b)
 	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	lab:SetPoint("LEFT", 8, 0)
 	lab:SetPoint("RIGHT", -16, 0)
 	lab:SetJustifyH("LEFT")
-	lab:SetTextColor(0.86, 0.91, 0.94)
+	lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	b.value = lab
 	-- Pixel caret. A font "v" sits too heavy in this row.
 	local caret = {
@@ -3140,7 +3226,7 @@ function COL.Drop(parent)
 		local t = b:CreateTexture(nil, "OVERLAY")
 		t:SetSize(caret[i][1], 1)
 		t:SetPoint("RIGHT", -7, caret[i][3])
-		t:SetColorTexture(0.55, 0.78, 0.88, 0.95)
+		t:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 0.9)
 	end
 	b.menu = COL.Menu(b)
 	function b:SetValue(text)
@@ -3169,10 +3255,10 @@ function COL.Drop(parent)
 		end
 	end)
 	b:SetScript("OnEnter", function(self)
-		COL.RoundColors(self, 0.08, 0.12, 0.16, 1, 0.45, 0.72, 0.88, 1)
+		COL.HoverMark(self, true)
 	end)
 	b:SetScript("OnLeave", function(self)
-		COL.RoundColors(self, 0.06, 0.09, 0.12, 1, 0.28, 0.42, 0.50, 0.9)
+		COL.Chip(self)
 	end)
 	return b
 end
@@ -3187,19 +3273,16 @@ function COL.MarkButton(parent, glyph)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	COL.Round(b, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 5)
+	COL.Chip(b)
 	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	lab:SetPoint("CENTER", 0, 1)
 	lab:SetText(glyph or "x")
-	lab:SetTextColor(0.72, 0.93, 0.82)
+	lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	b.label = lab
 	b:SetFontString(lab)
 	local hi = b:CreateTexture(nil, "HIGHLIGHT")
 	hi:SetAllPoints()
-	hi:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\round")
-	hi:SetVertexColor(0.45, 0.82, 0.62, 0.16)
+	hi:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 0.12)
 	b:SetScript("OnEnter", function(self) COL.HoverMark(self, true) end)
 	b:SetScript("OnLeave", function(self) COL.HoverMark(self, false) end)
 	return b
@@ -3225,19 +3308,16 @@ function COL.SecureHideButton(parent, glyph)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	COL.Round(b, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 5)
+	COL.Chip(b)
 	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	lab:SetPoint("CENTER", 0, 1)
 	lab:SetText(glyph or "x")
-	lab:SetTextColor(0.72, 0.93, 0.82)
+	lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	b.label = lab
 	b:SetFontString(lab)
 	local hi = b:CreateTexture(nil, "HIGHLIGHT")
 	hi:SetAllPoints()
-	hi:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\round")
-	hi:SetVertexColor(0.45, 0.82, 0.62, 0.16)
+	hi:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 0.12)
 	b:SetScript("OnEnter", function(self) COL.HoverMark(self, true) end)
 	b:SetScript("OnLeave", function(self) COL.HoverMark(self, false) end)
 	if b.SetFrameRef then
@@ -3290,20 +3370,17 @@ function COL.PanelButton(parent)
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	b:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	b:SetBackdropBorderColor(0.45, 0.78, 0.62, 0.95)
-	COL.Round(b, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95, 5)
+	COL.Chip(b)
 	local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	lab:SetPoint("CENTER", 0, 0)
-	lab:SetTextColor(0.78, 0.93, 0.86)
+	lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	b.label = lab
 	b:SetFontString(lab)
 	b:SetNormalFontObject(GameFontHighlightSmall)
 	b:SetDisabledFontObject(GameFontDisableSmall)
 	local hi = b:CreateTexture(nil, "HIGHLIGHT")
 	hi:SetAllPoints()
-	hi:SetTexture("Interface\\AddOns\\QuestRoute\\Media\\round")
-	hi:SetVertexColor(0.45, 0.82, 0.62, 0.14)
+	hi:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 0.12)
 	b:SetScript("OnEnter", function(self)
 		if self:IsEnabled() then COL.HoverMark(self, true) end
 	end)
@@ -3311,10 +3388,11 @@ function COL.PanelButton(parent)
 		if self:IsEnabled() then COL.HoverMark(self, false) end
 	end)
 	b:SetScript("OnDisable", function(self)
-		COL.RoundColors(self, 0.07, 0.11, 0.10, 0.75, 0.22, 0.36, 0.30, 0.7)
+		COL.RoundColors(self, 0.10, 0.095, 0.08, 0.55, 0.18, 0.17, 0.15, 0.6)
+		if self.label then self.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3]) end
 	end)
 	b:SetScript("OnEnable", function(self)
-		COL.RoundColors(self, 0.08, 0.20, 0.16, 0.96, 0.45, 0.78, 0.62, 0.95)
+		COL.Chip(self)
 	end)
 	return b
 end
@@ -3445,7 +3523,7 @@ local function LayoutColumns()
 		local fs = ui.headerLabels[def.key]
 		if not fs then
 			fs = ui.header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-			fs:SetTextColor(0.55, 0.7, 0.85)
+			fs:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
 			ui.headerLabels[def.key] = fs
 		end
 		byKey[def.key] = fs
@@ -3642,11 +3720,11 @@ local function PaintRow(btn, index, row)
 		cells.prio.label:SetFontObject(GameFontHighlightSmall)
 		cells.prio.label:SetText("+")
 		if prio then
-			cells.prio.label:SetTextColor(0.85, 0.97, 1)
-			cells.prio.bg:SetColorTexture(0.08, 0.32, 0.22, 0.95)
+			cells.prio.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+			cells.prio.bg:SetColorTexture(0.29, 0.24, 0.16, 0.95)
 		else
-			cells.prio.label:SetTextColor(0.72, 0.93, 0.82)
-			cells.prio.bg:SetColorTexture(0.08, 0.20, 0.16, 0.9)
+			cells.prio.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+			cells.prio.bg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.9)
 		end
 		cells.prio.btn.row = row
 		if cells.prio.down and cells.prio.downLabel and cells.prio.downBg then
@@ -3654,12 +3732,12 @@ local function PaintRow(btn, index, row)
 			cells.prio.downLabel:SetFontObject(GameFontHighlightSmall)
 			cells.prio.downLabel:SetText("-")
 			if prio then
-				cells.prio.downLabel:SetTextColor(0.85, 0.97, 1)
-				cells.prio.downBg:SetColorTexture(0.08, 0.32, 0.22, 0.95)
+				cells.prio.downLabel:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+				cells.prio.downBg:SetColorTexture(0.29, 0.24, 0.16, 0.95)
 				cells.prio.down:SetAlpha(1)
 			else
-				cells.prio.downLabel:SetTextColor(0.45, 0.62, 0.54)
-				cells.prio.downBg:SetColorTexture(0.08, 0.20, 0.16, 0.55)
+				cells.prio.downLabel:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+				cells.prio.downBg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.55)
 				cells.prio.down:SetAlpha(0.7)
 			end
 		end
@@ -3671,8 +3749,8 @@ local function PaintRow(btn, index, row)
 			cells.hard.label:SetTextColor(1, 0.45, 0.35)
 			cells.hard.bg:SetColorTexture(0.45, 0.12, 0.08, 0.95)
 		else
-			cells.hard.label:SetTextColor(0.45, 0.5, 0.55)
-			cells.hard.bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+			cells.hard.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+			cells.hard.bg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.7)
 		end
 		cells.hard.btn.row = row
 	end
@@ -3683,8 +3761,8 @@ local function PaintRow(btn, index, row)
 			cells.skip.label:SetTextColor(0.85, 0.75, 0.35)
 			cells.skip.bg:SetColorTexture(0.35, 0.28, 0.08, 0.95)
 		else
-			cells.skip.label:SetTextColor(0.45, 0.5, 0.55)
-			cells.skip.bg:SetColorTexture(0.12, 0.14, 0.18, 0.7)
+			cells.skip.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+			cells.skip.bg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.7)
 		end
 		cells.skip.btn.row = row
 	end
@@ -3694,26 +3772,24 @@ local function PaintRow(btn, index, row)
 			cells.map.label:SetText("M")
 		end
 		if row.spawn then
-			cells.map.label:SetTextColor(0.72, 0.93, 0.82)
-			cells.map.bg:SetColorTexture(0.08, 0.20, 0.16, 0.95)
+			cells.map.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+			cells.map.bg:SetColorTexture(0.29, 0.24, 0.16, 0.95)
 		else
-			cells.map.label:SetTextColor(0.4, 0.5, 0.46)
-			cells.map.bg:SetColorTexture(0.08, 0.14, 0.12, 0.6)
+			cells.map.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+			cells.map.bg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.55)
 		end
 	end
 
 	local pinned = arrowManual and row.id and lastArrowQuestId and row.id == lastArrowQuestId
 	local onTask = combatFocus.questId and row.id == combatFocus.questId
 	if onTask then
-		-- Cyan = you're fighting this quest's mobs right now
-		btn.bg:SetColorTexture(0.08, 0.28, 0.32, 0.95)
-		btn.quest:SetTextColor(0.55, 1, 0.85)
+		btn.bg:SetColorTexture(0.28, 0.22, 0.12, 0.95)
+		btn.quest:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 	elseif pinned then
-		-- Amber = manual pin (overrides or soft-overrides auto #1)
 		btn.bg:SetColorTexture(0.32, 0.22, 0.08, 0.95)
 	elseif prio then
-		btn.bg:SetColorTexture(0.08, 0.22, 0.16, 0.9)
-		btn.quest:SetTextColor(0.85, 1, 0.92)
+		btn.bg:SetColorTexture(0.22, 0.18, 0.12, 0.95)
+		btn.quest:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
 	elseif mark == "hard" then
 		btn.bg:SetColorTexture(0.22, 0.08, 0.08, 0.85)
 		btn.quest:SetTextColor(0.75, 0.55, 0.5)
@@ -3721,11 +3797,11 @@ local function PaintRow(btn, index, row)
 		btn.bg:SetColorTexture(0.18, 0.16, 0.08, 0.85)
 		btn.quest:SetTextColor(0.7, 0.65, 0.45)
 	elseif index == 1 then
-		btn.bg:SetColorTexture(0.12, 0.26, 0.20, 0.9)
-		btn.quest:SetTextColor(1, 1, 1)
+		btn.bg:SetColorTexture(0.23, 0.20, 0.14, 0.95)
+		btn.quest:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
 	else
-		btn.bg:SetColorTexture(0.09, 0.11, 0.15, index % 2 == 0 and 0.65 or 0.4)
-		btn.quest:SetTextColor(1, 1, 1)
+		btn.bg:SetColorTexture(0.12, 0.115, 0.10, index % 2 == 0 and 0.72 or 0.4)
+		btn.quest:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	end
 end
 
@@ -3768,15 +3844,7 @@ local function BuildHardDialog()
 	local f = CreateFrame("Frame", "QuestRouteHardDialog", UIParent, "BackdropTemplate")
 	f:SetSize(420, 210)
 	f:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	f:SetBackdropColor(0.05, 0.07, 0.11, 0.98)
-	f:SetBackdropBorderColor(0.35, 0.65, 0.85, 1)
-	COL.Round(f, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1, 8)
+	COL.SkinWindow(f)
 	f:SetFrameStrata("DIALOG")
 	f:SetFrameLevel(250)
 	f:SetClampedToScreen(true)
@@ -3785,7 +3853,7 @@ local function BuildHardDialog()
 
 	local brand = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	brand:SetPoint("TOPLEFT", 16, -12)
-	brand:SetTextColor(0.49, 0.78, 1)
+	brand:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 	brand:SetText("Quest Route")
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -3989,7 +4057,7 @@ local function StylePauseButton(btn, wpOn)
 			local t = btn:CreateTexture(nil, "OVERLAY")
 			t:SetSize(w, h)
 			t:SetPoint("CENTER", x, y)
-			t:SetColorTexture(0.72, 0.93, 0.82, 1)
+			t:SetColorTexture(COL.text[1], COL.text[2], COL.text[3], 1)
 			return t
 		end
 		btn.pauseA = Mark(3, 10, -3, 0)
@@ -4030,7 +4098,7 @@ UpdatePinChrome = function()
 	end
 	StylePauseButton(ui.arrowBtn, wpOn)
 	if ui.optsBtn and ui.optsBtn.label and SetIcon(ui.optsBtn.label, "cog", 14) then
-		ui.optsBtn.label:SetTextColor(0.72, 0.93, 0.82)
+		ui.optsBtn.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	end
 	if ui.autoBtn then
 		ui.autoBtn:SetEnabled(wpOn and arrowManual and true or false)
@@ -4223,9 +4291,21 @@ local function RefreshUI(mode)
 	end
 	local markNote = shelved > 0 and string.format(" · %d shelved", shelved) or ""
 	ui.sub:SetText(string.format("%s · %d quests · %s%s%s", tostring(mode or "route"), #lastRoute, chainNote, pinNote, markNote))
+	if COL.Table and COL.Table.Active and COL.Table.Active() then
+		local grouped = "one list"
+		if db.tableGroup == "area" then grouped = "by area"
+		elseif db.tableGroup == "level" then grouped = "by level"
+		end
+		ui.sub:SetText(string.format("table · %d quests · %s · %s %s", #lastRoute, grouped, db.tableSort or "level", db.tableDir or "asc"))
+	end
 	if ui.PaintRank then ui.PaintRank() end
+	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
 	for i = 1, MAX_ROWS do
-		PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
+		if tableOn then
+			if ui.rows[i] then ui.rows[i]:Hide() end
+		else
+			PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
+		end
 	end
 	local height = 66 + HEADER_H + (n * ROW_H) + 36
 	ui:Show()
@@ -4249,8 +4329,8 @@ local function SetTopN(n, quiet)
 	return db.topN
 end
 
-local SETTINGS_W = 260
-local SETTINGS_H = 560
+local SETTINGS_W = 468
+local SETTINGS_H = 640
 
 --- Place options beside/above/below the route window using free screen space.
 local function PlaceSettingsPanel(anchor)
@@ -4300,9 +4380,27 @@ local function ToggleSettings()
 	if not settingsUI then return end
 	local show = not settingsUI:IsShown()
 	if show then
-		PlaceSettingsPanel(ui)
+		if not db.settingsPoint then
+			PlaceSettingsPanel(ui)
+		else
+			local p = db.settingsPoint
+			settingsUI:ClearAllPoints()
+			settingsUI:SetPoint(p[1] or "TOPLEFT", UIParent, p[2] or "TOPLEFT", p[3] or 80, p[4] or -80)
+		end
 		settingsUI:Show()
-		settingsUI:Raise()
+		COL.BringUp(settingsUI)
+		if not db.settingsPoint then
+			local left, top = settingsUI:GetLeft(), settingsUI:GetTop()
+			if left and top then
+				db.settingsPoint = {
+					"TOPLEFT", "TOPLEFT",
+					left - (UIParent:GetLeft() or 0),
+					top - (UIParent:GetTop() or 0),
+				}
+				settingsUI:ClearAllPoints()
+				settingsUI:SetPoint("TOPLEFT", UIParent, "TOPLEFT", db.settingsPoint[3], db.settingsPoint[4])
+			end
+		end
 	else
 		settingsUI:Hide()
 	end
@@ -4800,16 +4898,10 @@ local function BuildDetailPanel()
 	-- Parent UIParent so we are never clipped by the list frame
 	local d = CreateFrame("Frame", "QuestRouteDetails", UIParent, "BackdropTemplate")
 	d:SetSize(380, 520)
-	d:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	d:SetBackdropColor(0.05, 0.07, 0.11, 0.98)
-	d:SetBackdropBorderColor(0.35, 0.65, 0.85, 1)
-	COL.Round(d, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1, 8)
+	COL.SkinWindow(d)
 	d:SetFrameStrata("DIALOG")
+	d:SetToplevel(true)
+	d:HookScript("OnMouseDown", function(self) COL.BringUp(self) end)
 	d:SetFrameLevel(200)
 	d:SetClampedToScreen(true)
 	d:EnableMouse(true)
@@ -4820,9 +4912,9 @@ local function BuildDetailPanel()
 		EnsureDB()
 		local on = db.detailPanelBg ~= false
 		if on then
-			COL.RoundColors(self, 0.05, 0.07, 0.11, 0.98, 0.35, 0.65, 0.85, 1)
+			COL.SkinWindow(self, 0.985)
 		else
-			COL.RoundColors(self, 0.05, 0.07, 0.11, 0, 0.35, 0.65, 0.85, 0)
+			COL.SkinWindow(self, 0)
 		end
 	end
 	d:ApplyBg()
@@ -4836,7 +4928,7 @@ local function BuildDetailPanel()
 	title:SetPoint("TOPLEFT", 14, -12)
 	title:SetPoint("RIGHT", -28, 0)
 	title:SetJustifyH("LEFT")
-	title:SetTextColor(0.55, 0.85, 1)
+	title:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
 	d.title = title
 
 	local sub = d:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -4865,8 +4957,8 @@ local function BuildDetailPanel()
 
 	local whLabel = d:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	whLabel:SetPoint("BOTTOMLEFT", 14, 102)
-	whLabel:SetTextColor(0.55, 0.7, 0.85)
-	whLabel:SetText("Wowhead Forever (select + Ctrl+C)")
+	whLabel:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	whLabel:SetText("Wowhead")
 
 	local urlBox = CreateFrame("EditBox", nil, d, "InputBoxTemplate")
 	urlBox:SetPoint("BOTTOMLEFT", 14, 78)
@@ -4888,7 +4980,7 @@ local function BuildDetailPanel()
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Open map", 1, 1, 1)
 		GameTooltip:AddLine("Opens the zone map and pins the objective when Questie has a location.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("If this step has no world pin (item to find, etc.), chat explains what to get instead.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("If this step has no world pin (item to find, etc.), chat explains what to get instead.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -5024,9 +5116,6 @@ local function FillQuestDetails(d, row, skipAsync)
 		if diff.reason then
 			DetailAddKV(d, "Why", diff.reason, toneR, toneG, toneB)
 		end
-		if diff.eliteNpc or diff.eliteQuest then
-			DetailAddFull(d, "Tip: mark Hard if you want it shelved until you’re stronger.", 0.7, 0.75, 0.8)
-		end
 	end
 
 	DetailAddSpacer(d, 10)
@@ -5038,7 +5127,6 @@ local function FillQuestDetails(d, row, skipAsync)
 	if row.targetName and not row.turnIn then
 		DetailAddKV(d, "Nearest", row.targetName)
 	end
-	DetailAddFull(d, "Press Map to open the zone and pin the objective (avoids ! clutter).", 0.55, 0.7, 0.85)
 
 	local fromYou
 	if QuestRouteFlight and row.world then
@@ -5113,7 +5201,7 @@ local function FillQuestDetails(d, row, skipAsync)
 	else
 		DetailAddKV(d, "Travel", DistText(row))
 	end
-	if row.fromYouYards then
+	if row.fromYouYards and not row.far and row.fromYouYards < 400000 then
 		DetailAddKV(d, "From you", YardsText(row.fromYouYards) .. " yd", 0.55, 0.95, 0.75)
 	end
 	if row.legIndex and row.legIndex > 1 and row.dist then
@@ -5155,9 +5243,6 @@ local function FillQuestDetails(d, row, skipAsync)
 		DetailAddKV(d, "Starts", info.starter)
 		DetailAddKV(d, "Ends", info.finisher)
 	end
-
-	DetailAddSpacer(d, 8)
-	DetailAddFull(d, "Hover the item name for a tooltip. Wowhead URL is below.", 0.55, 0.6, 0.65)
 
 	d.content:SetWidth(DETAIL_INNER_W)
 	d.content:SetHeight(math.max((d._y or 0) + 8, 200))
@@ -5245,43 +5330,84 @@ end
 
 BuildSettings = function(parent)
 	if settingsUI then return settingsUI end
-	local s = CreateFrame("Frame", "QuestRouteSettings", parent, "BackdropTemplate")
+	local s = CreateFrame("Frame", "QuestRouteSettings", UIParent, "BackdropTemplate")
 	s:SetSize(SETTINGS_W, SETTINGS_H)
-	s:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 10,
-		insets = { left = 2, right = 2, top = 2, bottom = 2 },
-	})
-	s:SetBackdropColor(0.06, 0.08, 0.12, 0.97)
-	s:SetBackdropBorderColor(0.35, 0.65, 0.85, 0.95)
-	COL.Round(s, 0.05, 0.07, 0.11, 0.97, 0.35, 0.65, 0.85, 0.95, 8)
-	local title = s:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-	title:SetPoint("TOPLEFT", 14, -12)
-	title:SetText("Settings")
-	title:SetTextColor(0.55, 0.85, 1)
+	s:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+	COL.SkinWindow(s, 0.985)
 	s:SetFrameStrata("DIALOG")
+	s:SetToplevel(true)
+	s:SetMovable(true)
 	s:SetClampedToScreen(true)
 	s:EnableMouse(true)
 	s:Hide()
+	s:SetScript("OnMouseDown", function(self) COL.BringUp(self) end)
+	local drag = CreateFrame("Frame", nil, s)
+	drag:SetPoint("TOPLEFT", 0, 0)
+	drag:SetPoint("TOPRIGHT", 0, 0)
+	drag:SetHeight(36)
+	drag:EnableMouse(true)
+	drag:RegisterForDrag("LeftButton")
+	drag:SetScript("OnDragStart", function() s:StartMoving() end)
+	drag:SetScript("OnDragStop", function()
+		s:StopMovingOrSizing()
+		local point, _, rel, x, y = s:GetPoint(1)
+		if point then
+			EnsureDB()
+			local left, top = s:GetLeft(), s:GetTop()
+			if left and top then
+				db.settingsPoint = {
+					"TOPLEFT", "TOPLEFT",
+					left - (UIParent:GetLeft() or 0),
+					top - (UIParent:GetTop() or 0),
+				}
+			else
+				db.settingsPoint = { point, rel or "CENTER", x or 0, y or 0 }
+			end
+		end
+	end)
+	local title = s:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	title:SetPoint("TOPLEFT", 16, -12)
+	title:SetText("Settings")
+	title:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 
 	local close = COL.MarkButton(s, "x")
 	close:SetPoint("TOPRIGHT", -6, -6)
-	close:SetFrameLevel((s:GetFrameLevel() or 1) + 10)
+	close:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
 	close:SetScript("OnClick", function()
 		s:Hide()
 	end)
+	local searchOk, search = pcall(CreateFrame, "EditBox", "QuestRouteSettingsSearch", s, "SearchBoxTemplate")
+	if not searchOk or not search then
+		search = CreateFrame("EditBox", nil, s, "BackdropTemplate")
+		search:SetAutoFocus(false)
+		search:SetFontObject(GameFontHighlightSmall)
+		search:SetTextInsets(8, 8, 0, 0)
+		COL.Chip(search)
+	end
+	search:SetSize(180, 20)
+	search:SetPoint("RIGHT", close, "LEFT", -8, 0)
+	search:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
+	if search.Instructions then search.Instructions:SetText("Search") end
+	title:SetPoint("RIGHT", search, "LEFT", -12, 0)
+	title:SetJustifyH("LEFT")
+	search:SetScript("OnEscapePressed", function(box)
+		box:SetText("")
+		box:ClearFocus()
+	end)
+	search:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
+	search:SetScript("OnTextChanged", function(box)
+		if SearchBoxTemplate_OnTextChanged then pcall(SearchBoxTemplate_OnTextChanged, box) end
+		if s.ApplySearch then s:ApplySearch(box:GetText()) end
+	end)
+	s.search = search
 
 	local function MakePage()
 		local p = CreateFrame("Frame", nil, s)
-		p:SetPoint("TOPLEFT", 8, -78)
-		p:SetPoint("BOTTOMRIGHT", -8, 8)
+		p:SetPoint("TOPLEFT", 140, -36)
+		p:SetPoint("BOTTOMRIGHT", -12, 10)
 		p:SetFrameLevel((s:GetFrameLevel() or 1) + 6)
 		p:EnableMouse(true)
 		p:Hide()
-		local bg = p:CreateTexture(nil, "BACKGROUND")
-		bg:SetAllPoints()
-		bg:SetColorTexture(0.05, 0.07, 0.11, 1)
 		return p
 	end
 
@@ -5290,20 +5416,13 @@ BuildSettings = function(parent)
 	local about = MakePage()
 
 	-- --- Route: columns + pathing / waypoints ---
-	local y = -6
-	local routeHead = routePage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	routeHead:SetPoint("TOPLEFT", 4, y)
-	routeHead:SetTextColor(0.55, 0.85, 1)
-	routeHead:SetText("Columns")
-	y = y - 20
+	local y = -4
+	y = COL.SettingHead(routePage, y, "Columns")
 
 	for _, def in ipairs(COL_DEFS) do
-		local cb = COL.Check(routePage)
-		cb:SetPoint("TOPLEFT", 4, y)
+		local cb
+		cb, y = COL.SettingCheck(routePage, y, def.label)
 		cb:SetChecked(ColVisible(def.key))
-		local label = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		label:SetPoint("LEFT", cb, "RIGHT", 6, 0)
-		label:SetText(def.label)
 		cb:SetScript("OnClick", function(self)
 			EnsureDB()
 			db.cols[def.key] = self:GetChecked() and true or false
@@ -5312,22 +5431,13 @@ BuildSettings = function(parent)
 				RefreshUI("questie")
 			end
 		end)
-		y = y - 20
 	end
 
-	y = y - 6
-	local pathHead = routePage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	pathHead:SetPoint("TOPLEFT", 4, y)
-	pathHead:SetTextColor(0.55, 0.85, 1)
-	pathHead:SetText("Pathing")
-	y = y - 22
+	y = COL.SettingHead(routePage, y - 8, "Pathing")
 
-	local chain = COL.Check(routePage)
-	chain:SetPoint("TOPLEFT", 4, y)
+	local chain
+	chain, y = COL.SettingCheck(routePage, y, "Chained path", "Nearby stops stay together, instead of ranking everything only from you.")
 	chain:SetChecked(db.chain ~= false)
-	local chainLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	chainLabel:SetPoint("LEFT", chain, "RIGHT", 6, 0)
-	chainLabel:SetText("Chained path")
 	chain:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.chain = self:GetChecked() and true or false
@@ -5342,13 +5452,9 @@ BuildSettings = function(parent)
 	chain:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.chain = chain
 
-	y = y - 22
-	local arrowCb = COL.Check(routePage)
-	arrowCb:SetPoint("TOPLEFT", 4, y)
+	local arrowCb
+	arrowCb, y = COL.SettingCheck(routePage, y, "TomTom waypoints", "Off leaves the arrow alone so you can do a side task.")
 	arrowCb:SetChecked(db.setArrow ~= false)
-	local arrowLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	arrowLabel:SetPoint("LEFT", arrowCb, "RIGHT", 6, 0)
-	arrowLabel:SetText("TomTom waypoints")
 	arrowCb:SetScript("OnClick", function(self)
 		SetWaypointsEnabled(self:GetChecked() and true or false, false)
 	end)
@@ -5362,13 +5468,9 @@ BuildSettings = function(parent)
 	arrowCb:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.arrowCb = arrowCb
 
-	y = y - 22
-	local pinSticky = COL.Check(routePage)
-	pinSticky:SetPoint("TOPLEFT", 4, y)
+	local pinSticky
+	pinSticky, y = COL.SettingCheck(routePage, y, "Pin overrides auto", "A row you pin keeps the arrow until you clear it or finish the quest.")
 	pinSticky:SetChecked(db.pinSticky ~= false)
-	local pinLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	pinLabel:SetPoint("LEFT", pinSticky, "RIGHT", 6, 0)
-	pinLabel:SetText("Pin overrides auto")
 	pinSticky:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.pinSticky = self:GetChecked() and true or false
@@ -5387,19 +5489,15 @@ BuildSettings = function(parent)
 		GameTooltip:SetText("Pin overrides auto", 1, 1, 1)
 		GameTooltip:AddLine("On: right-click a row and that destination sticks until you clear it or finish the quest.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Off: a row pick is temporary — the next quest update puts the arrow back on #1.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Clear a pin: right-click the amber row again, or press Auto.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Clear a pin: right-click the amber row again, or press Auto.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	pinSticky:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.pinSticky = pinSticky
 
-	y = y - 22
-	local detailBg = COL.Check(routePage)
-	detailBg:SetPoint("TOPLEFT", 4, y)
+	local detailBg
+	detailBg, y = COL.SettingCheck(routePage, y, "Details background", "Off leaves the quest text on the world, with no plate behind it.")
 	detailBg:SetChecked(db.detailPanelBg ~= false)
-	local detailBgLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	detailBgLabel:SetPoint("LEFT", detailBg, "RIGHT", 6, 0)
-	detailBgLabel:SetText("Details background")
 	detailBg:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.detailPanelBg = self:GetChecked() and true or false
@@ -5418,25 +5516,31 @@ BuildSettings = function(parent)
 	detailBg:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.detailBg = detailBg
 
-	y = y - 30
-	local topLabel = routePage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	topLabel:SetPoint("TOPLEFT", 4, y)
+	y = COL.SettingHead(routePage, y - 4, "List")
+	local rankRow = CreateFrame("Frame", nil, routePage)
+	rankRow:SetHeight(28)
+	rankRow.kind = "check"
+	rankRow:SetPoint("TOPLEFT", 2, y)
+	rankRow:SetPoint("RIGHT", routePage, "RIGHT", -2, 0)
+	COL.RememberRow(routePage, rankRow, "quests to rank list length")
+	local topLabel = rankRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	topLabel:SetPoint("LEFT", 0, 0)
 	topLabel:SetText("Quests to rank")
+	topLabel:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	local rankList = {}
 	for n = 1, TOP_N_MAX do rankList[n] = n end
-	local rankDrop = COL.Drop(routePage)
-	rankDrop:SetPoint("TOPLEFT", 4, y - 16)
+	local rankDrop = COL.Drop(rankRow)
+	rankDrop:SetPoint("RIGHT", -2, 0)
+	rankDrop:SetSize(72, 22)
 	rankDrop:SetChoices(rankList, ClampTopN(db.topN), function(n)
 		SetTopN(n, true)
 	end)
-	rankDrop:SetPoint("RIGHT", routePage, "RIGHT", -4, 0)
-	rankDrop:SetHeight(22)
 	rankDrop:SetScript("OnEnter", function(self)
-		COL.RoundColors(self, 0.08, 0.12, 0.16, 1, 0.45, 0.72, 0.88, 1)
+		COL.HoverMark(self, true)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("Quests to rank", 1, 1, 1)
 		GameTooltip:AddLine("How many quests appear in the ranked list (1–" .. tostring(TOP_N_MAX) .. "). Does not change Hard/Skip shelving.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("/route top <n>", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("/route top <n>", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	rankDrop:HookScript("OnLeave", function() GameTooltip:Hide() end)
@@ -5446,27 +5550,11 @@ BuildSettings = function(parent)
 	}
 
 	-- --- Extras: opt-in helpers (off by default) ---
-	local ey = -6
-	local extrasHead = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	extrasHead:SetPoint("TOPLEFT", 4, ey)
-	extrasHead:SetTextColor(0.55, 0.85, 1)
-	extrasHead:SetText("Optional")
-	ey = ey - 18
-	local extrasHint = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	extrasHint:SetPoint("TOPLEFT", 4, ey)
-	extrasHint:SetPoint("RIGHT", extrasPage, "RIGHT", -4, 0)
-	extrasHint:SetJustifyH("LEFT")
-	extrasHint:SetWordWrap(true)
-	extrasHint:SetTextColor(0.65, 0.7, 0.75)
-	extrasHint:SetText("Off by default. Turn on only what you want.")
-	ey = ey - 22
+	local ey = COL.SettingHead(extrasPage, -4, "Chat")
 
-	local lootTotal = COL.Check(extrasPage)
-	lootTotal:SetPoint("TOPLEFT", 4, ey)
+	local lootTotal
+	lootTotal, ey = COL.SettingCheck(extrasPage, ey, "Loot details", "Under a loot line: bags, bank, vendor, and auction value.")
 	lootTotal:SetChecked(db.lootStackTotal == true)
-	local lootLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	lootLabel:SetPoint("LEFT", lootTotal, "RIGHT", 6, 0)
-	lootLabel:SetText("chat: loot details")
 	lootTotal:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.lootStackTotal = self:GetChecked() and true or false
@@ -5478,19 +5566,15 @@ BuildSettings = function(parent)
 		GameTooltip:SetText("chat: loot details", 1, 1, 1)
 		GameTooltip:AddLine("When you loot stackable items (cloth, quest mats), chat shows bags, bank, vendor, and auction value under the loot line.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Auction uses Auctionator prices when available.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Off by default. Useful while farming quest reagents.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Off by default. Useful while farming quest reagents.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	lootTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.lootTotal = lootTotal
 
-	ey = ey - 22
-	local junkTotal = COL.Check(extrasPage)
-	junkTotal:SetPoint("TOPLEFT", 4, ey)
+	local junkTotal
+	junkTotal, ey = COL.SettingCheck(extrasPage, ey, "Junk vendor value", "The sell price of junk in your bags, above your gold.")
 	junkTotal:SetChecked(db.junkVendorTotal == true)
-	local junkLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	junkLabel:SetPoint("LEFT", junkTotal, "RIGHT", 6, 0)
-	junkLabel:SetText("chat: junk vendor value")
 	junkTotal:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.junkVendorTotal = self:GetChecked() and true or false
@@ -5503,19 +5587,15 @@ BuildSettings = function(parent)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("chat: junk vendor value", 1, 1, 1)
 		GameTooltip:AddLine("Sums the sell price of junk-marked bag items (grey trash / Peddler coins) and shows it above your bag gold.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Off by default. /route junk toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Off by default. /route junk toggles this.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	junkTotal:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.junkTotal = junkTotal
 
-	ey = ey - 22
-	local repStanding = COL.Check(extrasPage)
-	repStanding:SetPoint("TOPLEFT", 4, ey)
+	local repStanding
+	repStanding, ey = COL.SettingCheck(extrasPage, ey, "Reputation details", "Standing and percent to the next rank, on the reputation line.")
 	repStanding:SetChecked(db.repStanding == true)
-	local repLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	repLabel:SetPoint("LEFT", repStanding, "RIGHT", 6, 0)
-	repLabel:SetText("chat: reputation details")
 	repStanding:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.repStanding = self:GetChecked() and true or false
@@ -5535,19 +5615,15 @@ BuildSettings = function(parent)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("chat: reputation details", 1, 1, 1)
 		GameTooltip:AddLine("Annotates reputation chat lines with standing progress and % to the next rank — e.g. (Friendly 350/3000 — 12%). Nothing appears until you gain or lose rep.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Off by default. /route rep toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Off by default. /route rep toggles this.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	repStanding:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.repStanding = repStanding
 
-	ey = ey - 22
-	local auctionChat = COL.Check(extrasPage)
-	auctionChat:SetPoint("TOPLEFT", 4, ey)
+	local auctionChat
+	auctionChat, ey = COL.SettingCheck(extrasPage, ey, "Auction details", "Listing count and sale notes under the yellow auction line.")
 	auctionChat:SetChecked(db.auctionChat == true)
-	local auctionLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	auctionLabel:SetPoint("LEFT", auctionChat, "RIGHT", 6, 0)
-	auctionLabel:SetText("chat: auction details")
 	auctionChat:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.auctionChat = self:GetChecked() and true or false
@@ -5563,19 +5639,16 @@ BuildSettings = function(parent)
 		GameTooltip:AddLine("Creating an auction: listing count and estimated total value.", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("Sold: gross/net estimate and clock time when mail gold should arrive (~1 hour).", 0.8, 0.8, 0.8, true)
 		GameTooltip:AddLine("The sale note is added under the yellow auction line.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("On unless you turn it off. /route auction toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("On unless you turn it off. /route auction toggles this.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	auctionChat:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.auctionChat = auctionChat
 
-	ey = ey - 22
-	local fishLevels = COL.Check(extrasPage)
-	fishLevels:SetPoint("TOPLEFT", 4, ey)
+	ey = COL.SettingHead(extrasPage, ey - 4, "Map")
+	local fishLevels
+	fishLevels, ey = COL.SettingCheck(extrasPage, ey, "Fishing level ranges", "Each zone shows the Fishing skill you need. Off by default.")
 	fishLevels:SetChecked(db.fishLevels == true)
-	local fishLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	fishLabel:SetPoint("LEFT", fishLevels, "RIGHT", 6, 0)
-	fishLabel:SetText("map: fishing level ranges")
 	fishLevels:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.fishLevels = self:GetChecked() and true or false
@@ -5588,19 +5661,15 @@ BuildSettings = function(parent)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("map: fishing level ranges", 1, 1, 1)
 		GameTooltip:AddLine("Continent: each zone shows the minimum Fishing skill to cast. Zone map: min, no-escape, and your skill.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Red = too low, yellow = some fish escape, green = solid. Off by default. /route fishing toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Red = too low, yellow = some fish escape, green = solid. Off by default. /route fishing toggles this.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	fishLevels:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	s.fishLevels = fishLevels
 
-	ey = ey - 22
-	local mapLevels = COL.Check(extrasPage)
-	mapLevels:SetPoint("TOPLEFT", 4, ey)
+	local mapLevels
+	mapLevels, ey = COL.SettingCheck(extrasPage, ey, "Level ranges", "Outlines each area and writes its level range. Off by default.")
 	mapLevels:SetChecked(db.mapLevels == true)
-	local mapLevelsLabel = extrasPage:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	mapLevelsLabel:SetPoint("LEFT", mapLevels, "RIGHT", 6, 0)
-	mapLevelsLabel:SetText("map: level ranges")
 	mapLevels:SetScript("OnClick", function(self)
 		EnsureDB()
 		db.mapLevels = self:GetChecked() and true or false
@@ -5613,8 +5682,8 @@ BuildSettings = function(parent)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("map: level ranges", 1, 1, 1)
 		GameTooltip:AddLine("Outlines each area on the world map and writes its level range. Color is versus you.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("Grey trivial, green easy, yellow your range, orange and red above you.", 0.55, 0.85, 1, true)
-		GameTooltip:AddLine("Off by default. Continent shows zones; a zone shows pockets. /route levels toggles this.", 0.55, 0.85, 1, true)
+		GameTooltip:AddLine("Grey trivial, green easy, yellow your range, orange and red above you.", COL.accent[1], COL.accent[2], COL.accent[3], true)
+		GameTooltip:AddLine("Off by default. Continent shows zones; a zone shows pockets. /route levels toggles this.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 		GameTooltip:Show()
 	end)
 	mapLevels:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -5626,18 +5695,18 @@ BuildSettings = function(parent)
 	if not SetIcon(aboutIcon, "compass", 22) then
 		aboutIcon:SetText("")
 	end
-	aboutIcon:SetTextColor(0.55, 0.85, 1)
+	aboutIcon:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 
 	local aboutTitle = about:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	aboutTitle:SetPoint("TOP", aboutIcon, "BOTTOM", 0, -4)
-	aboutTitle:SetTextColor(0.55, 0.85, 1)
+	aboutTitle:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
 	aboutTitle:SetText("Quest Route")
 
 	local scroll = CreateFrame("ScrollFrame", nil, about)
 	scroll:SetPoint("TOPLEFT", 6, -58)
 	scroll:SetPoint("BOTTOMRIGHT", -6, 6)
 	local child = CreateFrame("Frame", nil, scroll)
-	local childW = SETTINGS_W - 44
+	local childW = 300
 	child:SetWidth(childW)
 	child:SetHeight(1)
 	scroll:SetScrollChild(child)
@@ -5657,7 +5726,7 @@ BuildSettings = function(parent)
 		fs:SetPoint("TOPLEFT", 2, ay)
 		fs:SetWidth(childW - 4)
 		fs:SetJustifyH("LEFT")
-		fs:SetTextColor(0.55, 0.85, 1)
+		fs:SetTextColor(0.78, 0.80, 0.84)
 		fs:SetText(text)
 		ay = ay - 18
 	end
@@ -5708,7 +5777,7 @@ BuildSettings = function(parent)
 	AddLink("https://github.com/danieljrobles/worldofwarcraft")
 
 	AddHeading("Requirements")
-	AddCopy("Install these with Quest Route. Click a link, then Ctrl+C.")
+	AddCopy("Quest Route uses these.")
 	local requirements = {
 		{ "Questie", "Distances, objectives, and the route.", "https://www.curseforge.com/wow/addons/questie" },
 		{ "QuestieDB", "The database Questie reads. Install it with Questie.", "https://www.curseforge.com/wow/addons/questiedb" },
@@ -5738,11 +5807,61 @@ BuildSettings = function(parent)
 		about = about,
 	}
 	local pageNames = { route = "Quest Route", extras = "Extras", about = "About" }
-	local pageDrop = COL.Drop(s)
-	pageDrop:SetPoint("TOPLEFT", 12, -38)
-	pageDrop:SetPoint("RIGHT", s, "RIGHT", -12, 0)
-	pageDrop:SetHeight(22)
-	pageDrop:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
+	local navOrder = { "route", "extras", "about" }
+	local rule = s:CreateTexture(nil, "ARTWORK")
+	rule:SetWidth(1)
+	rule:SetPoint("TOPLEFT", 132, -36)
+	rule:SetPoint("BOTTOMLEFT", 132, 12)
+	rule:SetColorTexture(COL.line[1], COL.line[2], COL.line[3], 1)
+	s.nav = {}
+	for i = 1, #navOrder do
+		local id = navOrder[i]
+		local b = CreateFrame("Button", nil, s)
+		b:SetSize(116, 26)
+		b:SetPoint("TOPLEFT", 12, -40 - (i - 1) * 30)
+		b:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
+		local bg = b:CreateTexture(nil, "BACKGROUND")
+		bg:SetAllPoints()
+		b.bg = bg
+		local bar = b:CreateTexture(nil, "ARTWORK")
+		bar:SetWidth(3)
+		bar:SetPoint("TOPLEFT", 0, -4)
+		bar:SetPoint("BOTTOMLEFT", 0, 4)
+		bar:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+		bar:Hide()
+		b.bar = bar
+		local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		lab:SetPoint("LEFT", 10, 0)
+		lab:SetText(pageNames[id])
+		b.lab = lab
+		b.id = id
+		b:SetScript("OnClick", function(self)
+			if s.ShowPage then s.ShowPage(self.id) end
+		end)
+		b:SetScript("OnEnter", function(self)
+			if s.page ~= self.id then
+				self.lab:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
+			end
+		end)
+		b:SetScript("OnLeave", function()
+			if s.PaintNav then s:PaintNav() end
+		end)
+		s.nav[i] = b
+	end
+
+	function s:PaintNav()
+		for n = 1, #self.nav do
+			local b = self.nav[n]
+			b.bg:SetColorTexture(0, 0, 0, 0)
+			if b.id == self.page then
+				b.lab:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
+				if b.bar then b.bar:Show() end
+			else
+				b.lab:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+				if b.bar then b.bar:Hide() end
+			end
+		end
+	end
 
 	local function ShowPage(page)
 		if page == "options" or page == "cols" or page == "columns" or page == "settings" then
@@ -5754,19 +5873,72 @@ BuildSettings = function(parent)
 		for name, frame in pairs(pages) do
 			frame:SetShown(name == page)
 		end
-		pageDrop:SetValue(pageNames[page] or "Quest Route")
+		s:PaintNav()
 	end
-	pageDrop:SetChoices({
-		{ "Quest Route", "scroll" },
-		{ "Extras", "cog" },
-		{ "About", "compass", true },
-	}, "Quest Route", function(label)
-		if label == "Extras" then ShowPage("extras")
-		elseif label == "About" then ShowPage("about")
-		else ShowPage("route") end
-	end)
 	s.ShowPage = ShowPage
+
+	function s:ApplySearch(raw)
+		local q = (raw or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		local function Reflow(page)
+			local rows = page.searchRows
+			if not rows then return 0 end
+			local show = {}
+			for i = 1, #rows do
+				local row = rows[i]
+				local blob = (row.search or ""):lower()
+				if q == "" or row.kind == "head" then
+					show[i] = q == ""
+				else
+					show[i] = blob:find(q, 1, true) and true or false
+				end
+			end
+			if q ~= "" then
+				for i = 1, #rows do
+					if rows[i].kind == "head" then
+						local headHit = ((rows[i].search or ""):lower()):find(q, 1, true) and true or false
+						local child = false
+						for j = i + 1, #rows do
+							if rows[j].kind == "head" then break end
+							if headHit then show[j] = true end
+							if show[j] then child = true end
+						end
+						show[i] = headHit or child
+					end
+				end
+			end
+			local y = -4
+			local hits = 0
+			for i = 1, #rows do
+				local row = rows[i]
+				if show[i] then
+					row:ClearAllPoints()
+					row:SetPoint("TOPLEFT", page, "TOPLEFT", 2, y)
+					row:SetPoint("RIGHT", page, "RIGHT", -2, 0)
+					row:Show()
+					y = y - (row:GetHeight() or 26) - 2
+					if row.kind ~= "head" then hits = hits + 1 end
+				else
+					row:Hide()
+				end
+			end
+			return hits
+		end
+		local routeHits = Reflow(routePage)
+		local extraHits = Reflow(extrasPage)
+		if q ~= "" then
+			local aboutHit = q == "about" or q == "questie" or q == "tomtom"
+			if routeHits == 0 and extraHits > 0 and s.page ~= "extras" then
+				ShowPage("extras")
+			elseif extraHits == 0 and routeHits > 0 and s.page ~= "route" then
+				ShowPage("route")
+			elseif routeHits == 0 and extraHits == 0 and aboutHit then
+				ShowPage("about")
+			end
+		end
+	end
+
 	ShowPage("route")
+	s:ApplySearch("")
 
 	local function Soften(frame)
 		if not frame or not frame.GetNumRegions then return end
@@ -5775,7 +5947,7 @@ BuildSettings = function(parent)
 			if region and region.GetObjectType and region:GetObjectType() == "FontString" then
 				local r, g, b = region:GetTextColor()
 				if r and g and b and r > 0.9 and g > 0.9 and b > 0.9 then
-					region:SetTextColor(0.82, 0.88, 0.92)
+					region:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 				end
 			end
 		end
@@ -5816,7 +5988,7 @@ function combatFocus.BuildRank(f)
 	local host = CreateFrame("Frame", nil, f, "BackdropTemplate")
 	host:SetHeight(20)
 	host:SetFrameLevel((f:GetFrameLevel() or 1) + 8)
-	COL.Round(host, 0.04, 0.06, 0.09, 0.94, 0.26, 0.40, 0.48, 0.85, 4)
+	COL.Chip(host)
 	f.rankHost = host
 
 	local defs = {
@@ -5835,14 +6007,14 @@ function combatFocus.BuildRank(f)
 		local fill = b:CreateTexture(nil, "BACKGROUND")
 		fill:SetPoint("TOPLEFT", 0, 0)
 		fill:SetPoint("BOTTOMRIGHT", 0, 0)
-		fill:SetColorTexture(0.05, 0.08, 0.11, 1)
+		fill:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 1)
 		b.fill = fill
 		if i < #defs then
 			local div = host:CreateTexture(nil, "ARTWORK")
 			div:SetWidth(1)
 			div:SetPoint("TOP", b, "TOPRIGHT", 0, -3)
 			div:SetPoint("BOTTOM", b, "BOTTOMRIGHT", 0, 3)
-			div:SetColorTexture(0.26, 0.40, 0.48, 0.9)
+			div:SetColorTexture(COL.line[1], COL.line[2], COL.line[3], 1)
 		end
 		local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		lab:SetPoint("CENTER", 0, 0)
@@ -5862,12 +6034,12 @@ function combatFocus.BuildRank(f)
 		end)
 		b:SetScript("OnEnter", function(self)
 			if self.fill and db.rankBy ~= self.key then
-				self.fill:SetColorTexture(0.10, 0.16, 0.20, 1)
+				self.fill:SetColorTexture(0.21, 0.19, 0.15, 1)
 			end
 			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 			GameTooltip:SetText(self:GetText() or "Rank", 1, 1, 1)
 			GameTooltip:AddLine(self.tip or "", 0.8, 0.8, 0.8, true)
-			GameTooltip:AddLine("Pins you promoted stay at the top.", 0.55, 0.85, 1, true)
+			GameTooltip:AddLine("Pins you promoted stay at the top.", COL.accent[1], COL.accent[2], COL.accent[3], true)
 			GameTooltip:Show()
 		end)
 		b:SetScript("OnLeave", function()
@@ -5893,16 +6065,725 @@ function combatFocus.BuildRank(f)
 		for n = 1, #btns do
 			local b = btns[n]
 			if b.key == mode then
-				if b.fill then b.fill:SetColorTexture(0.16, 0.36, 0.32, 1) end
-				if b.label then b.label:SetTextColor(0.92, 0.98, 1) end
+				if b.fill then b.fill:SetColorTexture(0.23, 0.20, 0.14, 1) end
+				if b.label then b.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3]) end
 			else
-				if b.fill then b.fill:SetColorTexture(0.05, 0.08, 0.11, 0.2) end
-				if b.label then b.label:SetTextColor(0.62, 0.74, 0.78) end
+				if b.fill then b.fill:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.35) end
+				if b.label then b.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3]) end
 			end
 		end
 	end
 	f.PaintRank()
 end
+
+-- Quest table. Fields on COL, so this adds no chunk local.
+COL.Table = {
+	cols = {
+		{ key = "gold", label = "Gold", w = 108, justify = "RIGHT" },
+		{ key = "xp", label = "XP", w = 52, justify = "RIGHT" },
+		{ key = "dist", label = "Dist", w = 78, justify = "RIGHT" },
+		{ key = "prog", label = "Prog", w = 48, justify = "CENTER" },
+		{ key = "area", label = "Area", w = 140, justify = "LEFT" },
+		{ key = "lv", label = "Lv", w = 36, justify = "RIGHT" },
+	},
+}
+
+function COL.Table.Ensure()
+	EnsureDB()
+	if db.tableGroup ~= "none" and db.tableGroup ~= "level" and db.tableGroup ~= "area" then
+		db.tableGroup = "level"
+	end
+	local sortOk = db.tableSort == "name" or db.tableSort == "level" or db.tableSort == "area"
+		or db.tableSort == "prog" or db.tableSort == "dist" or db.tableSort == "xp" or db.tableSort == "gold"
+	if not sortOk then db.tableSort = "level" end
+	if db.tableDir ~= "desc" then db.tableDir = "asc" end
+	if type(db.tableFold) ~= "table" then db.tableFold = {} end
+end
+
+function COL.Table.Active()
+	return db and db.view == "table" and db.minimized ~= true
+end
+
+function COL.Table.SortLabel(key)
+	if key == "name" then return "Name" end
+	if key == "area" then return "Area" end
+	if key == "prog" then return "Progress" end
+	if key == "dist" then return "Distance" end
+	if key == "xp" then return "XP" end
+	if key == "gold" then return "Gold" end
+	return "Level"
+end
+
+function COL.Table.Before(a, b)
+	local key = db.tableSort or "level"
+	local desc = db.tableDir == "desc"
+	local function titleLess()
+		return tostring(a.title or "") < tostring(b.title or "")
+	end
+	if key == "dist" then
+		local function yards(row)
+			if row.far or row.travelMode == "far" then return nil end
+			return tonumber(row.fromYouYards or row.rawDist or row.dist)
+		end
+		local da, dbv = yards(a), yards(b)
+		if da == nil or dbv == nil then
+			if da == nil and dbv == nil then return titleLess() end
+			return da ~= nil
+		end
+		if da ~= dbv then
+			if desc then return da > dbv end
+			return da < dbv
+		end
+		return titleLess()
+	end
+	if key == "name" or key == "area" then
+		local function text(row)
+			if key == "name" then return tostring(row.title or ""):lower() end
+			local z = row.zoneName
+			if type(z) ~= "string" or z == "" then return nil end
+			return z:lower()
+		end
+		local ta, tb = text(a), text(b)
+		if ta == nil or tb == nil then
+			if ta == nil and tb == nil then return titleLess() end
+			return ta ~= nil
+		end
+		if ta ~= tb then
+			if desc then return ta > tb end
+			return ta < tb
+		end
+		return titleLess()
+	end
+	local function num(row)
+		if key == "xp" then return tonumber(row.xp) or 0 end
+		if key == "gold" then return tonumber(row.money) or 0 end
+		if key == "prog" then
+			if row.turnIn then return 100 end
+			return math.floor((tonumber(row.progress) or 0) * 100)
+		end
+		return tonumber(row.level) or 0
+	end
+	local na, nb = num(a), num(b)
+	if na ~= nb then
+		if desc then return na > nb end
+		return na < nb
+	end
+	return titleLess()
+end
+
+function COL.Table.SetSort(key)
+	COL.Table.Ensure()
+	if db.tableSort == key then
+		db.tableDir = db.tableDir == "desc" and "asc" or "desc"
+	else
+		db.tableSort = key
+		if key == "xp" or key == "gold" or key == "prog" then
+			db.tableDir = "desc"
+		else
+			db.tableDir = "asc"
+		end
+	end
+	COL.Table.resetScroll = true
+	if RefreshUI then RefreshUI("table") end
+end
+
+function COL.Table.ToggleFold(key)
+	COL.Table.Ensure()
+	if not key then return end
+	if db.tableFold[key] then db.tableFold[key] = nil else db.tableFold[key] = true end
+	COL.Table.Refresh()
+end
+
+function COL.Table.Wheel(delta)
+	local s = COL.Table.scroll
+	if not s then return end
+	local cur = s:GetVerticalScroll() or 0
+	local maxv = 0
+	if s.GetVerticalScrollRange then maxv = s:GetVerticalScrollRange() or 0 end
+	local nxt = cur - (delta or 0) * 48
+	if nxt < 0 then nxt = 0 end
+	if nxt > maxv then nxt = maxv end
+	s:SetVerticalScroll(nxt)
+end
+
+function COL.Table.PaintChips()
+	if not COL.Table.view then return end
+	COL.Table.Ensure()
+	local function paint(b, on)
+		if not b or not b.SetBackdropBorderColor then return end
+		if on then
+			b:SetBackdropBorderColor(COL.accent[1], COL.accent[2], COL.accent[3], 1)
+			if b.label then b.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3]) end
+		else
+			b:SetBackdropBorderColor(COL.line[1], COL.line[2], COL.line[3], 1)
+			if b.label then b.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3]) end
+		end
+	end
+	local group = db.tableGroup or "level"
+	local chips = COL.Table.groupBtns
+	if chips then
+		for i = 1, #chips do paint(chips[i], chips[i].key == group) end
+	end
+	local dir = COL.Table.dirBtn
+	if dir then
+		dir:SetText(db.tableDir == "desc" and "Desc" or "Asc")
+		paint(dir, true)
+	end
+	paint(COL.Table.view, db.view == "table")
+	if COL.Table.sortDrop then
+		COL.Table.sortDrop:SetValue("Sort: " .. COL.Table.SortLabel(db.tableSort))
+	end
+	local heads = COL.Table.heads
+	if heads then
+		local sort = db.tableSort or "level"
+		for key, b in pairs(heads) do
+			local on = key == sort
+			if b.label then
+				if on then
+					b.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+				else
+					b.label:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+				end
+			end
+		end
+	end
+end
+
+function COL.Table.PaintLine(b)
+	if not b or not b.bg then return end
+	if b.kind == "group" then
+		b.bg:SetColorTexture(0.16, 0.15, 0.13, 1)
+		return
+	end
+	local row = b.row
+	if not row then
+		b.bg:SetColorTexture(0, 0, 0, 0)
+		return
+	end
+	local pinned = arrowManual and row.id and lastArrowQuestId and row.id == lastArrowQuestId
+	local onTask = combatFocus and combatFocus.questId and row.id == combatFocus.questId
+	if onTask then
+		b.bg:SetColorTexture(0.28, 0.22, 0.12, 0.95)
+	elseif pinned then
+		b.bg:SetColorTexture(0.32, 0.22, 0.08, 0.95)
+	elseif row.mark == "hard" then
+		b.bg:SetColorTexture(0.22, 0.08, 0.08, 0.85)
+	elseif row.mark == "skip" then
+		b.bg:SetColorTexture(0.18, 0.16, 0.08, 0.85)
+	elseif b.stripe then
+		b.bg:SetColorTexture(0.12, 0.115, 0.10, 0.72)
+	else
+		b.bg:SetColorTexture(0.12, 0.115, 0.10, 0.35)
+	end
+end
+
+function COL.Table.LayoutLine(b, groupLine)
+	local cols = COL.Table.cols
+	local right = -6
+	for i = 1, #cols do
+		local col = cols[i]
+		local fs = b.cells[col.key]
+		fs:ClearAllPoints()
+		if groupLine then
+			fs:Hide()
+		else
+			fs:SetWidth(col.w)
+			fs:SetJustifyH(col.justify or "RIGHT")
+			fs:SetPoint("RIGHT", b, "RIGHT", right, 0)
+			fs:Show()
+			right = right - col.w - 6
+		end
+	end
+	b.num:ClearAllPoints()
+	b.num:SetPoint("LEFT", 6, 0)
+	b.num:SetWidth(18)
+	b.name:ClearAllPoints()
+	b.name:SetPoint("LEFT", 28, 0)
+	if groupLine then
+		b.name:SetPoint("RIGHT", b, "RIGHT", -8, 0)
+	else
+		b.name:SetPoint("RIGHT", b, "RIGHT", right, 0)
+	end
+end
+
+function COL.Table.FillLine(b, row, index, stripe)
+	b.kind = "quest"
+	b.row = row
+	b.foldKey = nil
+	b.stripe = stripe
+	b.num:SetText(tostring(index or ""))
+	b.num:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	local title = row.title or "?"
+	local prio = row.priority or PriorityRank(row.id)
+	if prio then
+		title = string.format("|cff7dffb0[P%d]|r %s", prio, title)
+	end
+	local sev = row.difficulty and row.difficulty.severity or 0
+	if sev >= 3 and not row.turnIn then
+		title = "|cffff6655[Hard]|r " .. title
+	elseif sev >= 2 and not row.turnIn then
+		title = "|cffffaa55[Elite]|r " .. title
+	end
+	if row.mark == "hard" then
+		title = title .. "  |cff886666shelved|r"
+	elseif row.mark == "skip" then
+		title = title .. "  |cff887744skip|r"
+	end
+	b.name:SetText(title)
+	if row.mark then
+		b.name:SetTextColor(0.7, 0.66, 0.6)
+	else
+		b.name:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
+	end
+	b.cells.lv:SetText(tostring(row.level or "?"))
+	local lr, lg, lb = 0.45, 0.85, 0.5
+	if sev >= 3 then lr, lg, lb = 1, 0.4, 0.33
+	elseif sev >= 2 then lr, lg, lb = 1, 0.67, 0.33
+	elseif sev >= 1 then lr, lg, lb = 1, 0.85, 0.35
+	end
+	b.cells.lv:SetTextColor(lr, lg, lb)
+	local zone = row.zoneName
+	if type(zone) ~= "string" or zone == "" then
+		b.cells.area:SetText("—")
+		b.cells.area:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	else
+		b.cells.area:SetText(zone)
+		b.cells.area:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
+	end
+	b.cells.prog:SetText(ProgText(row))
+	if row.turnIn then
+		b.cells.prog:SetTextColor(0.4, 1, 0.45)
+	else
+		b.cells.prog:SetTextColor(1, 0.92, 0.45)
+	end
+	b.cells.dist:SetText(DistText(row))
+	if row.fromYouMode == "fly" or row.travelMode == "fly" then
+		b.cells.dist:SetTextColor(0.45, 0.95, 0.65)
+	else
+		b.cells.dist:SetTextColor(0.55, 0.75, 1)
+	end
+	b.cells.xp:SetText(FormatXP(row.xp))
+	if (tonumber(row.xp) or 0) > 0 then
+		b.cells.xp:SetTextColor(0.7, 0.82, 1)
+	else
+		b.cells.xp:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	end
+	b.cells.gold:SetText(FormatMoney(row.money))
+	b.cells.gold:SetTextColor(1, 1, 1)
+	COL.Table.LayoutLine(b, false)
+	COL.Table.PaintLine(b)
+end
+
+function COL.Table.FillGroup(b, label, count, foldKey, folded)
+	b.kind = "group"
+	b.row = nil
+	b.foldKey = foldKey
+	b.stripe = false
+	b.num:SetText(folded and "+" or "-")
+	b.num:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+	b.name:SetText(label .. "   |cff8f8c86(" .. tostring(count) .. ")|r")
+	b.name:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
+	COL.Table.LayoutLine(b, true)
+	COL.Table.PaintLine(b)
+end
+
+function COL.Table.Refresh()
+	local panel = COL.Table.panel
+	if not panel or not ui then return end
+	if COL.Table.busy then return end
+	if not COL.Table.Active() then
+		panel:Hide()
+		return
+	end
+	COL.Table.busy = true
+	COL.Table.Ensure()
+	panel:Show()
+	COL.Table.PaintChips()
+	local child = COL.Table.child
+	local scroll = COL.Table.scroll
+	local width = scroll:GetWidth() or 0
+	if width < 40 then width = (panel:GetWidth() or 700) - 4 end
+	child:SetWidth(width)
+	local rows = {}
+	local indexOf = {}
+	for i = 1, #lastRoute do
+		rows[i] = lastRoute[i]
+		indexOf[lastRoute[i]] = i
+	end
+	table.sort(rows, COL.Table.Before)
+	local lines = {}
+	if db.tableGroup == "none" then
+		for i = 1, #rows do
+			lines[#lines + 1] = { kind = "quest", row = rows[i] }
+		end
+	else
+		local order = {}
+		local buckets = {}
+		for i = 1, #rows do
+			local row = rows[i]
+			local key
+			if db.tableGroup == "area" then
+				local z = row.zoneName
+				if type(z) ~= "string" or z == "" then key = "Unknown" else key = z end
+			else
+				key = tonumber(row.level) or 0
+			end
+			local id = db.tableGroup .. ":" .. tostring(key)
+			local bucket = buckets[id]
+			if not bucket then
+				bucket = { key = key, id = id, rows = {} }
+				buckets[id] = bucket
+				order[#order + 1] = bucket
+			end
+			bucket.rows[#bucket.rows + 1] = row
+		end
+		table.sort(order, function(a, b)
+			if a.key == "Unknown" and b.key ~= "Unknown" then return false end
+			if b.key == "Unknown" and a.key ~= "Unknown" then return true end
+			-- Reverse the groups only when the sort is the same field they are grouped by.
+			local desc = db.tableDir == "desc" and db.tableSort == db.tableGroup
+			if type(a.key) == "number" and type(b.key) == "number" then
+				if desc then return a.key > b.key end
+				return a.key < b.key
+			end
+			local sa, sb = tostring(a.key), tostring(b.key)
+			if desc then return sa > sb end
+			return sa < sb
+		end)
+		for i = 1, #order do
+			local bucket = order[i]
+			local label
+			if db.tableGroup == "level" then
+				if bucket.key == 0 then label = "Level ?" else label = "Level " .. tostring(bucket.key) end
+			else
+				label = tostring(bucket.key)
+			end
+			local folded = db.tableFold[bucket.id] and true or false
+			lines[#lines + 1] = { kind = "group", label = label, count = #bucket.rows, id = bucket.id, folded = folded }
+			if not folded then
+				for n = 1, #bucket.rows do
+					lines[#lines + 1] = { kind = "quest", row = bucket.rows[n] }
+				end
+			end
+		end
+	end
+	local pool = COL.Table.pool
+	local y = 0
+	local stripe = false
+	if COL.Table.empty then
+		COL.Table.empty:SetShown(#lines == 0)
+	end
+	for i = 1, #lines do
+		local line = lines[i]
+		local b = pool[i]
+		if not b then
+			b = COL.Table.MakeRow(child)
+			pool[i] = b
+		end
+		b:ClearAllPoints()
+		b:SetPoint("TOPLEFT", child, "TOPLEFT", 0, -y)
+		b:SetPoint("TOPRIGHT", child, "TOPRIGHT", 0, -y)
+		if line.kind == "group" then
+			b:SetHeight(24)
+			COL.Table.FillGroup(b, line.label, line.count, line.id, line.folded)
+			y = y + 25
+		else
+			stripe = not stripe
+			b:SetHeight(22)
+			COL.Table.FillLine(b, line.row, indexOf[line.row], stripe)
+			y = y + 23
+		end
+		b:Show()
+	end
+	for i = #lines + 1, #pool do
+		pool[i]:Hide()
+	end
+	if y < 20 then y = 20 end
+	child:SetHeight(y)
+	if COL.Table.resetScroll then
+		scroll:SetVerticalScroll(0)
+		COL.Table.resetScroll = nil
+	else
+		local maxv = scroll:GetVerticalScrollRange() or 0
+		local cur = scroll:GetVerticalScroll() or 0
+		if cur > maxv then scroll:SetVerticalScroll(maxv) end
+	end
+	COL.Table.busy = false
+end
+
+function COL.Table.MakeRow(parent)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetHeight(22)
+	b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	b:EnableMouseWheel(true)
+	local bg = b:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	b.bg = bg
+	b.num = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	b.num:SetJustifyH("CENTER")
+	b.name = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	b.name:SetJustifyH("LEFT")
+	b.name:SetWordWrap(false)
+	b.cells = {}
+	local cols = COL.Table.cols
+	for i = 1, #cols do
+		local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		fs:SetWordWrap(false)
+		b.cells[cols[i].key] = fs
+	end
+	b:SetScript("OnClick", function(self, button)
+		if self.kind == "group" then
+			COL.Table.ToggleFold(self.foldKey)
+			return
+		end
+		if not self.row then return end
+		if button == "RightButton" then
+			if arrowManual and lastArrowQuestId and self.row.id == lastArrowQuestId then
+				ClearManualPin(false)
+			else
+				SetArrow(self.row, false, true, true)
+				UpdatePinChrome()
+			end
+		else
+			ShowQuestDetails(self.row)
+		end
+	end)
+	b:SetScript("OnEnter", function(self)
+		if not self.bg then return end
+		if self.kind == "group" then
+			self.bg:SetColorTexture(0.22, 0.19, 0.14, 1)
+		else
+			self.bg:SetColorTexture(0.28, 0.22, 0.12, 0.95)
+		end
+	end)
+	b:SetScript("OnLeave", function(self)
+		COL.Table.PaintLine(self)
+	end)
+	b:SetScript("OnMouseWheel", function(_, delta)
+		COL.Table.Wheel(delta)
+	end)
+	b:SetScript("OnMouseDown", function()
+		if ui then COL.BringUp(ui) end
+	end)
+	return b
+end
+
+function COL.Table.Build(f)
+	if not f or COL.Table.panel then return end
+	COL.Table.pool = {}
+	COL.Table.heads = {}
+	local view = COL.PanelButton(f)
+	view:SetSize(52, 20)
+	if f.rankHost then
+		view:SetPoint("RIGHT", f.rankHost, "LEFT", -8, 0)
+	else
+		view:SetPoint("TOPRIGHT", -168, -30)
+	end
+	view:SetFrameLevel((f:GetFrameLevel() or 1) + 12)
+	view:SetText("Table")
+	view:SetScript("OnClick", function()
+		COL.Table.Ensure()
+		if db.view == "table" then db.view = "route" else db.view = "table" end
+		COL.Table.resetScroll = true
+		if RefreshUI then RefreshUI(db.view) end
+	end)
+	view:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		if db and db.view == "table" then
+			GameTooltip:SetText("Route", 1, 1, 1)
+			GameTooltip:AddLine("Back to the ranked route.", 0.8, 0.8, 0.8, true)
+		else
+			GameTooltip:SetText("Table", 1, 1, 1)
+			GameTooltip:AddLine("Every quest in one list. Group by level or area, and sort the columns.", 0.8, 0.8, 0.8, true)
+		end
+		GameTooltip:Show()
+	end)
+	view:SetScript("OnLeave", function(self)
+		GameTooltip:Hide()
+		COL.Table.PaintChips()
+	end)
+	COL.Table.view = view
+	f.viewBtn = view
+	if f.sub then
+		f.sub:ClearAllPoints()
+		f.sub:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -1)
+		f.sub:SetPoint("RIGHT", view, "LEFT", -8, 0)
+	end
+
+	local panel = CreateFrame("Frame", nil, f)
+	panel:SetPoint("TOPLEFT", 8, -56)
+	panel:SetPoint("BOTTOMRIGHT", -8, 36)
+	panel:EnableMouseWheel(true)
+	panel:SetScript("OnMouseWheel", function(_, delta) COL.Table.Wheel(delta) end)
+	panel:Hide()
+	COL.Table.panel = panel
+
+	local bar = CreateFrame("Frame", nil, panel)
+	bar:SetPoint("TOPLEFT", 0, 0)
+	bar:SetPoint("TOPRIGHT", 0, 0)
+	bar:SetHeight(26)
+	local groupLab = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	groupLab:SetPoint("LEFT", 2, 0)
+	groupLab:SetText("Group")
+	groupLab:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	local function groupChip(text, key, w, anchor, x)
+		local b = COL.PanelButton(bar)
+		b:SetSize(w, 20)
+		b:SetPoint("LEFT", anchor, "RIGHT", x, 0)
+		b:SetText(text)
+		b.key = key
+		b:SetScript("OnClick", function(self)
+			COL.Table.Ensure()
+			db.tableGroup = self.key
+			COL.Table.resetScroll = true
+			if RefreshUI then RefreshUI("table") end
+		end)
+		b:SetScript("OnLeave", function()
+			COL.Table.PaintChips()
+		end)
+		return b
+	end
+	local all = groupChip("All", "none", 40, groupLab, 8)
+	local byLevel = groupChip("Level", "level", 52, all, 4)
+	local byArea = groupChip("Area", "area", 48, byLevel, 4)
+	COL.Table.groupBtns = { all, byLevel, byArea }
+
+	local dir = COL.PanelButton(bar)
+	dir:SetSize(46, 20)
+	dir:SetPoint("RIGHT", -2, 0)
+	dir:SetText("Asc")
+	dir:SetScript("OnClick", function()
+		COL.Table.Ensure()
+		db.tableDir = db.tableDir == "desc" and "asc" or "desc"
+		COL.Table.resetScroll = true
+		if RefreshUI then RefreshUI("table") end
+	end)
+	dir:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Direction", 1, 1, 1)
+		GameTooltip:AddLine("Ascending or descending. Click a column heading to sort by that column.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	dir:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+		COL.Table.PaintChips()
+	end)
+	COL.Table.dirBtn = dir
+
+	local drop = COL.Drop(bar)
+	drop:SetSize(132, 20)
+	drop:SetPoint("RIGHT", dir, "LEFT", -6, 0)
+	drop:SetFrameLevel((bar:GetFrameLevel() or 1) + 4)
+	local function pickSort(key)
+		COL.Table.Ensure()
+		db.tableSort = key
+		COL.Table.resetScroll = true
+		if RefreshUI then RefreshUI("table") end
+	end
+	local function pickDir(dirKey)
+		COL.Table.Ensure()
+		db.tableDir = dirKey
+		COL.Table.resetScroll = true
+		if RefreshUI then RefreshUI("table") end
+	end
+	drop.menu:Clear()
+	drop.menu:Add("Level", function() pickSort("level") end)
+	drop.menu:Add("Area", function() pickSort("area") end)
+	drop.menu:Add("Name", function() pickSort("name") end)
+	drop.menu:Add("Distance", function() pickSort("dist") end)
+	drop.menu:Add("Progress", function() pickSort("prog") end)
+	drop.menu:Add("XP", function() pickSort("xp") end)
+	drop.menu:Add("Gold", function() pickSort("gold") end)
+	drop.menu:Add("Ascending", function() pickDir("asc") end, nil, true)
+	drop.menu:Add("Descending", function() pickDir("desc") end)
+	drop:SetValue("Sort: Level")
+	COL.Table.sortDrop = drop
+
+	local head = CreateFrame("Frame", nil, panel)
+	head:SetPoint("TOPLEFT", 0, -28)
+	head:SetPoint("TOPRIGHT", 0, -28)
+	head:SetHeight(18)
+	local headBg = head:CreateTexture(nil, "BACKGROUND")
+	headBg:SetAllPoints()
+	headBg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 1)
+	local hash = head:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	hash:SetPoint("LEFT", 4, 0)
+	hash:SetWidth(22)
+	hash:SetJustifyH("CENTER")
+	hash:SetText("#")
+	hash:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+	local function headButton(key, label, w, justify)
+		local b = CreateFrame("Button", nil, head)
+		b:SetHeight(18)
+		if w then b:SetWidth(w) end
+		local lab = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		lab:SetAllPoints()
+		lab:SetJustifyH(justify or "RIGHT")
+		lab:SetText(label)
+		lab:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+		b.label = lab
+		b:SetScript("OnClick", function()
+			COL.Table.SetSort(key)
+		end)
+		b:SetScript("OnEnter", function(self)
+			self.label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText("Sort by " .. label, 1, 1, 1)
+			GameTooltip:AddLine("Click again to reverse ascending and descending.", 0.8, 0.8, 0.8, true)
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", function()
+			GameTooltip:Hide()
+			COL.Table.PaintChips()
+		end)
+		COL.Table.heads[key] = b
+		return b
+	end
+	local right = -6
+	local cols = COL.Table.cols
+	for i = 1, #cols do
+		local col = cols[i]
+		local b = headButton(col.key, col.label, col.w, col.justify)
+		b:SetPoint("RIGHT", head, "RIGHT", right, 0)
+		right = right - col.w - 6
+	end
+	local questHead = headButton("name", "Quest", nil, "LEFT")
+	questHead:ClearAllPoints()
+	questHead:SetPoint("LEFT", head, "LEFT", 28, 0)
+	questHead:SetPoint("RIGHT", head, "RIGHT", right, 0)
+	questHead.label:ClearAllPoints()
+	questHead.label:SetPoint("LEFT", 0, 0)
+	questHead.label:SetPoint("RIGHT", -4, 0)
+	questHead.label:SetJustifyH("LEFT")
+
+	local scroll = CreateFrame("ScrollFrame", nil, panel)
+	scroll:SetPoint("TOPLEFT", 0, -48)
+	scroll:SetPoint("BOTTOMRIGHT", 0, 0)
+	scroll:EnableMouseWheel(true)
+	scroll:SetScript("OnMouseWheel", function(_, delta) COL.Table.Wheel(delta) end)
+	local child = CreateFrame("Frame", nil, scroll)
+	child:SetSize(400, 40)
+	child:EnableMouseWheel(true)
+	child:SetScript("OnMouseWheel", function(_, delta) COL.Table.Wheel(delta) end)
+	scroll:SetScrollChild(child)
+	scroll:SetScript("OnSizeChanged", function(self, w)
+		if w and w > 0 then child:SetWidth(w) end
+		if not COL.Table.busy and COL.Table.Active() then
+			COL.Table.Refresh()
+		end
+	end)
+	COL.Table.scroll = scroll
+	COL.Table.child = child
+	local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	empty:SetPoint("TOP", scroll, "TOP", 0, -28)
+	empty:SetText("No quests yet.")
+	empty:Hide()
+	COL.Table.empty = empty
+	COL.Table.PaintChips()
+end
+
 
 BuildUI = function()
 	if ui then return end
@@ -5910,15 +6791,7 @@ BuildUI = function()
 	local f = CreateFrame("Frame", "QuestRouteFrame", UIParent, "BackdropTemplate")
 	f:SetSize(FrameWidthForCols(), 200)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	f:SetBackdropColor(0.05, 0.07, 0.11, 0.96)
-	f:SetBackdropBorderColor(0.35, 0.65, 0.85, 0.95)
-	COL.Round(f, 0.05, 0.07, 0.11, 0.96, 0.35, 0.65, 0.85, 0.95, 8)
+	COL.SkinWindow(f, 0.96)
 	f:EnableMouse(true)
 	f:SetMovable(true)
 	f:RegisterForDrag("LeftButton")
@@ -5929,6 +6802,8 @@ BuildUI = function()
 		db.point, db.rel, db.x, db.y = point, rel, x, y
 	end)
 	f:SetFrameStrata("HIGH")
+	f:SetToplevel(true)
+	f:HookScript("OnMouseDown", function(self) COL.BringUp(self) end)
 	f:SetClampedToScreen(true)
 	f:Hide()
 	-- Mark open while visible; never clear here (unload OnHide would break restore)
@@ -5939,7 +6814,7 @@ BuildUI = function()
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOPLEFT", 14, -10)
-	title:SetTextColor(0.55, 0.85, 1)
+	title:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 	title:SetText("Quest Route")
 	f.title = title
 
@@ -5953,7 +6828,7 @@ BuildUI = function()
 	focusBanner:SetPoint("TOPLEFT", sub, "BOTTOMLEFT", 0, -2)
 	focusBanner:SetPoint("RIGHT", -80, 0)
 	focusBanner:SetJustifyH("LEFT")
-	focusBanner:SetTextColor(0.45, 1, 0.8)
+	focusBanner:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 	focusBanner:Hide()
 	f.focusBanner = focusBanner
 
@@ -6004,7 +6879,7 @@ BuildUI = function()
 		local t = drag:CreateTexture(nil, "OVERLAY")
 		t:SetSize(w, h)
 		t:SetPoint("CENTER", x, y)
-		t:SetColorTexture(0.72, 0.93, 0.82, 1)
+		t:SetColorTexture(COL.text[1], COL.text[2], COL.text[3], 1)
 	end
 	Arrow(7, 1, 0, 0)
 	Arrow(1, 7, 0, 0)
@@ -6047,7 +6922,7 @@ BuildUI = function()
 	if not SetIcon(miniRefresh.label, "cycle", 13) then
 		miniRefresh.label:SetText("R")
 	end
-	miniRefresh.label:SetTextColor(0.72, 0.93, 0.82)
+	miniRefresh.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	miniRefresh:SetPoint("TOPRIGHT", -76, -4)
 	miniRefresh:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
 	miniRefresh:SetScript("OnClick", function()
@@ -6067,12 +6942,12 @@ BuildUI = function()
 	miniRefresh:Hide()
 	f.miniRefresh = miniRefresh
 
-	-- Options gear. Same green mark as minimize and close. Never the gold Blizzard options button.
+	-- Options gear. Same chip as minimize and close.
 	local optsBtn = COL.MarkButton(f, "")
 	optsBtn:SetPoint("TOPRIGHT", -28, -4)
 	optsBtn:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
 	SetIcon(optsBtn.label, "cog", 14)
-	optsBtn.label:SetTextColor(0.72, 0.93, 0.82)
+	optsBtn.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	optsBtn:SetScript("OnClick", function()
 		ToggleSettings()
 	end)
@@ -6080,7 +6955,7 @@ BuildUI = function()
 		COL.HoverMark(self, true)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Options", 1, 1, 1)
-		GameTooltip:AddLine("Route: columns and pathing. Extras: opt-in helpers (off by default). About: author, deps, icon credits.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Route: columns and pathing. Table lists every quest, grouped and sorted. Extras stay off until you turn them on.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	optsBtn:SetScript("OnLeave", function(self)
@@ -6152,23 +7027,24 @@ BuildUI = function()
 	f.hint = hint
 
 	local header = CreateFrame("Frame", nil, f)
+	header:EnableMouse(true)
 	header:SetPoint("TOPLEFT", 10, -58)
 	header:SetPoint("TOPRIGHT", -10, -58)
 	header:SetHeight(HEADER_H)
 	local hBg = header:CreateTexture(nil, "BACKGROUND")
 	hBg:SetAllPoints()
-	hBg:SetColorTexture(0.12, 0.18, 0.26, 0.95)
+	hBg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 1)
 
 	local hNum = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	hNum:SetPoint("LEFT", COL.pad, 0)
 	hNum:SetWidth(COL.numW)
 	hNum:SetJustifyH("CENTER")
-	hNum:SetTextColor(0.55, 0.7, 0.85)
+	hNum:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
 	hNum:SetText("#")
 
 	local hQuest = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	hQuest:SetPoint("LEFT", COL.questLeft, 0)
-	hQuest:SetTextColor(0.55, 0.7, 0.85)
+	hQuest:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
 	hQuest:SetText("Quest")
 
 	f.header = header
@@ -6185,6 +7061,7 @@ BuildUI = function()
 
 	for i = 1, MAX_ROWS do
 		local btn = CreateFrame("Button", nil, f)
+		btn:HookScript("OnMouseDown", function() COL.BringUp(f) end)
 		btn:SetHeight(ROW_H - 1)
 		btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
 		btn:SetPoint("TOPRIGHT", -10, -58 - HEADER_H - (i - 1) * ROW_H)
@@ -6193,7 +7070,7 @@ BuildUI = function()
 		bg:SetAllPoints()
 		btn.bg = bg
 
-		btn.num = MakeText(btn, "GameFontNormal", "CENTER", 0.55, 0.85, 1)
+		btn.num = MakeText(btn, "GameFontNormal", "CENTER", COL.muted[1], COL.muted[2], COL.muted[3])
 		btn.num:SetPoint("LEFT", COL.pad, 0)
 		btn.num:SetWidth(COL.numW)
 
@@ -6244,14 +7121,14 @@ BuildUI = function()
 						GameTooltip:AddLine(" ")
 						if self._qrUse then
 							GameTooltip:AddLine("Click: use item", 0.55, 1, 0.65)
-							GameTooltip:AddLine("Right-click: quest details", 0.55, 0.85, 1)
+							GameTooltip:AddLine("Right-click: quest details", COL.accent[1], COL.accent[2], COL.accent[3])
 						else
-							GameTooltip:AddLine("Click: open quest details (stays open)", 0.55, 0.85, 1)
+							GameTooltip:AddLine("Click: open quest details (stays open)", COL.accent[1], COL.accent[2], COL.accent[3])
 						end
 					elseif row then
 						GameTooltip:SetText(row.title or "Quest", 1, 1, 1)
 						GameTooltip:AddLine("No quest/use item cached", 0.7, 0.7, 0.7)
-						GameTooltip:AddLine("Click: open quest details", 0.55, 0.85, 1)
+						GameTooltip:AddLine("Click: open quest details", COL.accent[1], COL.accent[2], COL.accent[3])
 					end
 					GameTooltip:Show()
 				end)
@@ -6312,7 +7189,7 @@ BuildUI = function()
 				end)
 				downBtn:SetScript("OnEnter", function(self)
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
-					GameTooltip:SetText("Demote", 0.72, 0.93, 0.82)
+					GameTooltip:SetText("Demote", COL.accent[1], COL.accent[2], COL.accent[3])
 					GameTooltip:AddLine("Click -: move this quest down one step.", 0.8, 0.8, 0.8, true)
 					GameTooltip:AddLine("At the bottom of the list, another click clears priority. Shift+click clears it now.", 0.8, 0.8, 0.8, true)
 					GameTooltip:Show()
@@ -6369,13 +7246,13 @@ BuildUI = function()
 				mapBtn:SetFrameLevel((btn:GetFrameLevel() or 1) + 5)
 				local bg = mapBtn:CreateTexture(nil, "BACKGROUND")
 				bg:SetAllPoints()
-				bg:SetColorTexture(0.08, 0.20, 0.16, 0.95)
+				bg:SetColorTexture(COL.chip[1], COL.chip[2], COL.chip[3], 0.95)
 				local label = mapBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 				label:SetPoint("CENTER")
 				if not SetIcon(label, "compass", 12) then
 					label:SetText("M")
 				end
-				label:SetTextColor(0.72, 0.93, 0.82)
+				label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 				mapBtn:SetScript("OnClick", function(self)
 					local row = self.row or (self:GetParent() and self:GetParent().row)
 					if not row then
@@ -6386,7 +7263,7 @@ BuildUI = function()
 				end)
 				mapBtn:SetScript("OnEnter", function(self)
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
-					GameTooltip:SetText("Map", 0.72, 0.93, 0.82)
+					GameTooltip:SetText("Map", COL.accent[1], COL.accent[2], COL.accent[3])
 					GameTooltip:AddLine("Opens the map on this quest's objective.", 0.8, 0.8, 0.8, true)
 					GameTooltip:Show()
 				end)
@@ -6513,7 +7390,7 @@ BuildUI = function()
 			end
 
 			Section("Route")
-			if r.fromYouYards then
+			if r.fromYouYards and not r.far and r.fromYouYards < 400000 then
 				Pair("From you", YardsText(r.fromYouYards) .. " yd", 0.55, 1, 0.64)
 			end
 			if r.legIndex and r.legIndex > 1 and r.dist then
@@ -6584,7 +7461,7 @@ BuildUI = function()
 	loadBg:SetColorTexture(0.06, 0.09, 0.14, 0.92)
 	local loadTitle = loadPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	loadTitle:SetPoint("CENTER", 0, 10)
-	loadTitle:SetTextColor(0.55, 0.85, 1)
+	loadTitle:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 	loadTitle:SetText("Waiting for Questie")
 	local loadSub = loadPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	loadSub:SetPoint("TOP", loadTitle, "BOTTOM", 0, -6)
@@ -6599,10 +7476,13 @@ BuildUI = function()
 	f.ApplyListChrome = function(fullHeight)
 		if not ui or not db then return end
 		local mini = db.minimized == true
+		local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
+		if COL.Table and COL.Table.PaintChips then COL.Table.PaintChips() end
+		if COL.Table and COL.Table.panel and not tableOn then COL.Table.panel:Hide() end
 		if ui.minLabel then
 			ui.minLabel:SetText(mini and "+" or "-")
 		end
-		local chrome = { ui.title, ui.sub, ui.header, ui.hint, ui.refresh, ui.autoBtn, ui.arrowBtn, ui.optsBtn, ui.rankHost }
+		local chrome = { ui.title, ui.sub, ui.header, ui.hint, ui.refresh, ui.autoBtn, ui.arrowBtn, ui.optsBtn, ui.rankHost, ui.viewBtn }
 		for _, w in ipairs(chrome) do
 			if w then
 				if mini then w:Hide() else w:Show() end
@@ -6641,6 +7521,8 @@ BuildUI = function()
 					btn:SetPoint("TOPLEFT", 6, -5)
 					btn:SetPoint("BOTTOMRIGHT", -102, 5)
 					if i > 1 then btn:Hide() end
+				elseif tableOn then
+					btn:Hide()
 				else
 					btn:SetHeight(ROW_H - 1)
 					btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
@@ -6676,11 +7558,30 @@ BuildUI = function()
 			if ui.dragBtn then ui.dragBtn:SetFrameLevel(above) end
 			local close = ui.closeBtn
 			if close then close:SetFrameLevel(above) end
+		elseif tableOn then
+			if ui.header then ui.header:Hide() end
+			ui:SetWidth(740)
+			ui:SetHeight(524)
+			if COL.Table and COL.Table.Refresh then COL.Table.Refresh() end
 		elseif fullHeight then
+			if ui.header then ui.header:Show() end
 			ui:SetHeight(fullHeight)
 		end
 	end
 
+	COL.Table.Build(f)
+	f._qrRaise = true
+	local function RaiseKids(frame)
+		if frame.HookScript and not frame._qrRaise then
+			frame._qrRaise = true
+			frame:HookScript("OnMouseDown", function() COL.BringUp(f) end)
+		end
+		if frame.GetChildren then
+			local kids = { frame:GetChildren() }
+			for n = 1, #kids do RaiseKids(kids[n]) end
+		end
+	end
+	RaiseKids(f)
 	BuildSettings(f)
 	BuildDetailPanel()
 	if close.SetFrameRef and detailUI then
