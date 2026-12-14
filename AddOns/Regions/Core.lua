@@ -84,6 +84,22 @@ local REGIONS = {
 			},
 		},
 	},
+	azshara = {
+		name = "Azshara",
+		zones = { ["Azshara"] = true },
+		sections = {
+			{
+				title = "Horns",
+				items = {
+					{
+						id = 235256, name = "Severed Legashi Horn", short = "Horn",
+						r = 0.82, g = 0.68, b = 0.42, icon = 237398,
+						turn = 5, turnTip = "Blackmaw takes 5 Legashi horns.",
+					},
+				},
+			},
+		},
+	},
 }
 
 local ROW_H = 22
