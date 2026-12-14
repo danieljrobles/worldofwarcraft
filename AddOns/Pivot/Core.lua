@@ -180,7 +180,7 @@ local function Aggregate(leaves, pivotKey, query)
 			if type(name) ~= "string" or name == "" then name = "Unknown" end
 			local bucket = buckets[name]
 			if not bucket then
-				bucket = { name = name, done = 0, total = 0, ref = leaf.ref }
+				bucket = { name = name, done = 0, total = 0, ref = leaf.ref, id = leaf.id }
 				buckets[name] = bucket
 				order[#order + 1] = bucket
 			end
@@ -202,6 +202,12 @@ end
 
 local routePins = {}
 local routeAt = 0
+local soloPins = {}
+
+local function ZoneOpen()
+	local zone = EnsureDB().filters.zone
+	return type(zone) == "string" and zone ~= "" and zone ~= "Unknown"
+end
 
 local function Say(text)
 	if DEFAULT_CHAT_FRAME then
@@ -440,6 +446,10 @@ local function LayRoute()
 		Say("Route cleared.")
 		return
 	end
+	if not ZoneOpen() then
+		Say("Open one zone first. Marking a whole continent is too many pins.")
+		return
+	end
 	local query = ""
 	if ui and ui.search and ui.search.GetText then
 		query = ui.search:GetText() or ""
@@ -519,6 +529,74 @@ local function LayRoute()
 		msg = msg .. " " .. skipped .. " had no map point."
 	end
 	Say(msg)
+end
+
+local function DropPin(point, title, callbacks)
+	local ok, uid = pcall(function()
+		return TomTom:AddWaypoint(point.map, point.x, point.y, {
+			title = title,
+			crazy = false,
+			persistent = false,
+			minimap = true,
+			world = true,
+			silent = true,
+			from = "Pivot",
+			callbacks = callbacks,
+		})
+	end)
+	if ok and uid then
+		uid.title = title
+		return uid
+	end
+end
+
+local function ToggleSolo(bucket)
+	if not (TomTom and TomTom.AddWaypoint) then
+		Say("TomTom is not loaded. Enable it to drop a pin.")
+		return
+	end
+	local hbd = Dragons()
+	if not hbd then
+		Say("TomTom's map library is not ready yet.")
+		return
+	end
+	local key = bucket.id or bucket.name
+	local existing = soloPins[key]
+	if existing then
+		pcall(function()
+			if not TomTom.IsValidWaypoint or TomTom:IsValidWaypoint(existing) then
+				TomTom:RemoveWaypoint(existing)
+			end
+		end)
+		soloPins[key] = nil
+		Say("Removed " .. (bucket.name or "pin"))
+		if ui and ui.Refresh then ui.Refresh() end
+		return
+	end
+	local point = PointOf({ ref = bucket.ref, area = bucket.name, name = bucket.name }, hbd)
+	if not point then
+		Say("No map point for " .. (bucket.name or "that place"))
+		return
+	end
+	local title = bucket.name or "Area"
+	local uid = DropPin(point, title)
+	if not uid then
+		Say("TomTom did not take the pin.")
+		return
+	end
+	soloPins[key] = uid
+	if TomTom.SetCrazyArrow then
+		TomTom:SetCrazyArrow(uid, 35, title)
+	end
+	Say("Added " .. title)
+	if ui and ui.Refresh then ui.Refresh() end
+end
+
+local function SoloOn(bucket)
+	local uid = bucket and soloPins[bucket.id or bucket.name]
+	if not uid or not TomTom or not TomTom.IsValidWaypoint then return uid and true or false end
+	local ok, live = pcall(function() return TomTom:IsValidWaypoint(uid) end)
+	return ok and live and true or false
 end
 
 local function Build()
@@ -690,7 +768,7 @@ local function Build()
 		self:SetBackdropBorderColor(INK.accent[1], INK.accent[2], INK.accent[3], 1)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Route", 1, 1, 1)
-		GameTooltip:AddLine("Waypoint every place in this view, in the shortest trip from where you are standing. Click again to clear.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Mark every unfinished place in this zone, shortest trip from where you are. Only inside one zone. Click again to clear.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	routeBtn:SetScript("OnLeave", function(self)
@@ -1008,7 +1086,22 @@ local function Build()
 		row.pct:SetPoint("RIGHT", -8, 0)
 		row.total:SetPoint("RIGHT", row.pct, "LEFT", -4, 0)
 		row.done:SetPoint("RIGHT", row.total, "LEFT", -4, 0)
-		row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
+		row.addBtn = CreateFrame("Button", nil, row)
+		row.addBtn:SetSize(18, 18)
+		row.addBtn:SetPoint("RIGHT", row.done, "LEFT", -4, 0)
+		row.addBtn:SetFrameLevel((row:GetFrameLevel() or 1) + 2)
+		row.addBtn:RegisterForClicks("LeftButtonUp")
+		local mark = row.addBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		mark:SetPoint("CENTER", 0, 0)
+		mark:SetText("+")
+		row.addBtn.label = mark
+		row.addBtn:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(self.lit and "Remove this pin" or "Add this place", 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		row.addBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
 		row:SetScript("OnMouseWheel", function(_, delta)
 			local cur = scroll:GetVerticalScroll() or 0
 			local maxv = 0
@@ -1095,6 +1188,10 @@ local function Build()
 			f.pivotButtons[i]:Hide()
 		end
 		PaintChip(f.hideBtn, db.hideDone)
+		PaintChip(f.routeBtn, #routePins > 0)
+		if #routePins == 0 and not ZoneOpen() and f.routeBtn.label then
+			f.routeBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
+		end
 
 		local cols = { f.colName, f.colDone, f.colTotal, f.colPct }
 		for i = 1, #cols do
@@ -1229,7 +1326,27 @@ local function Build()
 				local here = f.here and bucket.name == f.here
 				row.here = here or nil
 				if here then hereAt = y end
+				row.name:ClearAllPoints()
+				row.name:SetPoint("LEFT", 8, 0)
 				row.name:SetText(bucket.name)
+				if finest then
+					row.addBtn:Show()
+					row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
+					local on = SoloOn(bucket)
+					row.addBtn.lit = on
+					row.addBtn.label:SetText(on and "-" or "+")
+					if on then
+						row.addBtn.label:SetTextColor(INK.accent[1], INK.accent[2], INK.accent[3])
+					else
+						row.addBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
+					end
+					row.addBtn:SetScript("OnClick", function()
+						ToggleSolo(bucket)
+					end)
+				else
+					row.addBtn:Hide()
+					row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
+				end
 				row.done:SetText(tostring(bucket.done))
 				row.total:SetText(tostring(bucket.total))
 				local shownPct = math.floor(bucket.pct * 100 + 0.5)
