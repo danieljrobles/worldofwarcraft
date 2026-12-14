@@ -171,6 +171,17 @@ local function ShowReading(font, samples, src)
 	local format = (src and src.Format) or FormatNum
 	local style = (src and src.Style) or "line"
 
+	-- Instant = this second only. No window average and no held peak.
+	if src and src.Instant then
+		local instant = samples[#samples]
+		if Secret(instant) then
+			ShowValue(font, instant)
+			return
+		end
+		font:SetText(format(tonumber(instant) or 0))
+		return
+	end
+
 	-- Sum = running total in the readout; chart samples are per-second gains.
 	if style == "sum" then
 		local total = tonumber(src and src.total) or 0
@@ -625,8 +636,8 @@ local function Tick()
 				value = last or 0
 			elseif not Secret(value) and type(value) ~= "number" then
 				value = last or 0
-			elseif not Secret(value) and row.src.Style == "line" and type(last) == "number" and value < last and value <= 0 then
-				-- Hold the sum across a spurious zero; real gains are always > 0 additions.
+			elseif not Secret(value) and row.src.HoldZero and type(last) == "number" and value < last and value <= 0 then
+				-- Opt-in only. A real zero (you stopped) must be recorded.
 				value = last
 			end
 			PushSample(row.samples, value)

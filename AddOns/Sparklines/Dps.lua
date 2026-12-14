@@ -5,12 +5,9 @@
   COMBAT_LOG_EVENT_UNFILTERED is what raises the Blizzard-only dialog.
   This file never touches that event.
 
-  The damage meter's amountPerSecond stays at the fight average after you
-  stop. That frozen number is not a new sample. Each second uses the
-  change in total damage, which is 0 once the fight is idle. During a
-  fight the total is often secret, so the meter's own rate is shown
-  until the total can be read again. Combat chat is only a fallback
-  when the meter has no row.
+  The Combat Log line is the hit. "damaged Silvermane Wolf 182 Shadow"
+  counts as 182. Overkill in parentheses is not added. The meter is used
+  only for a second with no parsed line.
 ]]
 
 local CHAT_EVENTS = {
@@ -41,7 +38,8 @@ end
 local function DamageFromChat(msg)
 	if Secret(msg) or type(msg) ~= "string" then return nil end
 	msg = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-	local n = msg:match("[Ff]or (%d+)")
+	local n = msg:match("[Dd]amaged%s+.-%s+(%d+)")
+		or msg:match("[Ff]or (%d+)")
 		or msg:match("[Ss]uffers (%d+)")
 		or msg:match(" (%d+) damage")
 	n = tonumber(n)
@@ -126,15 +124,13 @@ Sparklines.Register({
 	b = 0.72,
 	Style = "bars", -- damage dealt each second
 	Poll = function(dt)
-		local dealt = MeterSample()
-		if dealt ~= nil then
-			bucket = 0
-			return dealt
-		end
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
-		local dealt = bucket
+		local fromChat = bucket
 		bucket = 0
-		return dealt / dt
+		if fromChat > 0 then return fromChat / dt end
+		local dealt = MeterSample()
+		if dealt ~= nil then return dealt end
+		return 0
 	end,
 })

@@ -4,12 +4,10 @@
   This is healing the player did. While solo, that is the healing that
   lands on them. The meter total is sampled the same way as DPS: the
   change since the last second, which is 0 once the fight is idle.
-  During a fight the total is often secret, so the meter's own rate is
-  shown until the total can be read again.
+  The Combat Log line is the heal. "healed You 25 Physical" counts as 25.
+  The meter is used only for a second with no parsed line.
 
-  This file never registers COMBAT_LOG_EVENT_UNFILTERED. Combat chat is
-  only a fallback when the meter has no row, and only lines that say a
-  spell healed you.
+  This file never registers COMBAT_LOG_EVENT_UNFILTERED.
 ]]
 
 local CHAT_EVENTS = {
@@ -36,7 +34,8 @@ end
 local function HealFromChat(msg)
 	if Secret(msg) or type(msg) ~= "string" then return nil end
 	msg = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-	local n = msg:match("[Hh]eals you for (%d+)")
+	local n = msg:match("[Hh]ealed%s+[Yy]ou%s+(%d+)")
+		or msg:match("[Hh]eals you for (%d+)")
 	n = tonumber(n)
 	if n and n > 0 then return n end
 	return nil
@@ -115,15 +114,13 @@ Sparklines.Register({
 	b = 0.95,
 	Style = "bars", -- healing each second
 	Poll = function(dt)
-		local healed = MeterSample()
-		if healed ~= nil then
-			bucket = 0
-			return healed
-		end
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
-		local healed = bucket
+		local fromChat = bucket
 		bucket = 0
-		return healed / dt
+		if fromChat > 0 then return fromChat / dt end
+		local healed = MeterSample()
+		if healed ~= nil then return healed end
+		return 0
 	end,
 })

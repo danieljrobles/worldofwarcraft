@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Sparklines
-## Notes: Small rolling charts. DPS, damage taken, self-healing, gold gained, and XP gained.
+## Notes: Small rolling charts. DPS, damage taken, self-healing, gold gained, XP gained, and speed.
 ## Author: Burro
-## Version: 1.1.15
+## Version: 1.1.18
 ## SavedVariables: SparklinesDB
 
 Core.lua
@@ -11,3 +11,4 @@ Taken.lua
 Heal.lua
 Gold.lua
 Xp.lua
+Mph.lua

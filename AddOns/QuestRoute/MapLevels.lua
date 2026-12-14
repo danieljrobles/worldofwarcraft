@@ -1,7 +1,8 @@
 --[[
-  Level-range outlines on the world map.
-  Continents: each zone's land shape, labeled with its level range.
-  Zones: pockets of similar mob levels, traced around the mobs rather than a box.
+  Level ranges on the world map.
+  Continents and the region map use each zone's own highlight, so the color follows the land
+  instead of the zone's rectangle. One chip per zone shows the range.
+  A zone map is a wash of that zone's range.
   Color is versus you: grey trivial, green easy, yellow your range, orange and red above you.
 ]]
 
@@ -55,21 +56,90 @@ local FALLBACK = {
 	[1452] = { 53, 60 }, -- Winterspring
 }
 
+-- Forever's map ids are not always the classic uiMap ids above.
+local BY_NAME = {
+	["Durotar"] = { 1, 10 },
+	["Mulgore"] = { 1, 10 },
+	["The Barrens"] = { 10, 25 },
+	["Alterac Mountains"] = { 30, 40 },
+	["Arathi Highlands"] = { 30, 40 },
+	["Badlands"] = { 35, 45 },
+	["Blasted Lands"] = { 45, 55 },
+	["Tirisfal Glades"] = { 1, 10 },
+	["Silverpine Forest"] = { 10, 20 },
+	["Western Plaguelands"] = { 51, 58 },
+	["Eastern Plaguelands"] = { 53, 60 },
+	["Hillsbrad Foothills"] = { 20, 30 },
+	["The Hinterlands"] = { 40, 50 },
+	["Dun Morogh"] = { 1, 10 },
+	["Searing Gorge"] = { 45, 50 },
+	["Burning Steppes"] = { 50, 58 },
+	["Elwynn Forest"] = { 1, 10 },
+	["Deadwind Pass"] = { 55, 60 },
+	["Duskwood"] = { 18, 30 },
+	["Loch Modan"] = { 10, 20 },
+	["Redridge Mountains"] = { 15, 25 },
+	["Stranglethorn Vale"] = { 30, 45 },
+	["Swamp of Sorrows"] = { 35, 45 },
+	["Westfall"] = { 10, 20 },
+	["Wetlands"] = { 20, 30 },
+	["Teldrassil"] = { 1, 10 },
+	["Darkshore"] = { 10, 20 },
+	["Ashenvale"] = { 18, 30 },
+	["Thousand Needles"] = { 25, 35 },
+	["Stonetalon Mountains"] = { 15, 27 },
+	["Desolace"] = { 30, 40 },
+	["Feralas"] = { 40, 50 },
+	["Dustwallow Marsh"] = { 35, 45 },
+	["Tanaris"] = { 40, 50 },
+	["Azshara"] = { 45, 55 },
+	["Felwood"] = { 48, 55 },
+	["Un'Goro Crater"] = { 48, 55 },
+	["Moonglade"] = { 55, 60 },
+	["Silithus"] = { 55, 60 },
+	["Winterspring"] = { 53, 60 },
+	["Northern Barrens"] = { 10, 25 },
+	["Southern Barrens"] = { 25, 35 },
+	["Northern Stranglethorn"] = { 25, 35 },
+	["The Cape of Stranglethorn"] = { 30, 45 },
+	["Cape of Stranglethorn"] = { 30, 45 },
+}
+
+local function NormName(name)
+	if type(name) ~= "string" then return nil end
+	name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	name = name:lower():gsub("^the ", ""):gsub("'", "")
+	name = name:gsub("%s+", " ")
+	return (name:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local BY_NORM = {}
+for name, range in pairs(BY_NAME) do
+	local key = NormName(name)
+	if key then BY_NORM[key] = range end
+end
+BY_NORM["barrens"] = { 10, 25 }
+
 local GRID = 48 -- finer grid so pockets follow spawn clusters (was 24; looked blocky/shifted)
 local BAND = 4 -- mob levels grouped 1-4, 5-8, ...
 local SAMPLE = 64 -- continent hit-test resolution; the zone shape, not its bounding box
 local CELL_MIN = 3 -- need this many mob samples in a cell before it counts
 local COMP_MIN = 4 -- drop tiny components (noise)
 
-local lines, labels, fills = {}, {}, {}
-local usedLines, usedLabels, usedFills = 0, 0, 0
+local lines, labels, fills, arts = {}, {}, {}, {}
+local usedLines, usedLabels, usedFills, usedArts = 0, 0, 0, 0
+local labelAnchors = {}
 local bandCache = {} -- [uiMapID] = { points = { {x,y,level} } }
 local shapeCache = {} -- [continent uiMapID] = { [zoneID] = { {ix,iy}, ... } } or false
 local shapeJobs = {}
+local landJobs, landCache = {}, {}
+local LAND_N = 64
 local scanning = {}
 local areaToMap = {}
 local zoneDB
 local lastSig
+local paintedCanvas
+local failSig, failN
 local watch
 local acc = 0
 
@@ -152,28 +222,63 @@ local function LevelsFor(mapID)
 	end
 	local fb = FALLBACK[mapID]
 	if fb then return fb[1], fb[2] end
+	if C_Map and C_Map.GetMapInfo then
+		local ok, info = pcall(C_Map.GetMapInfo, mapID)
+		local name = ok and type(info) == "table" and (info.name or info.mapName)
+		if type(name) == "string" then
+			local named = BY_NAME[name] or BY_NORM[NormName(name) or ""]
+			if named then return named[1], named[2] end
+		end
+	end
 end
 
 local function RangeText(minL, maxL)
 	if minL == maxL then return tostring(minL) end
-	return string.format("%d-%d", minL, maxL)
+	-- Spaces keep "1 - 10" from reading as 110 when the wash is behind it.
+	return string.format("%d - %d", minL, maxL)
+end
+
+local host
+
+local function OverlayHost(canvas)
+	if not canvas then return nil end
+	if not host then
+		host = CreateFrame("Frame", "QuestRouteLevelOverlay", canvas)
+		host:EnableMouse(false)
+		if host.SetMouseClickEnabled then host:SetMouseClickEnabled(false) end
+		if host.SetMouseMotionEnabled then host:SetMouseMotionEnabled(false) end
+	end
+	if host:GetParent() ~= canvas then
+		host:SetParent(canvas)
+	end
+	host:ClearAllPoints()
+	host:SetAllPoints(canvas)
+	local level = (canvas:GetFrameLevel() or 1) + 30
+	if host:GetFrameLevel() ~= level then host:SetFrameLevel(level) end
+	host:Show()
+	return host
 end
 
 local function HideAll()
 	for i = 1, #lines do lines[i]:Hide() end
 	for i = 1, #labels do labels[i]:Hide() end
 	for i = 1, #fills do fills[i]:Hide() end
-	usedLines, usedLabels, usedFills = 0, 0, 0
+	for i = 1, #arts do arts[i]:Hide() end
+	if host then host:Hide() end
+	usedLines, usedLabels, usedFills, usedArts = 0, 0, 0, 0
+	wipe(labelAnchors)
 end
 
 local function ResetPools()
-	usedLines, usedLabels, usedFills = 0, 0, 0
+	usedLines, usedLabels, usedFills, usedArts = 0, 0, 0, 0
+	wipe(labelAnchors)
 end
 
 local function HideUnused()
 	for i = usedLines + 1, #lines do lines[i]:Hide() end
 	for i = usedLabels + 1, #labels do labels[i]:Hide() end
 	for i = usedFills + 1, #fills do fills[i]:Hide() end
+	for i = usedArts + 1, #arts do arts[i]:Hide() end
 end
 
 local function AddLine(canvas, x1, y1, x2, y2, r, g, b, width)
@@ -184,55 +289,104 @@ local function AddLine(canvas, x1, y1, x2, y2, r, g, b, width)
 	local dx, dy = px2 - px1, py2 - py1
 	local len = math.sqrt(dx * dx + dy * dy)
 	if len < 2 then return end
+	-- Extend past the joint so corners meet instead of leaving a gap.
+	local pad = (width or 3) * 0.65
+	local ux, uy = dx / len, dy / len
+	px1, py1 = px1 - ux * pad, py1 - uy * pad
+	px2, py2 = px2 + ux * pad, py2 + uy * pad
+	len = len + pad * 2
+	local parent = OverlayHost(canvas)
+	if not parent then return end
 	usedLines = usedLines + 1
-	local tex = lines[usedLines]
-	if not tex then
-		tex = canvas:CreateTexture(nil, "OVERLAY", nil, 2)
-		lines[usedLines] = tex
-	elseif tex:GetParent() ~= canvas then
-		tex:SetParent(canvas)
+	local frame = lines[usedLines]
+	if not frame or not frame.tex then
+		frame = CreateFrame("Frame", nil, parent)
+		frame:EnableMouse(false)
+		if frame.SetMouseClickEnabled then frame:SetMouseClickEnabled(false) end
+		frame.tex = frame:CreateTexture(nil, "OVERLAY")
+		frame.tex:SetAllPoints()
+		lines[usedLines] = frame
+	elseif frame:GetParent() ~= parent then
+		frame:SetParent(parent)
 	end
-	if tex.SetColorTexture then
-		tex:SetColorTexture(r, g, b, 0.95)
-	else
-		tex:SetTexture("Interface\\Buttons\\WHITE8X8")
-		tex:SetVertexColor(r, g, b, 0.95)
-	end
-	tex:ClearAllPoints()
-	tex:SetSize(len, width or 3)
-	tex:SetPoint("CENTER", canvas, "TOPLEFT", (px1 + px2) / 2, (py1 + py2) / 2)
+	local tex = frame.tex
+	tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+	tex:SetVertexColor(r or 1, g or 1, b or 1, 0.95)
+	frame:ClearAllPoints()
+	frame:SetSize(len, width or 3)
+	frame:SetPoint("CENTER", canvas, "TOPLEFT", (px1 + px2) / 2, (py1 + py2) / 2)
 	if tex.SetRotation then
 		tex:SetRotation(math.atan2(dy, dx))
 	end
-	tex:Show()
+	frame:Show()
 end
 
 local function AddLabel(canvas, x, y, text, r, g, b, size)
 	local cw, ch = CanvasWH(canvas)
 	if not cw then return end
+	local parent = OverlayHost(canvas)
+	if not parent then return end
+	size = size or 13
+	r, g, b = r or 1, g or 1, b or 1
+	-- Nudge a chip that would sit on another one. Stop after a couple of steps
+	-- so it stays over the zone it belongs to.
+	local px, py = x, y
+	local guard = 0
+	while guard < 3 do
+		local hit = false
+		for i = 1, #labelAnchors do
+			local ox, oy = labelAnchors[i][1], labelAnchors[i][2]
+			if math.abs(px - ox) < 0.05 and math.abs(py - oy) < 0.03 then
+				py = oy + 0.032
+				hit = true
+				break
+			end
+		end
+		if not hit then break end
+		guard = guard + 1
+	end
+	if py > 0.97 then py = y end
+	labelAnchors[#labelAnchors + 1] = { px, py }
 	usedLabels = usedLabels + 1
 	local frame = labels[usedLabels]
 	if not frame then
-		frame = CreateFrame("Frame", nil, canvas)
+		frame = CreateFrame("Frame", nil, parent)
 		frame:SetSize(140, 20)
 		frame:EnableMouse(false)
 		if frame.SetMouseClickEnabled then frame:SetMouseClickEnabled(false) end
 		frame.text = frame:CreateFontString(nil, "OVERLAY")
+		frame.plate = frame:CreateTexture(nil, "BACKGROUND")
+		frame.plate:SetTexture("Interface\\Buttons\\WHITE8X8")
 		labels[usedLabels] = frame
-	elseif frame:GetParent() ~= canvas then
-		frame:SetParent(canvas)
+	elseif frame:GetParent() ~= parent then
+		frame:SetParent(parent)
 	end
 	local fs = frame.text
-	local fontOk = pcall(fs.SetFont, fs, "Fonts\\FRIZQT__.TTF", size or 13, "OUTLINE")
+	local fontOk = pcall(fs.SetFont, fs, "Fonts\\FRIZQT__.TTF", size, "OUTLINE")
 	if not fontOk then
 		fs:SetFontObject(GameFontHighlight)
 	end
 	fs:ClearAllPoints()
 	fs:SetPoint("CENTER")
 	fs:SetText(text)
-	fs:SetTextColor(r, g, b)
+	fs:SetTextColor(0.35 + 0.65 * r, 0.35 + 0.65 * g, 0.35 + 0.65 * b)
+	local tw = fs:GetStringWidth() or 0
+	local th = fs:GetStringHeight() or 0
+	if tw < 8 then tw = #tostring(text) * size * 0.5 end
+	if th < 8 then th = size end
+	if not frame.plate then
+		frame.plate = frame:CreateTexture(nil, "BACKGROUND")
+		frame.plate:SetTexture("Interface\\Buttons\\WHITE8X8")
+	end
+	frame.plate:ClearAllPoints()
+	frame.plate:SetPoint("CENTER")
+	frame.plate:SetSize(tw + 10, th + 4)
+	frame.plate:SetVertexColor(r * 0.18, g * 0.18, b * 0.18, 0.9)
+	frame.plate:Show()
 	frame:ClearAllPoints()
-	frame:SetPoint("CENTER", canvas, "TOPLEFT", x * cw, -y * ch)
+	frame:SetSize(tw + 12, th + 6)
+	frame:SetPoint("CENTER", canvas, "TOPLEFT", px * cw, -py * ch)
+	frame:SetFrameLevel((parent:GetFrameLevel() or 1) + 4)
 	frame:Show()
 end
 
@@ -254,31 +408,38 @@ local function AddSpan(canvas, minX, maxX, minY, maxY, r, g, b, alpha)
 	if not cw then return end
 	local w, h = (maxX - minX) * cw, (maxY - minY) * ch
 	if w < 1 or h < 1 then return end
+	local parent = OverlayHost(canvas)
+	if not parent then return end
 	usedFills = usedFills + 1
-	local tex = fills[usedFills]
-	if not tex then
-		tex = canvas:CreateTexture(nil, "ARTWORK", nil, 1)
-		fills[usedFills] = tex
-	elseif tex:GetParent() ~= canvas then
-		tex:SetParent(canvas)
+	local frame = fills[usedFills]
+	if not frame or not frame.tex then
+		frame = CreateFrame("Frame", nil, parent)
+		frame:EnableMouse(false)
+		if frame.SetMouseClickEnabled then frame:SetMouseClickEnabled(false) end
+		if frame.SetMouseMotionEnabled then frame:SetMouseMotionEnabled(false) end
+		frame.tex = frame:CreateTexture(nil, "ARTWORK")
+		frame.tex:SetAllPoints()
+		fills[usedFills] = frame
+	elseif frame:GetParent() ~= parent then
+		frame:SetParent(parent)
 	end
+	local tex = frame.tex
 	tex:SetTexCoord(0, 1, 0, 1)
 	tex:SetBlendMode("BLEND")
 	tex:SetAlpha(1)
-	alpha = alpha or 0.30
-	if tex.SetColorTexture then
-		tex:SetColorTexture(r, g, b, alpha)
-	else
-		tex:SetTexture("Interface\\Buttons\\WHITE8X8")
-		tex:SetVertexColor(r, g, b, alpha)
-	end
-	tex:ClearAllPoints()
-	tex:SetSize(w, h)
-	tex:SetPoint("TOPLEFT", canvas, "TOPLEFT", minX * cw, -minY * ch)
-	tex:Show()
+	alpha = alpha or 0.36
+	tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+	tex:SetVertexColor(r or 1, g or 1, b or 1, alpha)
+	frame:SetFrameLevel((parent:GetFrameLevel() or 1) + 2)
+	frame:ClearAllPoints()
+	frame:SetSize(w, h)
+	frame:SetPoint("TOPLEFT", canvas, "TOPLEFT", minX * cw, -minY * ch)
+	frame:Show()
 end
 
 --- Fill and trace the cells that actually belong to one area.
+--- The grid outline is a staircase. Chain it, cut the corners, then drop any
+--- bend smaller than about one cell so a slope becomes one straight side.
 local function DrawMask(canvas, cells, n, r, g, b, alpha)
 	if not cells or #cells == 0 then return nil end
 	local occ = {}
@@ -293,114 +454,57 @@ local function DrawMask(canvas, cells, n, r, g, b, alpha)
 		if iy > maxY then maxY = iy end
 		sx, sy = sx + ix, sy + iy
 	end
-	local function has(ix, iy)
+	local function on(ix, iy)
 		return occ[ix * 256 + iy]
 	end
+	local function neighbors(ix, iy)
+		local c = 0
+		for dy = -1, 1 do
+			for dx = -1, 1 do
+				if (dx ~= 0 or dy ~= 0) and on(ix + dx, iy + dy) then c = c + 1 end
+			end
+		end
+		return c
+	end
+	-- Drop one-cell spurs, then fill one-cell notches. Real bays stay.
+	local drop, add = {}, {}
+	for iy = minY, maxY do
+		for ix = minX, maxX do
+			if on(ix, iy) and neighbors(ix, iy) <= 1 then
+				drop[#drop + 1] = ix * 256 + iy
+			end
+		end
+	end
+	for i = 1, #drop do occ[drop[i]] = nil end
+	for iy = minY - 1, maxY + 1 do
+		for ix = minX - 1, maxX + 1 do
+			if ix >= 1 and iy >= 1 and ix <= n and iy <= n and not on(ix, iy) and neighbors(ix, iy) >= 5 then
+				add[#add + 1] = { ix, iy }
+			end
+		end
+	end
+	for i = 1, #add do
+		local ix, iy = add[i][1], add[i][2]
+		occ[ix * 256 + iy] = true
+		if ix < minX then minX = ix end
+		if iy < minY then minY = iy end
+		if ix > maxX then maxX = ix end
+		if iy > maxY then maxY = iy end
+	end
+
+	-- Solid cells. The outline fill broke the wash into pockets, then a later redraw cleared it.
 	for iy = minY, maxY do
 		local ix = minX
 		while ix <= maxX do
-			if has(ix, iy) then
+			if on(ix, iy) then
 				local x0 = ix
-				while ix <= maxX and has(ix, iy) do ix = ix + 1 end
+				while ix <= maxX and on(ix, iy) do ix = ix + 1 end
 				AddSpan(canvas, (x0 - 1) / n, (ix - 1) / n, (iy - 1) / n, iy / n, r, g, b, alpha)
 			else
 				ix = ix + 1
 			end
 		end
 	end
-	-- Marching squares: straight borders stay straight, corners become diagonals
-	-- instead of a staircase. Colinear pieces are joined into one stroke.
-	local buckets = { h = {}, v = {}, a = {}, b = {} }
-	local function quant(v)
-		return math.floor(v * n * 2 + 0.5)
-	end
-	local function push(bucket, k, constant, lo, hi)
-		local row = bucket[k]
-		if not row then
-			row = { c = constant, spans = {} }
-			bucket[k] = row
-		end
-		row.spans[#row.spans + 1] = { lo, hi }
-	end
-	local function edge(x1, y1, x2, y2)
-		local dx, dy = x2 - x1, y2 - y1
-		if math.abs(dy) < 1e-5 then
-			if x1 > x2 then x1, x2 = x2, x1 end
-			push(buckets.h, quant(y1), y1, x1, x2)
-		elseif math.abs(dx) < 1e-5 then
-			if y1 > y2 then y1, y2 = y2, y1 end
-			push(buckets.v, quant(x1), x1, y1, y2)
-		elseif dx * dy > 0 then
-			if x1 > x2 then x1, x2 = x2, x1 end
-			push(buckets.a, quant(y1 - x1), y1 - x1, x1, x2)
-		else
-			if x1 > x2 then x1, x2 = x2, x1 end
-			push(buckets.b, quant(y1 + x1), y1 + x1, x1, x2)
-		end
-	end
-	for iy = minY - 1, maxY do
-		for ix = minX - 1, maxX do
-			local nw = has(ix, iy) and 1 or 0
-			local ne = has(ix + 1, iy) and 2 or 0
-			local sw = has(ix, iy + 1) and 4 or 0
-			local se = has(ix + 1, iy + 1) and 8 or 0
-			local mask = nw + ne + sw + se
-			if mask ~= 0 and mask ~= 15 then
-				local upx, upy = ix / n, (iy - 0.5) / n
-				local rtx, rty = (ix + 0.5) / n, iy / n
-				local dnx, dny = ix / n, (iy + 0.5) / n
-				local lfx, lfy = (ix - 0.5) / n, iy / n
-				if mask == 1 or mask == 14 then
-					edge(lfx, lfy, upx, upy)
-				elseif mask == 2 or mask == 13 then
-					edge(upx, upy, rtx, rty)
-				elseif mask == 4 or mask == 11 then
-					edge(lfx, lfy, dnx, dny)
-				elseif mask == 8 or mask == 7 then
-					edge(rtx, rty, dnx, dny)
-				elseif mask == 3 or mask == 12 then
-					edge(lfx, lfy, rtx, rty)
-				elseif mask == 5 or mask == 10 then
-					edge(upx, upy, dnx, dny)
-				elseif mask == 6 then
-					edge(upx, upy, rtx, rty)
-					edge(lfx, lfy, dnx, dny)
-				elseif mask == 9 then
-					edge(lfx, lfy, upx, upy)
-					edge(rtx, rty, dnx, dny)
-				end
-			end
-		end
-	end
-	local function stroke(bucket, kind)
-		for _, row in pairs(bucket) do
-			local spans = row.spans
-			table.sort(spans, function(p, s) return p[1] < s[1] end)
-			local i = 1
-			while i <= #spans do
-				local lo, hi = spans[i][1], spans[i][2]
-				local j = i + 1
-				while j <= #spans and spans[j][1] <= hi + (0.6 / n) do
-					if spans[j][2] > hi then hi = spans[j][2] end
-					j = j + 1
-				end
-				if kind == "h" then
-					AddLine(canvas, lo, row.c, hi, row.c, r, g, b, 2)
-				elseif kind == "v" then
-					AddLine(canvas, row.c, lo, row.c, hi, r, g, b, 2)
-				elseif kind == "a" then
-					AddLine(canvas, lo, lo + row.c, hi, hi + row.c, r, g, b, 2)
-				else
-					AddLine(canvas, lo, row.c - lo, hi, row.c - hi, r, g, b, 2)
-				end
-				i = j
-			end
-		end
-	end
-	stroke(buckets.h, "h")
-	stroke(buckets.v, "v")
-	stroke(buckets.a, "a")
-	stroke(buckets.b, "b")
 	local count = #cells
 	return (sx / count - 0.5) / n, (sy / count - 0.5) / n
 end
@@ -412,12 +516,20 @@ local function ZoneType()
 	return MAP_ZONE
 end
 
-local function IsBroad(mapType)
-	if mapType == MAP_WORLD or mapType == MAP_CONTINENT then return true end
-	if Enum and Enum.UIMapType then
-		if mapType == Enum.UIMapType.World or mapType == Enum.UIMapType.Continent then return true end
-	end
+local function IsWorld(mapType)
+	if mapType == MAP_WORLD then return true end
+	if Enum and Enum.UIMapType and mapType == Enum.UIMapType.World then return true end
 	return false
+end
+
+local function IsContinent(mapType)
+	if mapType == MAP_CONTINENT then return true end
+	if Enum and Enum.UIMapType and mapType == Enum.UIMapType.Continent then return true end
+	return false
+end
+
+local function IsBroad(mapType)
+	return IsWorld(mapType) or IsContinent(mapType)
 end
 
 local function KnownZones(mapID)
@@ -436,15 +548,15 @@ local function KnownZones(mapID)
 	return known
 end
 
---- The zone under a continent point, walking up from a cave or dungeon to the zone we have levels for.
-local function ZoneAt(parentMap, x, y, known)
+--- The zone under a point on the open map. A cave walks up to the zone that has a level range.
+local function ZoneAt(parentMap, x, y)
 	if not C_Map.GetMapInfoAtPosition then return nil end
 	local ok, info = pcall(C_Map.GetMapInfoAtPosition, parentMap, x, y)
 	if not ok or type(info) ~= "table" then return nil end
-	local id = info.mapID
+	local id = info.mapID or info.mapId
 	local guard = 0
-	while type(id) == "number" and id ~= parentMap and guard < 6 do
-		if known[id] then return id end
+	while type(id) == "number" and id ~= parentMap and guard < 8 do
+		if LevelsFor(id) then return id end
 		if not C_Map.GetMapInfo then return nil end
 		local okInfo, parentInfo = pcall(C_Map.GetMapInfo, id)
 		if not okInfo or type(parentInfo) ~= "table" then return nil end
@@ -500,7 +612,7 @@ local function StepShapes(mapID)
 	local n = job.n
 	local budget = 480
 	while budget > 0 and job.iy <= n do
-		local zone = ZoneAt(mapID, (job.ix - 0.5) / n, (job.iy - 0.5) / n, job.known)
+		local zone = ZoneAt(mapID, (job.ix - 0.5) / n, (job.iy - 0.5) / n)
 		if zone then
 			local list = job.zones[zone]
 			if not list then
@@ -535,45 +647,579 @@ end
 
 local function StartShapes(mapID)
 	if shapeCache[mapID] ~= nil or shapeJobs[mapID] then return end
-	local known = KnownZones(mapID)
-	local any = false
-	for _ in pairs(known) do
-		any = true
-		break
-	end
-	if not any or not C_Map.GetMapInfoAtPosition then
+	if not C_Map or not C_Map.GetMapInfoAtPosition then
 		shapeCache[mapID] = false
 		return
 	end
-	shapeJobs[mapID] = { ix = 1, iy = 1, n = SAMPLE, known = known, zones = {} }
+	shapeJobs[mapID] = { ix = 1, iy = 1, n = SAMPLE, zones = {} }
+end
+
+local zoneCatalog
+local rectCache = {}
+
+local function VecXY(v)
+	if type(v) ~= "table" or not v.GetXY then return nil end
+	local x, y = v:GetXY()
+	if type(x) ~= "number" or type(y) ~= "number" then return nil end
+	return x, y
+end
+
+local function MapPoint(first, second)
+	if type(first) == "number" and type(second) == "number" then return first, second end
+	local x, y = VecXY(first)
+	if x then return x, y end
+	return VecXY(second)
+end
+
+--- A point on a zone map, placed on the map that is open (zone, continent, or Azeroth).
+local function ProjectPoint(srcID, x, y, viewID)
+	if srcID == viewID then return x, y end
+	if not (C_Map and C_Map.GetWorldPosFromMapPos and C_Map.GetMapPosFromWorldPos and CreateVector2D) then
+		return nil
+	end
+	local ok, cont, world = pcall(C_Map.GetWorldPosFromMapPos, srcID, CreateVector2D(x, y))
+	if not ok or not world then return nil end
+	local wx, wy = VecXY(world)
+	if not wx then return nil end
+	local ok2, first, second = pcall(C_Map.GetMapPosFromWorldPos, cont, CreateVector2D(wx, wy), viewID)
+	if not ok2 then return nil end
+	local mx, my = MapPoint(first, second)
+	if not mx or mx < -0.08 or my < -0.08 or mx > 1.08 or my > 1.08 then return nil end
+	return mx, my
+end
+
+local function CornerSpan(srcID, viewID, inset)
+	local lo, hi = inset, 1 - inset
+	local pts = { { lo, lo }, { hi, lo }, { lo, hi }, { hi, hi } }
+	local minX, maxX, minY, maxY
+	local n = 0
+	for i = 1, 4 do
+		local x, y = ProjectPoint(srcID, pts[i][1], pts[i][2], viewID)
+		if x then
+			if not minX or x < minX then minX = x end
+			if not maxX or x > maxX then maxX = x end
+			if not minY or y < minY then minY = y end
+			if not maxY or y > maxY then maxY = y end
+			n = n + 1
+		end
+	end
+	return n, minX, maxX, minY, maxY
+end
+
+local function ProjectedRect(srcID, viewID)
+	if not srcID or not viewID or srcID == viewID then return nil end
+	local key = srcID * 4096 + viewID
+	local cached = rectCache[key]
+	if cached ~= nil then return cached[1], cached[2], cached[3], cached[4] end
+	local n, minX, maxX, minY, maxY = CornerSpan(srcID, viewID, 0)
+	if n < 3 then
+		n, minX, maxX, minY, maxY = CornerSpan(srcID, viewID, 0.12)
+	end
+	if n < 3 or not minX or (maxX - minX) < 0.012 or (maxY - minY) < 0.012 then
+		rectCache[key] = {}
+		return nil
+	end
+	if (maxX - minX) > 0.88 and (maxY - minY) > 0.88 then
+		rectCache[key] = {}
+		return nil
+	end
+	if minX < 0 then minX = 0 end
+	if minY < 0 then minY = 0 end
+	if maxX > 1 then maxX = 1 end
+	if maxY > 1 then maxY = 1 end
+	rectCache[key] = { minX, maxX, minY, maxY }
+	return minX, maxX, minY, maxY
+end
+
+local function ZoneCatalog()
+	if zoneCatalog then return zoneCatalog end
+	zoneCatalog = {}
+	if not C_Map or not C_Map.GetMapInfo then return zoneCatalog end
+	local best = {}
+	for id = 1, 3000 do
+		local ok, info = pcall(C_Map.GetMapInfo, id)
+		if ok and type(info) == "table" then
+			local minL, maxL = LevelsFor(id)
+			local key = NormName(info.name or info.mapName or "")
+			if minL and key and BY_NORM[key] then
+				if key and key ~= "" then
+					local row = best[key]
+					local zoned = info.mapType == ZoneType() or info.mapType == MAP_ZONE
+					if not row then
+						row = { ids = {}, minL = minL, maxL = maxL, zoned = false }
+						best[key] = row
+					end
+					if zoned and not row.zoned then
+						table.insert(row.ids, 1, id)
+						row.zoned = true
+						row.minL, row.maxL = minL, maxL
+					elseif #row.ids < 4 then
+						row.ids[#row.ids + 1] = id
+					end
+				end
+			end
+		end
+	end
+	for _, row in pairs(best) do
+		if #row.ids > 0 then zoneCatalog[#zoneCatalog + 1] = row end
+	end
+	return zoneCatalog
+end
+
+local function DrawPlaced(viewID, canvas)
+	local list = ZoneCatalog()
+	if not list then return false end
+	local player = PlayerLevel()
+	local drew = false
+	for i = 1, #list do
+		local zone = list[i]
+		local minX, maxX, minY, maxY
+		for j = 1, #zone.ids do
+			if zone.ids[j] ~= viewID then
+				minX, maxX, minY, maxY = ProjectedRect(zone.ids[j], viewID)
+				if minX then break end
+			end
+		end
+		if minX then
+			local r, g, b = RangeColor(zone.minL, zone.maxL, player)
+			AddSpan(canvas, minX, maxX, minY, maxY, r, g, b, 0.36)
+			AddLabel(
+				canvas,
+				(minX + maxX) / 2,
+				(minY + maxY) / 2,
+				RangeText(zone.minL, zone.maxL),
+				0.3 + r * 0.7,
+				0.3 + g * 0.7,
+				0.3 + b * 0.7,
+				(maxX - minX) > 0.08 and 14 or 11
+			)
+			drew = true
+		end
+	end
+	return drew
+end
+
+--- Levels for the map on screen. A zone uses its own range. An unnamed map
+--- still matches when a known zone fills the view.
+local function LevelsCovering(viewID)
+	local minL, maxL = LevelsFor(viewID)
+	if minL then return minL, maxL end
+	local list = ZoneCatalog()
+	if not list then return nil end
+	for i = 1, #list do
+		local zone = list[i]
+		for j = 1, #zone.ids do
+			if zone.ids[j] ~= viewID then
+				local a, b, c, d = ProjectedRect(zone.ids[j], viewID)
+				if a and (b - a) > 0.65 and (d - c) > 0.65 then
+					return zone.minL, zone.maxL
+				end
+			end
+		end
+	end
+end
+
+--- Zone highlight box as fractions of the map it was measured on.
+local function NormRect(group)
+	local tX, tY = group.tX, group.tY
+	local sX, sY = group.cX, group.cY
+	local mx = group.mx or 0.5
+	local my = group.my or 0.5
+	if type(tX) ~= "number" or type(tY) ~= "number" or type(sX) ~= "number" or type(sY) ~= "number" then
+		return nil
+	end
+	if not (tX > 0 and tX <= 1.5 and tY > 0 and tY <= 1.5) then
+		return nil
+	end
+	local loose
+	local function pack(left, top, w, h)
+		if w < 0.015 or h < 0.015 or w > 0.95 or h > 0.95 then return nil end
+		if left < -0.08 or top < -0.08 or left + w > 1.08 or top + h > 1.08 then return nil end
+		local hit = mx >= left - 0.04 and mx <= left + w + 0.04 and my >= top - 0.04 and my <= top + h + 0.04
+		if hit then return left, top, w, h end
+		if not loose then loose = { left, top, w, h } end
+	end
+	local left, top, w, h = pack(sX, sY, tX, tY)
+	if left then return left, top, w, h end
+	left, top, w, h = pack(sX - tX * 0.5, sY - tY * 0.5, tX, tY)
+	if left then return left, top, w, h end
+	if loose then return loose[1], loose[2], loose[3], loose[4] end
+end
+
+--- The client already stores each zone as a shaped highlight. textureX/scrollChildX are
+--- fractions of the canvas (the same numbers UpdateMapHighlight uses). The art's own
+--- alpha is the coastline, so the quad must be that size and not the zone's rectangle.
+local function OfficialRect(group, cw, ch)
+	local nx, ny, nw, nh = NormRect(group)
+	if nx then
+		return nx * cw, ny * ch, nw * cw, nh * ch
+	end
+	local tX, tY = group.tX, group.tY
+	local sX, sY = group.cX, group.cY
+	local mx = group.mx or 0.5
+	local my = group.my or 0.5
+	if type(tX) ~= "number" or type(tY) ~= "number" or type(sX) ~= "number" or type(sY) ~= "number" then
+		return nil
+	end
+	local loose
+	local function pack(left, top, w, h)
+		if not left or w < cw * 0.015 or h < ch * 0.015 or w > cw * 0.95 or h > ch * 0.95 then
+			return nil
+		end
+		local nx0, ny0 = left / cw, top / ch
+		local hit = mx >= nx0 - 0.04 and mx <= nx0 + w / cw + 0.04 and my >= ny0 - 0.04 and my <= ny0 + h / ch + 0.04
+		if hit then
+			return left, top, w, h
+		end
+		if not loose then
+			loose = { left, top, w, h }
+		end
+	end
+	if tX > 8 and tY > 8 then
+		local left, top, w, h = pack(sX, math.abs(sY), tX, tY)
+		if left then return left, top, w, h end
+		left, top, w, h = pack(sX - tX * 0.5, math.abs(sY) - tY * 0.5, tX, tY)
+		if left then return left, top, w, h end
+	end
+	if loose then
+		return loose[1], loose[2], loose[3], loose[4]
+	end
+end
+
+local function AddArt(canvas, group, left, top, w, h, r, g, b)
+	local parent = OverlayHost(canvas)
+	if not parent then return false end
+	local slot = usedArts + 1
+	local tex = arts[slot]
+	if not tex then
+		tex = parent:CreateTexture(nil, "ARTWORK")
+		arts[slot] = tex
+	elseif tex:GetParent() ~= parent then
+		tex:SetParent(parent)
+	end
+	-- The highlight art is a light zone shape on black, authored for additive blending.
+	-- BLEND draws that black as a solid block. ADD keeps the shape and drops the black.
+	tex:SetBlendMode("ADD")
+	tex:SetAlpha(1)
+	if type(group.file) == "number" and group.file > 0 then
+		tex:SetTexture(group.file)
+	elseif type(group.atlas) == "string" and group.atlas ~= "" and tex.SetAtlas then
+		local ok = pcall(tex.SetAtlas, tex, group.atlas)
+		if not ok then
+			tex:Hide()
+			return false
+		end
+	else
+		tex:Hide()
+		return false
+	end
+	local pX, pY = group.pX, group.pY
+	if type(pX) == "number" and type(pY) == "number" and pX > 0 and pX <= 1 and pY > 0 and pY <= 1 then
+		tex:SetTexCoord(0, pX, 0, pY)
+	else
+		tex:SetTexCoord(0, 1, 0, 1)
+	end
+	tex:SetVertexColor(r, g, b, 1)
+	tex:ClearAllPoints()
+	tex:SetSize(math.max(4, w), math.max(4, h))
+	tex:SetPoint("TOPLEFT", canvas, "TOPLEFT", left, -top)
+	tex:Show()
+	usedArts = slot
+	return true
+end
+
+--- Walk the open map. A highlight hit is land; the zone rectangle includes ocean, so it is not used.
+local function PumpLand(mapID)
+	if landCache[mapID] ~= nil then return landCache[mapID] end
+	if not C_Map or not C_Map.GetMapHighlightInfoAtPosition then
+		landCache[mapID] = false
+		return false
+	end
+	local job = landJobs[mapID]
+	if not job then
+		job = { ix = 1, iy = 1, groups = {}, hits = 0 }
+		landJobs[mapID] = job
+	end
+	local n = LAND_N
+	local budget = 400
+	while budget > 0 and job.iy <= n do
+		local x = (job.ix - 0.5) / n
+		local y = (job.iy - 0.5) / n
+		local ok, file, atlas, pX, pY, tX, tY, cX, cY = pcall(C_Map.GetMapHighlightInfoAtPosition, mapID, x, y)
+		if not ok then
+			landJobs[mapID] = nil
+			landCache[mapID] = false
+			return false
+		end
+		local key
+		if type(file) == "number" and file > 0 then
+			key = "f" .. file
+		elseif type(atlas) == "string" and atlas ~= "" then
+			key = "a" .. atlas
+		end
+		if key then
+			job.hits = job.hits + 1
+			local group = job.groups[key]
+			if not group then
+				group = {
+					file = type(file) == "number" and file or 0,
+					atlas = type(atlas) == "string" and atlas or nil,
+					pX = pX, pY = pY, tX = tX, tY = tY, cX = cX, cY = cY,
+					cells = {}, sx = 0, sy = 0, count = 0,
+				}
+				job.groups[key] = group
+			end
+			local zone = ZoneAt(mapID, x, y)
+			if zone then
+				if not group.zone then group.zone = zone end
+				group.cells[#group.cells + 1] = { job.ix, job.iy }
+				group.sx = group.sx + x
+				group.sy = group.sy + y
+				group.count = group.count + 1
+				if not group.minX or x < group.minX then group.minX = x end
+				if not group.maxX or x > group.maxX then group.maxX = x end
+				if not group.minY or y < group.minY then group.minY = y end
+				if not group.maxY or y > group.maxY then group.maxY = y end
+			end
+		end
+		job.ix = job.ix + 1
+		if job.ix > n then
+			job.ix = 1
+			job.iy = job.iy + 1
+		end
+		budget = budget - 1
+	end
+	if job.iy <= n then
+		return "pending"
+	end
+	landJobs[mapID] = nil
+	if job.hits < 8 then
+		landCache[mapID] = false
+		return false
+	end
+	local list = {}
+	for _, group in pairs(job.groups) do
+		if group.zone and group.count >= 2 then
+			group.mx = group.sx / group.count
+			group.my = group.sy / group.count
+			list[#list + 1] = group
+		end
+	end
+	if #list < 3 then
+		landCache[mapID] = false
+		return false
+	end
+	landCache[mapID] = list
+	return list
+end
+
+local function PaintLand(canvas, list)
+	local cw, ch = CanvasWH(canvas)
+	if not cw then return "drawn" end
+	local player = PlayerLevel()
+	local bestCount, bestGroup = {}, {}
+	for i = 1, #list do
+		local group = list[i]
+		local prev = bestCount[group.zone]
+		if not prev or group.count > prev then
+			bestCount[group.zone] = group.count
+			bestGroup[group.zone] = group
+		end
+	end
+	local placedZone = {}
+	for i = 1, #list do
+		local group = list[i]
+		local left, top, w, h = OfficialRect(group, cw, ch)
+		if left then
+			local minL, maxL = LevelsFor(group.zone)
+			if minL then
+				local r, g, b = RangeColor(minL, maxL, player)
+				if AddArt(canvas, group, left, top, w, h, r, g, b) then
+					placedZone[group.zone] = true
+				end
+			end
+		end
+	end
+	for zone, group in pairs(bestGroup) do
+		if placedZone[zone] then
+			local minL, maxL = LevelsFor(zone)
+			if minL then
+				local r, g, b = RangeColor(minL, maxL, player)
+				AddLabel(canvas, group.mx, group.my, RangeText(minL, maxL), r, g, b, 13)
+			end
+		end
+	end
+	-- A miss stays blank. Filling the zone rectangle is what made the overlay a stack of squares.
+	return "drawn"
+end
+
+--- "pending" while the land scan is still walking, "drawn" once the shapes are up, nil to use the old grid.
+local function TryLand(mapID, canvas)
+	local ready = PumpLand(mapID)
+	if ready == "pending" then return "pending" end
+	if type(ready) ~= "table" then return nil end
+	return PaintLand(canvas, ready)
 end
 
 local function DrawChildren(mapID, canvas)
-	if shapeCache[mapID] == false then
-		return DrawChildRects(mapID, canvas)
-	end
-	if shapeCache[mapID] then
-		return DrawZonesFromCells(canvas, shapeCache[mapID], SAMPLE)
-	end
-	if not shapeJobs[mapID] then
+	if shapeCache[mapID] == nil and not shapeJobs[mapID] then
 		StartShapes(mapID)
-		if shapeCache[mapID] == false then
-			return DrawChildRects(mapID, canvas)
-		end
 	end
 	if shapeJobs[mapID] then
 		StepShapes(mapID)
 	end
-	if shapeCache[mapID] == false then
-		return DrawChildRects(mapID, canvas)
+	local zones = shapeCache[mapID]
+	if type(zones) ~= "table" and shapeJobs[mapID] then
+		zones = shapeJobs[mapID].zones
 	end
-	if shapeCache[mapID] then
-		return DrawZonesFromCells(canvas, shapeCache[mapID], SAMPLE)
-	end
-	if shapeJobs[mapID] then
-		return DrawZonesFromCells(canvas, shapeJobs[mapID].zones, SAMPLE)
+	if type(zones) == "table" then
+		return DrawZonesFromCells(canvas, zones, SAMPLE)
 	end
 	return false
+end
+
+--- A continent's rectangle on the world map. Large on purpose: Kalimdor is not a zone.
+local function ChildRect(childID, parentID)
+	if not C_Map or not C_Map.GetMapRectOnMap then return nil end
+	local ok, minX, maxX, minY, maxY = pcall(C_Map.GetMapRectOnMap, childID, parentID)
+	if not ok or type(minX) ~= "number" or type(maxX) ~= "number" or type(minY) ~= "number" or type(maxY) ~= "number" then
+		return nil
+	end
+	if maxX - minX < 0.04 or maxY - minY < 0.04 then return nil end
+	return minX, maxX, minY, maxY
+end
+
+local function HasLeveledChild(mapID)
+	if not C_Map or not C_Map.GetMapChildrenInfo then return false end
+	local ok, children = pcall(C_Map.GetMapChildrenInfo, mapID, nil, false)
+	if not ok or type(children) ~= "table" then return false end
+	for i = 1, #children do
+		local id = children[i] and (children[i].mapID or children[i].mapId)
+		if id and id ~= mapID and LevelsFor(id) then return true end
+	end
+	return false
+end
+
+local function Continents(worldID)
+	local list = {}
+	if not C_Map or not C_Map.GetMapChildrenInfo then return list end
+	local ok, children = pcall(C_Map.GetMapChildrenInfo, worldID, nil, false)
+	if not ok or type(children) ~= "table" then return list end
+	for i = 1, #children do
+		local child = children[i]
+		local id = child and (child.mapID or child.mapId)
+		if id and id ~= worldID and (IsContinent(child.mapType) or HasLeveledChild(id)) then
+			list[#list + 1] = id
+		end
+	end
+	return list
+end
+
+local WORLD_N = 96
+
+--- Stamp continent-grid cells into the world-map grid through the continent's rectangle.
+local function ProjectCells(cells, n, minX, maxX, minY, maxY)
+	local out, seen = {}, {}
+	local dx, dy = maxX - minX, maxY - minY
+	for i = 1, #cells do
+		local ix, iy = cells[i][1], cells[i][2]
+		local x0 = minX + (ix - 1) / n * dx
+		local x1 = minX + ix / n * dx
+		local y0 = minY + (iy - 1) / n * dy
+		local y1 = minY + iy / n * dy
+		local gx0 = math.max(1, math.floor(x0 * WORLD_N) + 1)
+		local gx1 = math.min(WORLD_N, math.ceil(x1 * WORLD_N))
+		local gy0 = math.max(1, math.floor(y0 * WORLD_N) + 1)
+		local gy1 = math.min(WORLD_N, math.ceil(y1 * WORLD_N))
+		if gx1 < gx0 then gx1 = gx0 end
+		if gy1 < gy0 then gy1 = gy0 end
+		for gx = gx0, gx1 do
+			for gy = gy0, gy1 do
+				local key = gx * 256 + gy
+				if not seen[key] then
+					seen[key] = true
+					out[#out + 1] = { gx, gy }
+				end
+			end
+		end
+	end
+	return out
+end
+
+local projectedCache = {}
+
+--- Move a finished continent shape onto the world map, one cell at a time.
+local function ProjectZoneToView(cells, n, srcMap, viewMap)
+	local out, seen = {}, {}
+	for i = 1, #cells do
+		local x = (cells[i][1] - 0.5) / n
+		local y = (cells[i][2] - 0.5) / n
+		local vx, vy = ProjectPoint(srcMap, x, y, viewMap)
+		if vx then
+			local gx = math.floor(vx * WORLD_N) + 1
+			local gy = math.floor(vy * WORLD_N) + 1
+			if gx < 1 then gx = 1 elseif gx > WORLD_N then gx = WORLD_N end
+			if gy < 1 then gy = 1 elseif gy > WORLD_N then gy = WORLD_N end
+			local key = gx * 256 + gy
+			if not seen[key] then
+				seen[key] = true
+				out[#out + 1] = { gx, gy }
+			end
+		end
+	end
+	if #out >= 4 then return out end
+	local minX, maxX, minY, maxY = ChildRect(srcMap, viewMap)
+	if not minX then return nil end
+	return ProjectCells(cells, n, minX, maxX, minY, maxY)
+end
+
+local function DrawWorld(worldID, canvas)
+	local continents = Continents(worldID)
+	if #continents == 0 then
+		return DrawChildren(worldID, canvas)
+	end
+	local stepped = false
+	local drew = false
+	local player = PlayerLevel()
+	for i = 1, #continents do
+		local cid = continents[i]
+		if shapeCache[cid] == nil and not shapeJobs[cid] then
+			StartShapes(cid)
+		end
+		if shapeJobs[cid] and not stepped then
+			StepShapes(cid)
+			stepped = true
+		end
+		local zones = shapeCache[cid]
+		if type(zones) == "table" then
+			local key = tostring(cid) .. ":" .. tostring(worldID)
+			local cached = projectedCache[key]
+			if not cached then
+				cached = {}
+				for id, cells in pairs(zones) do
+					if cells and #cells >= 4 then
+						local projected = ProjectZoneToView(cells, SAMPLE, cid, worldID)
+						if projected and #projected >= 4 then
+							cached[id] = projected
+						end
+					end
+				end
+				projectedCache[key] = cached
+			end
+			for id, projected in pairs(cached) do
+				local minL, maxL = LevelsFor(id)
+				if minL then
+					local r, g, b = RangeColor(minL, maxL, player)
+					local cx, cy = DrawMask(canvas, projected, WORLD_N, r, g, b, 0.30)
+					if cx then
+						AddLabel(canvas, cx, cy, RangeText(minL, maxL), r, g, b, 11)
+						drew = true
+					end
+				end
+			end
+		end
+	end
+	return drew
 end
 
 local function ZoneModule()
@@ -839,18 +1485,91 @@ local function StartScan(mapID)
 end
 
 local function DrawZone(mapID, canvas)
-	local cached = bandCache[mapID]
-	if not cached and not scanning[mapID] then
-		StartScan(mapID)
+	-- Keep the zone color. Mob pockets used to replace it, then vanish once the scan finished.
+	local minL, maxL = LevelsCovering(mapID)
+	if not minL then
+		minL, maxL = LevelsFor(mapID)
 	end
-	if cached and cached.points and #cached.points >= 8 then
-		if DrawBands(canvas, cached.points) then return end
+	if not minL then return end
+	local r, g, b = RangeColor(minL, maxL, PlayerLevel())
+	AddSpan(canvas, 0, 1, 0, 1, r, g, b, 0.32)
+	AddLabel(canvas, 0.5, 0.14, RangeText(minL, maxL), 0.3 + r * 0.7, 0.3 + g * 0.7, 0.3 + b * 0.7, 18)
+end
+
+--- Drop a continent's zone art into that continent's rectangle on the world map.
+local function PaintListInRect(canvas, list, minX, maxX, minY, maxY, fontSize)
+	local cw, ch = CanvasWH(canvas)
+	if not cw or type(list) ~= "table" then return false end
+	local dx, dy = maxX - minX, maxY - minY
+	if dx < 0.02 or dy < 0.02 then return false end
+	local player = PlayerLevel()
+	local bestCount, bestGroup, placed = {}, {}, {}
+	for i = 1, #list do
+		local group = list[i]
+		if not bestCount[group.zone] or group.count > bestCount[group.zone] then
+			bestCount[group.zone] = group.count
+			bestGroup[group.zone] = group
+		end
 	end
-	if scanning[mapID] and not cached then
-		DrawCaption(canvas, mapID)
-		return
+	local any = false
+	for i = 1, #list do
+		local group = list[i]
+		local nx, ny, nw, nh = NormRect(group)
+		local minL, maxL = nx and LevelsFor(group.zone)
+		if minL then
+			local r, g, b = RangeColor(minL, maxL, player)
+			local left = (minX + nx * dx) * cw
+			local top = (minY + ny * dy) * ch
+			local w, h = nw * dx * cw, nh * dy * ch
+			if w >= 4 and h >= 4 and AddArt(canvas, group, left, top, w, h, r, g, b) then
+				placed[group.zone] = true
+				any = true
+			end
+		end
 	end
-	DrawCaption(canvas, mapID)
+	for zone, group in pairs(bestGroup) do
+		if placed[zone] then
+			local minL, maxL = LevelsFor(zone)
+			if minL then
+				local r, g, b = RangeColor(minL, maxL, player)
+				AddLabel(canvas, minX + (group.mx or 0.5) * dx, minY + (group.my or 0.5) * dy, RangeText(minL, maxL), r, g, b, fontSize or 10)
+			end
+		end
+	end
+	return any
+end
+
+--- The world map's own highlights are whole continents. Zone shapes are measured on each
+--- continent, then laid into that continent's rectangle here.
+local function DrawWorldZones(worldID, canvas)
+	local continents = Continents(worldID)
+	if #continents == 0 then
+		return TryLand(worldID, canvas)
+	end
+	local pending = false
+	local stepped = false
+	for i = 1, #continents do
+		local cid = continents[i]
+		local ready = landCache[cid]
+		if ready == nil then
+			if not stepped then
+				ready = PumpLand(cid)
+				stepped = true
+			else
+				pending = true
+			end
+		end
+		if ready == "pending" then
+			pending = true
+		elseif type(ready) == "table" then
+			local minX, maxX, minY, maxY = ChildRect(cid, worldID)
+			if minX then
+				PaintListInRect(canvas, ready, minX, maxX, minY, maxY, 10)
+			end
+		end
+	end
+	if pending then return "pending" end
+	return "drawn"
 end
 
 local function Draw()
@@ -871,15 +1590,39 @@ local function Draw()
 	ResetPools()
 	local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
 	local mapType = info and info.mapType
-	if IsBroad(mapType) then
-		local drew = DrawChildren(mapID, canvas)
-		if not drew then
-			AddLabel(canvas, 0.5, 0.5, "Zoom to a continent to see level ranges", 0.85, 0.85, 0.85, 13)
+	-- A region is whatever map holds the continents, even when its type is not World.
+	local kind = IsWorld(mapType) and "world" or (IsContinent(mapType) and "continent" or nil)
+	if not kind then
+		local continents = Continents(mapID)
+		if #continents > 0 then
+			kind = "world"
+		elseif HasLeveledChild(mapID) then
+			kind = "continent"
 		end
-	else
-		DrawZone(mapID, canvas)
+	end
+	local pending = false
+	local drewLand = false
+	if kind == "world" or kind == "continent" then
+		local landState = kind == "world" and DrawWorldZones(mapID, canvas) or TryLand(mapID, canvas)
+		if landState == "pending" then
+			HideUnused()
+			return true
+		elseif landState == "drawn" then
+			drewLand = true
+		end
+	end
+	if not drewLand then
+		if kind == "world" then
+			DrawWorld(mapID, canvas)
+		elseif kind == "continent" then
+			DrawChildren(mapID, canvas)
+			if shapeJobs[mapID] then pending = true end
+		else
+			DrawZone(mapID, canvas)
+		end
 	end
 	HideUnused()
+	return pending
 end
 
 local function Signature()
@@ -903,27 +1646,43 @@ function QuestRouteMapLevels.Pump()
 	if not Enabled() then
 		HideAll()
 		lastSig = Signature()
+		paintedCanvas = nil
 		return
+	end
+	local canvas = Canvas()
+	if canvas ~= paintedCanvas then
+		lastSig = nil
 	end
 	local sig = Signature()
-	if sig ~= lastSig then
-		lastSig = sig
-		Draw()
+	if sig == lastSig then return end
+	if failSig == sig and failN >= 4 then return end
+	local ok, pending = pcall(Draw)
+	if not ok then
+		if failSig ~= sig then failN = 1 else failN = failN + 1 end
+		failSig = sig
+		lastSig = nil
 		return
 	end
-	-- Mob data can show up after the first paint. Try again without waiting for a zoom.
-	if not WorldMapFrame:IsShown() or not Enabled() then return end
-	local mapID = WorldMapFrame.GetMapID and WorldMapFrame:GetMapID()
-	if not mapID or bandCache[mapID] or scanning[mapID] then return end
-	local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
-	if info and IsBroad(info.mapType) then return end
-	StartScan(mapID)
+	failN = 0
+	paintedCanvas = canvas
+	-- A land scan still walking must be allowed to draw again. Locking the
+	-- signature here is what used to freeze a half-finished grid.
+	if pending then
+		lastSig = nil
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, QuestRouteMapLevels.Pump)
+		end
+		return
+	end
+	lastSig = sig
 end
 
 function QuestRouteMapLevels.Refresh()
 	wipe(bandCache)
 	wipe(scanning)
 	wipe(areaToMap)
+	wipe(landCache)
+	wipe(landJobs)
 	lastSig = nil
 	QuestRouteMapLevels.Pump()
 end

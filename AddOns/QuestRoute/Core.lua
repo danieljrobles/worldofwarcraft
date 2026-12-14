@@ -922,9 +922,9 @@ local function ToggleQuestMark(questId, kind, title, questLevel)
 	end
 	SetQuestMark(questId, kind, title, questLevel)
 	if kind == "hard" then
-		Print("marked too hard: " .. tostring(title or questId) .. " — shelved until +" .. HARD_CLEAR_LEVELS .. " levels or you click H again")
+		Print("marked too hard: " .. tostring(title or questId) .. " — off the route. Click Unshelve to put it back.")
 	else
-		Print("skipped: " .. tostring(title or questId) .. " (stays out until you click S again)")
+		Print("skipped: " .. tostring(title or questId) .. " — click Unskip to put it back.")
 	end
 	return kind
 end
@@ -2415,7 +2415,9 @@ local function BuildRouteQuestie()
 					ok, spawn, zone, name, dist = true, fSpawn, fZone, fName, fDist
 				end
 			end
-			if ok and spawn and dist and dist < 400000 then
+			-- Another continent comes back as 500000+. That is "far", not "no location".
+			if ok and spawn and dist then
+				local far = dist >= 400000
 				local progress = ObjectiveProgress(quest)
 				local qLevel = QuestLevel(quest)
 				local difficulty = AssessQuestDifficulty(quest, questId, playerLevel)
@@ -2456,6 +2458,12 @@ local function BuildRouteQuestie()
 					end
 					if not zoneName then zoneName = fallback end
 				end
+				if (not zoneName or zoneName == "") and zone and C_Map and C_Map.GetAreaInfo then
+					local okArea, areaName = pcall(C_Map.GetAreaInfo, zone)
+					if okArea and type(areaName) == "string" and areaName ~= "" then
+						zoneName = areaName
+					end
+				end
 
 				rows[#rows + 1] = AttachRewards({
 					id = questId,
@@ -2465,6 +2473,8 @@ local function BuildRouteQuestie()
 					level = qLevel,
 					progress = progress,
 					turnIn = turnIn,
+					far = far or nil,
+					travelMode = far and "far" or nil,
 					spawn = spawn,
 					zone = zone,
 					uiMapId = uiMap,
@@ -2916,7 +2926,7 @@ end
 
 function COL.BringUp(frame)
 	if not frame then return end
-	if frame.SetToplevel then frame:SetToplevel(true) end
+	-- Do not call SetToplevel here. Doing it on a click makes this client close the world map.
 	if frame.Raise then frame:Raise() end
 end
 
@@ -3191,12 +3201,13 @@ function COL.Menu(owner)
 			if self.rows[i].line then self.rows[i].line:Hide() end
 		end
 		self:SetHeight(-y + 6)
-		self:SetWidth(168)
+		self:SetWidth(self.menuWidth or 168)
 		self:ClearAllPoints()
 		self:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -4)
 		self:Show()
 		self:Raise()
 	end
+	if COL.Stack and COL.Stack.Watch then COL.Stack.Watch(m, "menu") end
 	return m
 end
 
@@ -3360,6 +3371,36 @@ function COL.SetItemUseButton(btn, itemId, wantUse)
 	return canUse
 end
 
+--- Use a quest item from the description. The description stays a normal frame so it can close in combat.
+function COL.UseOwnedItem(itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return end
+	if InCombatLockdown and InCombatLockdown() then return end
+	local slots = GetContainerNumSlots
+	local slotId = GetContainerItemID
+	local use = UseContainerItem
+	if not slots and C_Container then
+		slots = C_Container.GetContainerNumSlots
+		slotId = C_Container.GetContainerItemID
+		use = C_Container.UseContainerItem
+	end
+	if slots and slotId and use then
+		for bag = 0, 4 do
+			local n = slots(bag) or 0
+			for slot = 1, n do
+				if slotId(bag, slot) == itemId then
+					use(bag, slot)
+					return
+				end
+			end
+		end
+	end
+	if UseItemByName and GetItemInfo then
+		local name = GetItemInfo(itemId)
+		if name then UseItemByName(name) end
+	end
+end
+
 function COL.PanelButton(parent)
 	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
 	b:SetSize(80, 22)
@@ -3479,10 +3520,11 @@ end
 --- Visible optional columns from the right: { key, width, rightEdge }
 local function VisibleColLayout()
 	local layout = {}
-	local x = COL.pad
+	local x = COL.pad + ((COL.Pod and COL.Pod.gutter) or 0)
 	for i = #COL_DEFS, 1, -1 do
 		local def = COL_DEFS[i]
-		if ColVisible(def.key) then
+		local folded = COL.Pod and COL.Pod.hideCol and COL.Pod.hideCol[def.key]
+		if ColVisible(def.key) and not folded then
 			layout[#layout + 1] = {
 				key = def.key,
 				label = def.label,
@@ -3510,8 +3552,8 @@ end
 
 local function LayoutColumns()
 	if not ui then return end
+	if COL.Pod and COL.Pod.Prep then COL.Pod.Prep() end
 	local ordered = VisibleColLayout()
-	ui:SetWidth(FrameWidthForCols())
 
 	-- Header labels
 	if ui.headerLabels then
@@ -3621,7 +3663,9 @@ local function LayoutColumns()
 		if questRight then
 			btn.quest:SetPoint("RIGHT", questRight - 8, 0)
 		else
-			btn.quest:SetPoint("RIGHT", -COL.pad, 0)
+			local right = -COL.pad
+			if COL.Pod and COL.Pod.foldActions then right = -((COL.Pod.gutter or 26)) end
+			btn.quest:SetPoint("RIGHT", right, 0)
 		end
 	end
 end
@@ -3631,6 +3675,7 @@ local function PaintRow(btn, index, row)
 	btn.row = row
 	if not row then
 		btn:Hide()
+		if btn.more then btn.more:Hide() end
 		return
 	end
 	btn:Show()
@@ -3643,7 +3688,7 @@ local function PaintRow(btn, index, row)
 	end
 	if row.difficulty and (row.difficulty.severity or 0) >= 3 and not row.turnIn then
 		title = "|cffff6655[Hard]|r " .. title
-	elseif row.difficulty and (row.difficulty.severity or 0) >= 2 and not row.turnIn then
+	elseif row.difficulty and not row.turnIn and (row.difficulty.eliteQuest or row.difficulty.eliteNpc) then
 		title = "|cffffaa55[Elite]|r " .. title
 	end
 	if type(row.zoneName) == "string" and row.zoneName ~= "" then
@@ -3803,6 +3848,10 @@ local function PaintRow(btn, index, row)
 		btn.bg:SetColorTexture(0.12, 0.115, 0.10, index % 2 == 0 and 0.72 or 0.4)
 		btn.quest:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	end
+	if COL.Pod and COL.Pod.EnsureMore then
+		local more = COL.Pod.EnsureMore(btn)
+		if more then more:SetShown(COL.Pod.foldActions and true or false) end
+	end
 end
 
 UpdateCombatFocusUI = function()
@@ -3900,7 +3949,7 @@ local function BuildHardDialog()
 		local r = pendingMarkRow
 		HideHardDialog()
 		if not r then return end
-		ToggleQuestMark(r.id, "hard", r.title, r.level)
+		SetQuestMark(r.id, "hard", r.title, r.level)
 		AfterMarkChange(r)
 		Print("hidden from route: " .. tostring(r.title) .. " (still in quest log / on map)")
 	end)
@@ -3912,6 +3961,7 @@ local function BuildHardDialog()
 	f.cancel = cancel
 
 	hardDialog = f
+	if COL.Stack and COL.Stack.Watch then COL.Stack.Watch(f, "hard") end
 	return f
 end
 
@@ -3924,7 +3974,7 @@ ShowHardDialog = function(row)
 		"|cffffffffAbandon|r removes it from your log and Questie map.\n\n"
 			.. "|cffffffffHide from route|r keeps the quest but drops it from Quest Route "
 			.. "(and stops the TomTom arrow for it).\n\n"
-			.. "|cff8899aaYou can unhide later by clicking H again.|r"
+			.. "|cff8899aaPut it back with Unshelve on that quest.|r"
 	)
 	f:Show()
 	f:Raise()
@@ -4089,11 +4139,14 @@ UpdatePinChrome = function()
 	if ui.hint then
 		if not wpOn then
 			ui.hint:SetText("Waypoints paused  ·  TomTom is yours  ·  play resumes the route")
+			ui.hint:Show()
 		elseif arrowManual and lastArrowQuestId then
 			local mode = db.pinSticky ~= false and "sticky" or "until next update"
-			ui.hint:SetText("Pinned (" .. mode .. ")  ·  Right-click pin again or Auto to clear")
+			ui.hint:SetText("Pinned (" .. mode .. ")  ·  Right-click the row again or Auto to clear")
+			ui.hint:Show()
 		else
-			ui.hint:SetText("Click = details  ·  Right-click = pin  ·  + promotes  ·  - demotes")
+			ui.hint:SetText("")
+			ui.hint:Hide()
 		end
 	end
 	StylePauseButton(ui.arrowBtn, wpOn)
@@ -4167,10 +4220,9 @@ ClearManualPin = function(quiet)
 	UpdatePinChrome()
 end
 
---- Active path rows; Hard/Skip only if showShelved is on.
+--- Active path rows, then shelved ones so they can be put back.
 local function VisibleRouteRows()
 	EnsureDB()
-	local cap = math.min(db.topN or 8, MAX_ROWS)
 	local active, shelved = {}, {}
 	for _, r in ipairs(lastRoute or {}) do
 		if r.mark then
@@ -4179,15 +4231,18 @@ local function VisibleRouteRows()
 			active[#active + 1] = r
 		end
 	end
+	local reserve = #shelved
+	if reserve > 4 then reserve = 4 end
+	if reserve > MAX_ROWS - 1 then reserve = MAX_ROWS - 1 end
+	local cap = math.min(db.topN or 8, MAX_ROWS - reserve)
+	if cap < 1 then cap = 1 end
 	local out = {}
 	for i = 1, math.min(cap, #active) do
 		out[#out + 1] = active[i]
 	end
-	if db.showShelved then
-		for i = 1, #shelved do
-			if #out >= MAX_ROWS then break end
-			out[#out + 1] = shelved[i]
-		end
+	for i = 1, #shelved do
+		if #out >= MAX_ROWS then break end
+		out[#out + 1] = shelved[i]
 	end
 	return out
 end
@@ -4292,11 +4347,7 @@ local function RefreshUI(mode)
 	local markNote = shelved > 0 and string.format(" · %d shelved", shelved) or ""
 	ui.sub:SetText(string.format("%s · %d quests · %s%s%s", tostring(mode or "route"), #lastRoute, chainNote, pinNote, markNote))
 	if COL.Table and COL.Table.Active and COL.Table.Active() then
-		local grouped = "one list"
-		if db.tableGroup == "area" then grouped = "by area"
-		elseif db.tableGroup == "level" then grouped = "by level"
-		end
-		ui.sub:SetText(string.format("table · %d quests · %s · %s %s", #lastRoute, grouped, db.tableSort or "level", db.tableDir or "asc"))
+		ui.sub:SetText(COL.Table.Subtitle())
 	end
 	if ui.PaintRank then ui.PaintRank() end
 	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
@@ -4312,7 +4363,85 @@ local function RefreshUI(mode)
 	UpdatePinChrome()
 	UpdateCombatFocusUI()
 	if ui.ApplyListChrome then ui.ApplyListChrome(math.max(140, height)) end
+	if COL.Stack and COL.Stack.Sync then COL.Stack.Sync() end
 end
+
+-- Escape only leaves the table for the route, or closes the description popout.
+-- It never dismisses the main pod.
+COL.Stack = { frames = {} }
+
+function COL.Stack.Watch(frame, kind)
+	if not frame or frame._qrWatch then return end
+	frame._qrWatch = true
+	frame._qrKind = kind
+	COL.Stack.frames[#COL.Stack.frames + 1] = frame
+	frame:HookScript("OnShow", function(self)
+		self._opened = GetTime()
+		COL.Stack.Sync()
+	end)
+	frame:HookScript("OnHide", function()
+		COL.Stack.Sync()
+	end)
+end
+
+function COL.Stack.WantsEscape()
+	if detailUI and detailUI:IsShown() then return true end
+	if ui and ui:IsShown() and COL.Table and COL.Table.Active and COL.Table.Active() then return true end
+	return false
+end
+
+function COL.Stack.OnEscape()
+	if detailUI and detailUI:IsShown() then
+		HideQuestDetails()
+		return
+	end
+	if COL.Table and COL.Table.Active and COL.Table.Active() then
+		EnsureDB()
+		db.view = "route"
+		RefreshUI("route")
+	end
+end
+
+function COL.Stack.Sync()
+	local sink = COL.Stack.sink
+	if not sink or sink._busy then return end
+	local want = COL.Stack.WantsEscape()
+	if want == sink:IsShown() then return end
+	sink._busy = true
+	if want then sink:Show() else sink:Hide() end
+	sink._busy = nil
+end
+
+function COL.Stack.Install()
+	if COL.Stack.sink then return end
+	local sink = CreateFrame("Frame", "QuestRouteEscape", UIParent)
+	sink:SetSize(1, 1)
+	sink:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -2000, 2000)
+	sink:EnableMouse(false)
+	sink:Hide()
+	sink:SetScript("OnHide", function(self)
+		if self._busy then return end
+		self._busy = true
+		COL.Stack.OnEscape()
+		self._busy = nil
+		COL.Stack.Sync()
+	end)
+	COL.Stack.sink = sink
+	if type(UISpecialFrames) == "table" then
+		local listed = false
+		for i = 1, #UISpecialFrames do
+			if UISpecialFrames[i] == "QuestRouteEscape" then
+				listed = true
+				break
+			end
+		end
+		if not listed then
+			UISpecialFrames[#UISpecialFrames + 1] = "QuestRouteEscape"
+		end
+	end
+end
+
+COL.Stack.Install()
 
 local function SetTopN(n, quiet)
 	EnsureDB()
@@ -4327,6 +4456,501 @@ local function SetTopN(n, quiet)
 		RefreshUI("questie")
 	end
 	return db.topN
+end
+
+-- Saved width and height for the route list, the table, and the minimized bar.
+COL.Pod = COL.Pod or {}
+
+function COL.Pod.Mode()
+	if not db then return "route" end
+	if db.minimized == true then return "mini" end
+	if COL.Table and COL.Table.Active and COL.Table.Active() then return "table" end
+	return "route"
+end
+
+function COL.Pod.Limits(mode)
+	if mode == "table" then
+		return 520, 1800, 200, 1100
+	end
+	if mode == "mini" then
+		return 300, 1600, 30, 96
+	end
+	local minH = 66 + HEADER_H + ROW_H + 36
+	local maxH = 66 + HEADER_H + (MAX_ROWS * ROW_H) + 36
+	local cols = FrameWidthForCols()
+	return 420, math.max(cols + 520, 1600), minH, maxH
+end
+
+function COL.Pod.Clamp(mode, w, h)
+	local minW, maxW, minH, maxH = COL.Pod.Limits(mode)
+	w = math.floor((tonumber(w) or minW) + 0.5)
+	h = math.floor((tonumber(h) or minH) + 0.5)
+	if w < minW then w = minW end
+	if w > maxW then w = maxW end
+	if h < minH then h = minH end
+	if h > maxH then h = maxH end
+	return w, h
+end
+
+function COL.Pod.Get(mode)
+	EnsureDB()
+	local bag = db.podSize
+	local saved = type(bag) == "table" and bag[mode]
+	if type(saved) ~= "table" then return nil end
+	if not tonumber(saved.w) or not tonumber(saved.h) then return nil end
+	return COL.Pod.Clamp(mode, saved.w, saved.h)
+end
+
+function COL.Pod.Set(mode, w, h)
+	EnsureDB()
+	if type(db.podSize) ~= "table" then db.podSize = {} end
+	w, h = COL.Pod.Clamp(mode, w, h)
+	db.podSize[mode] = { w = w, h = h }
+	return w, h
+end
+
+function COL.Pod.RowsFor(height)
+	local fit = math.floor(((tonumber(height) or 0) - 66 - HEADER_H - 36) / ROW_H + 0.001)
+	if fit < 1 then fit = 1 end
+	if fit > MAX_ROWS then fit = MAX_ROWS end
+	return fit
+end
+
+function COL.Pod.ShowRouteRows(height)
+	if not ui or not ui.rows then return end
+	local limit = COL.Pod.RowsFor(height)
+	for i = 1, MAX_ROWS do
+		local btn = ui.rows[i]
+		if btn then
+			if btn.row and i <= limit then btn:Show() else btn:Hide() end
+		end
+	end
+end
+
+function COL.Pod.Use(mode, natW, natH)
+	if not ui or COL.Pod.dragging then return end
+	local w, h = COL.Pod.Get(mode)
+	if not w then w, h = natW, natH end
+	w, h = COL.Pod.Clamp(mode, w, h)
+	pcall(ui.SetSize, ui, w, h)
+	if mode == "route" then COL.Pod.ShowRouteRows(h) end
+end
+
+function COL.Pod.Attach(frame)
+	if not frame or frame.sizeGrip then return end
+	local grip = CreateFrame("Button", nil, frame)
+	grip:SetSize(18, 18)
+	grip:SetPoint("BOTTOMRIGHT", -2, 2)
+	grip:SetFrameLevel((frame:GetFrameLevel() or 1) + 40)
+	grip:EnableMouse(true)
+	grip:RegisterForDrag("LeftButton")
+	local function dot(x, y)
+		local t = grip:CreateTexture(nil, "ARTWORK")
+		t:SetSize(2, 2)
+		t:SetPoint("BOTTOMRIGHT", -x, y)
+		t:SetColorTexture(COL.muted[1], COL.muted[2], COL.muted[3], 0.95)
+	end
+	dot(3, 3)
+	dot(7, 3)
+	dot(3, 7)
+	dot(11, 3)
+	dot(7, 7)
+	dot(3, 11)
+	grip:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Resize", 1, 1, 1)
+		GameTooltip:AddLine("Drag the corner. Right-click returns this window to its usual size.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	grip:SetScript("OnDragStart", function(self)
+		if InCombatLockdown and InCombatLockdown() then return end
+		local left, top = frame:GetLeft(), frame:GetTop()
+		if not left or not top then return end
+		local scale = frame:GetEffectiveScale() or 1
+		local uiScale = UIParent:GetEffectiveScale() or 1
+		local x = left * scale / uiScale
+		local y = top * scale / uiScale
+		local placed = pcall(function()
+			frame:ClearAllPoints()
+			frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
+		end)
+		if not placed then return end
+		EnsureDB()
+		db.point, db.rel, db.x, db.y = "TOPLEFT", "BOTTOMLEFT", x, y
+		local cx, cy = GetCursorPosition()
+		COL.Pod.dragging = true
+		self.drag = {
+			mode = COL.Pod.Mode(),
+			cx = cx / scale,
+			cy = cy / scale,
+			w = frame:GetWidth(),
+			h = frame:GetHeight(),
+		}
+	end)
+	grip:SetScript("OnUpdate", function(self)
+		local drag = self.drag
+		if not drag then return end
+		local scale = frame:GetEffectiveScale() or 1
+		local cx, cy = GetCursorPosition()
+		cx, cy = cx / scale, cy / scale
+		if InCombatLockdown and InCombatLockdown() then
+			self.drag = nil
+			COL.Pod.dragging = nil
+			return
+		end
+		local w, h = COL.Pod.Clamp(drag.mode, drag.w + (cx - drag.cx), drag.h - (cy - drag.cy))
+		if not pcall(frame.SetSize, frame, w, h) then return end
+		local before = COL.Pod.HideSig and COL.Pod.HideSig() or ""
+		if COL.Pod.Prep then COL.Pod.Prep() end
+		if COL.Pod.HideSig and COL.Pod.HideSig() ~= before then LayoutColumns() end
+		if drag.mode == "route" then COL.Pod.ShowRouteRows(h) end
+		if COL.Pod.SyncChrome then COL.Pod.SyncChrome(w) end
+	end)
+	grip:SetScript("OnDragStop", function(self)
+		local drag = self.drag
+		self.drag = nil
+		COL.Pod.dragging = nil
+		if not drag then return end
+		local _, h = COL.Pod.Set(drag.mode, frame:GetWidth(), frame:GetHeight())
+		if drag.mode == "route" then
+			local fit = COL.Pod.RowsFor(h)
+			if db.topN ~= fit then
+				SetTopN(fit, true)
+				return
+			end
+			COL.Pod.ShowRouteRows(h)
+		elseif drag.mode == "table" and COL.Table and COL.Table.Refresh then
+			COL.Table.Refresh()
+		end
+		if COL.Pod.Prep then COL.Pod.Prep() end
+		LayoutColumns()
+		if drag.mode == "route" then COL.Pod.ShowRouteRows(h) end
+		if COL.Pod.SyncChrome then COL.Pod.SyncChrome() end
+	end)
+	grip:SetScript("OnMouseUp", function(self, button)
+		if button ~= "RightButton" or self.drag then return end
+		EnsureDB()
+		local mode = COL.Pod.Mode()
+		if type(db.podSize) == "table" then db.podSize[mode] = nil end
+		if RefreshUI then RefreshUI("route") end
+	end)
+	frame.sizeGrip = grip
+
+	local menuBtn = COL.MarkButton(frame, "")
+	menuBtn.label:SetText("")
+	local function bar(dy)
+		local t = menuBtn:CreateTexture(nil, "OVERLAY")
+		t:SetSize(12, 2)
+		t:SetPoint("CENTER", 0, dy)
+		t:SetColorTexture(COL.text[1], COL.text[2], COL.text[3], 1)
+	end
+	bar(4)
+	bar(0)
+	bar(-4)
+	menuBtn.menu = COL.Menu(menuBtn)
+	menuBtn.menu.menuWidth = 196
+	menuBtn:SetScript("OnClick", function(self)
+		if self.menu:IsShown() then
+			self.menu:Hide()
+			return
+		end
+		COL.Pod.FillMenu(self.menu)
+		self.menu:Open(self)
+	end)
+	menuBtn:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Menu", 1, 1, 1)
+		GameTooltip:AddLine("View, ranking, and the actions that no longer fit on the bar.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	menuBtn:SetScript("OnLeave", function(self)
+		COL.HoverMark(self, false)
+		GameTooltip:Hide()
+	end)
+	menuBtn:Hide()
+	frame.menuBtn = menuBtn
+end
+
+COL.Pod.hideOrder = { "map", "skip", "hard", "prio", "item", "gold", "dist", "xp", "prog", "lv" }
+COL.Pod.actionKeys = { map = true, skip = true, hard = true, prio = true, item = true }
+
+function COL.Pod.FullWidth()
+	local hide, gutter, fold = COL.Pod.hideCol, COL.Pod.gutter, COL.Pod.foldActions
+	COL.Pod.hideCol, COL.Pod.gutter, COL.Pod.foldActions = nil, 0, false
+	local w = FrameWidthForCols()
+	COL.Pod.hideCol, COL.Pod.gutter, COL.Pod.foldActions = hide, gutter, fold
+	return w
+end
+
+function COL.Pod.HideSig()
+	local hide = COL.Pod.hideCol
+	if not hide then return "" end
+	local s = ""
+	local order = COL.Pod.hideOrder
+	for i = 1, #order do
+		if hide[order[i]] then s = s .. order[i] end
+	end
+	return s
+end
+
+function COL.Pod.Prep()
+	if not ui or not db then return end
+	local width = ui:GetWidth() or 0
+	COL.Pod.hideCol = {}
+	COL.Pod.gutter = 0
+	COL.Pod.foldActions = false
+	local function needed()
+		return FrameWidthForCols()
+	end
+	if needed() <= width + 8 then return end
+	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
+	if not tableOn then return end
+	local order = COL.Pod.hideOrder
+	COL.Pod.foldActions = true
+	COL.Pod.gutter = 26
+	for i = 1, #order do
+		if COL.Pod.actionKeys[order[i]] then COL.Pod.hideCol[order[i]] = true end
+	end
+	if needed() <= width + 8 then return end
+	for i = 1, #order do
+		local key = order[i]
+		if not COL.Pod.actionKeys[key] then
+			COL.Pod.hideCol[key] = true
+			if needed() <= width + 8 then break end
+		end
+	end
+end
+
+function COL.Pod.Compact(width)
+	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
+	if not tableOn then return false end
+	return (width or 0) < 640
+end
+
+function COL.Pod.EnsureMore(btn)
+	if not btn then return nil end
+	if btn.more then return btn.more end
+	if InCombatLockdown and InCombatLockdown() then return nil end
+	local b = CreateFrame("Button", nil, btn, "BackdropTemplate")
+	b:SetSize(18, 18)
+	b:SetPoint("RIGHT", -4, 0)
+	b:SetFrameLevel((btn:GetFrameLevel() or 1) + 12)
+	b:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	COL.Chip(b)
+	local function dot(x)
+		local t = b:CreateTexture(nil, "OVERLAY")
+		t:SetSize(2, 2)
+		t:SetPoint("CENTER", x, 0)
+		t:SetColorTexture(COL.text[1], COL.text[2], COL.text[3], 1)
+	end
+	dot(-4)
+	dot(0)
+	dot(4)
+	b.menu = COL.Menu(b)
+	b.menu.menuWidth = 160
+	b:SetScript("OnClick", function(self)
+		local row = btn.row
+		if not row then return end
+		local menu = self.menu
+		if menu:IsShown() then
+			menu:Hide()
+			return
+		end
+		menu:Clear()
+		menu:Add("Promote", function() ApplyPriorityClick(row, "LeftButton") end)
+		menu:Add("Demote", function() ApplyPriorityClick(row, "RightButton") end)
+		menu:Add(row.mark == "hard" and "Unshelve" or "Too hard", function() ApplyQuestMarkToggle(row, "hard") end)
+		menu:Add(row.mark == "skip" and "Unskip" or "Skip", function() ApplyQuestMarkToggle(row, "skip") end)
+		menu:Add("Map", function()
+			if COL.Pod.MapRow then COL.Pod.MapRow(row) end
+		end, nil, true)
+		local pinned = arrowManual and lastArrowQuestId and row.id == lastArrowQuestId
+		menu:Add(pinned and "Clear pin" or "Pin", function()
+			if pinned then
+				ClearManualPin(false)
+			else
+				SetArrow(row, false, true, true)
+				if UpdatePinChrome then UpdatePinChrome() end
+			end
+		end)
+		menu:Open(self)
+	end)
+	b:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Row actions", 1, 1, 1)
+		GameTooltip:AddLine("Promote, demote, hard, skip, map, and pin.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	b:SetScript("OnLeave", function(self)
+		COL.HoverMark(self, false)
+		GameTooltip:Hide()
+	end)
+	b:Hide()
+	btn.more = b
+	return b
+end
+
+function COL.Pod.FillMenu(menu)
+	if not menu then return end
+	menu:Clear()
+	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
+	menu:Add(tableOn and "Route view" or "Table view", function()
+		EnsureDB()
+		db.minimized = false
+		COL.Table.Ensure()
+		db.view = tableOn and "route" or "table"
+		COL.Table.resetScroll = true
+		if RefreshUI then RefreshUI(db.view) end
+	end)
+	local function rank(key, label, gap)
+		local on = (db.rankBy or "near") == key
+		menu:Add((on and "* " or "") .. label, function()
+			EnsureDB()
+			if db.rankBy ~= key then
+				db.rankBy = key
+				local note = combatFocus.RankNote and combatFocus.RankNote() or label
+				Print("ranking " .. note)
+				if ShowRoute then ShowRoute(false) end
+			end
+			if ui and ui.PaintRank then ui.PaintRank() end
+		end, nil, gap)
+	end
+	rank("near", "Near", true)
+	rank("gold", "Gold")
+	rank("xp", "XP")
+	rank("ease", "Easy")
+	menu:Add(WaypointsEnabled() and "Pause waypoints" or "Play waypoints", function()
+		SetWaypointsEnabled(not WaypointsEnabled(), false)
+	end, nil, true)
+	menu:Add("Return to auto", function() ClearManualPin(false) end)
+	menu:Add("Refresh", function()
+		if ui and ui.OnRefresh then ui.OnRefresh() end
+	end)
+	if tableOn then
+		local function pickGroup(key, label, gap)
+			local on = (db.tableGroup or "level") == key
+			menu:Add((on and "* " or "") .. label, function()
+				COL.Table.Ensure()
+				db.tableGroup = key
+				COL.Table.resetScroll = true
+				if RefreshUI then RefreshUI("table") end
+			end, nil, gap)
+		end
+		pickGroup("none", "Group: one list", true)
+		pickGroup("level", "Group: level")
+		pickGroup("area", "Group: area")
+		pickGroup("kind", "Group: elite")
+		local function pickSort(key, label, gap)
+			local on = (db.tableSort or "level") == key
+			menu:Add((on and "* " or "") .. label, function()
+				COL.Table.Ensure()
+				db.tableSort = key
+				COL.Table.resetScroll = true
+				if RefreshUI then RefreshUI("table") end
+			end, nil, gap)
+		end
+		pickSort("level", "Sort: level", true)
+		pickSort("area", "Sort: area")
+		pickSort("name", "Sort: name")
+		pickSort("dist", "Sort: distance")
+		pickSort("prog", "Sort: progress")
+		pickSort("xp", "Sort: XP")
+		pickSort("gold", "Sort: gold")
+		local desc = db.tableDir == "desc"
+		menu:Add(desc and "* Descending" or "Ascending", function()
+			EnsureDB()
+			db.tableDir = db.tableDir == "desc" and "asc" or "desc"
+			COL.Table.resetScroll = true
+			if RefreshUI then RefreshUI("table") end
+		end, nil, true)
+	end
+end
+
+function COL.Pod.SyncChrome(width)
+	if not ui or not db then return end
+	width = width or ui:GetWidth() or 0
+	local mini = db.minimized == true
+	local compact = COL.Pod.Compact(width)
+	local btn = ui.menuBtn
+	if btn then
+		btn:ClearAllPoints()
+		if compact then
+			btn:SetPoint("TOPRIGHT", mini and -76 or -80, -4)
+			btn:SetFrameLevel((ui:GetFrameLevel() or 1) + 24)
+			btn:Show()
+		else
+			btn:Hide()
+			if btn.menu then btn.menu:Hide() end
+		end
+	end
+	if mini then
+		if ui.miniRefresh then ui.miniRefresh:SetShown(not compact) end
+	else
+		if ui.rankHost then ui.rankHost:SetShown(not compact) end
+		if ui.viewBtn then ui.viewBtn:SetShown(not compact) end
+		if ui.refresh then ui.refresh:SetShown(not compact) end
+		if ui.autoBtn then ui.autoBtn:SetShown(not compact) end
+		if ui.arrowBtn then ui.arrowBtn:SetShown(not compact) end
+	end
+	if ui.sub and ui.title then
+		ui.sub:ClearAllPoints()
+		ui.sub:SetPoint("TOPLEFT", ui.title, "BOTTOMLEFT", 0, -1)
+		if compact and btn then
+			ui.sub:SetPoint("RIGHT", btn, "LEFT", -8, 0)
+		elseif ui.viewBtn and not mini then
+			ui.sub:SetPoint("RIGHT", ui.viewBtn, "LEFT", -8, 0)
+		else
+			ui.sub:SetPoint("RIGHT", -8, 0)
+		end
+	end
+	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
+	local foldBar = compact and tableOn
+	if COL.Table then
+		if COL.Table.groupLab then COL.Table.groupLab:SetShown(not foldBar) end
+		local chips = COL.Table.groupBtns
+		if chips then
+			for i = 1, #chips do chips[i]:SetShown(not foldBar) end
+		end
+		if COL.Table.sortDrop then COL.Table.sortDrop:SetShown(not foldBar) end
+		if COL.Table.dirBtn then COL.Table.dirBtn:SetShown(not foldBar) end
+		local search = COL.Table.search
+		if search and chips and chips[4] and COL.Table.sortDrop then
+			search:ClearAllPoints()
+			search:SetHeight(20)
+			if foldBar then
+				search:SetPoint("LEFT", search:GetParent(), "LEFT", 2, 0)
+				search:SetPoint("RIGHT", search:GetParent(), "RIGHT", -2, 0)
+			else
+				search:SetPoint("LEFT", chips[4], "RIGHT", 8, 0)
+				search:SetPoint("RIGHT", COL.Table.sortDrop, "LEFT", -8, 0)
+			end
+		end
+		if COL.Table.panel then
+			COL.Table.panel:ClearAllPoints()
+			COL.Table.panel:SetPoint("TOPLEFT", ui, "TOPLEFT", 8, -56)
+			COL.Table.panel:SetPoint("BOTTOMRIGHT", ui, "BOTTOMRIGHT", -8, (compact and not mini) and 16 or 36)
+		end
+	end
+	if ui.rows then
+		for i = 1, MAX_ROWS do
+			local rowBtn = ui.rows[i]
+			if rowBtn then
+				if COL.Pod.foldActions and rowBtn.row and rowBtn:IsShown() then
+					local more = COL.Pod.EnsureMore(rowBtn)
+					if more then more:Show() end
+				elseif rowBtn.more then
+					rowBtn.more:Hide()
+				end
+			end
+		end
+	end
 end
 
 local SETTINGS_W = 468
@@ -4690,6 +5314,8 @@ local function OpenObjectiveOnMap(row)
 	end
 end
 
+COL.Pod.MapRow = OpenObjectiveOnMap
+
 local DETAIL_INNER_W = 332
 local DETAIL_LABEL_W = 108
 local DETAIL_VALUE_W = DETAIL_INNER_W - DETAIL_LABEL_W - 8
@@ -4745,11 +5371,15 @@ local function DetailAcquireRow(d)
 		itemIcon:Hide()
 		row.itemIcon = itemIcon
 
-		local itemBtn = CreateFrame("Button", "QuestRouteDetailItem" .. i, row, "SecureActionButtonTemplate")
+		local itemBtn = CreateFrame("Button", "QuestRouteDetailItem" .. i, row)
 		itemBtn:SetSize(DETAIL_VALUE_W, 18)
 		itemBtn:SetPoint("TOPLEFT", DETAIL_LABEL_W + 6, 0)
 		itemBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		itemBtn:Hide()
+		itemBtn:SetScript("OnClick", function(self, button)
+			if button == "RightButton" or not self._qrUse then return end
+			COL.UseOwnedItem(self.itemId)
+		end)
 		itemBtn:SetScript("OnEnter", function(self)
 			if not self.itemId then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -4899,13 +5529,12 @@ local function BuildDetailPanel()
 	local d = CreateFrame("Frame", "QuestRouteDetails", UIParent, "BackdropTemplate")
 	d:SetSize(380, 520)
 	COL.SkinWindow(d)
-	d:SetFrameStrata("DIALOG")
+	d:SetFrameStrata("MEDIUM")
 	d:SetToplevel(true)
-	d:HookScript("OnMouseDown", function(self) COL.BringUp(self) end)
-	d:SetFrameLevel(200)
 	d:SetClampedToScreen(true)
 	d:EnableMouse(true)
 	d:Hide()
+	if COL.Stack and COL.Stack.Watch then COL.Stack.Watch(d, "details") end
 	d.rows = {}
 	-- Nested: apply / clear the details plate without a new file-scope local.
 	d.ApplyBg = function(self)
@@ -4919,7 +5548,8 @@ local function BuildDetailPanel()
 	end
 	d:ApplyBg()
 
-	local close = COL.SecureHideButton(d, "x")
+	-- Normal button. A secure close (or a secure item button) protects this frame, and then combat blocks Hide.
+	local close = COL.MarkButton(d, "x")
 	close:SetPoint("TOPRIGHT", -6, -6)
 	close:SetFrameLevel((d:GetFrameLevel() or 1) + 20)
 	close:SetScript("OnClick", HideQuestDetails)
@@ -5019,7 +5649,7 @@ local function BuildDetailPanel()
 	dropBtn:SetText("Abandon")
 	dropBtn:SetScript("OnClick", function()
 		if not d.row then return end
-		ApplyQuestMarkToggle(d.row, "hard")
+		ShowHardDialog(d.row)
 	end)
 	d.dropBtn = dropBtn
 
@@ -5037,6 +5667,22 @@ local function BuildDetailPanel()
 
 	detailUI = d
 	return d
+end
+
+function COL.SyncDetailMarks(row)
+	local d = detailUI
+	if not d then return end
+	local mark = row and row.mark
+	if d.hardBtn then
+		local unshelve = mark == "hard"
+		d.hardBtn:SetText(unshelve and "Unshelve" or "Hard")
+		d.hardBtn:SetWidth(unshelve and 78 or 58)
+	end
+	if d.skipBtn then
+		local unskip = mark == "skip"
+		d.skipBtn:SetText(unskip and "Unskip" or "Skip")
+		d.skipBtn:SetWidth(unskip and 64 or 58)
+	end
 end
 
 local function FillQuestDetails(d, row, skipAsync)
@@ -5281,6 +5927,7 @@ local function RefreshOpenQuestDetails()
 		string.format("Lv %s  ·  %s  ·  id %s", tostring(fresh.level or "?"), status, tostring(fresh.id or "?"))
 	)
 	FillQuestDetails(detailUI, fresh, true)
+	if COL.SyncDetailMarks then COL.SyncDetailMarks(fresh) end
 
 	if detailUI.scroll then
 		local maxScroll = 0
@@ -5310,6 +5957,7 @@ ShowQuestDetails = function(row, opts)
 		d.sub:SetText(string.format("Lv %s  ·  %s  ·  id %s", tostring(row.level or "?"), status, tostring(row.id or "?")))
 
 		FillQuestDetails(d, row)
+		if COL.SyncDetailMarks then COL.SyncDetailMarks(row) end
 
 		local url = WowheadQuestURL(row.id, row.title)
 		d.url = url
@@ -5334,12 +5982,13 @@ BuildSettings = function(parent)
 	s:SetSize(SETTINGS_W, SETTINGS_H)
 	s:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 	COL.SkinWindow(s, 0.985)
-	s:SetFrameStrata("DIALOG")
+	s:SetFrameStrata("MEDIUM")
 	s:SetToplevel(true)
 	s:SetMovable(true)
 	s:SetClampedToScreen(true)
 	s:EnableMouse(true)
 	s:Hide()
+	if COL.Stack and COL.Stack.Watch then COL.Stack.Watch(s, "settings") end
 	s:SetScript("OnMouseDown", function(self) COL.BringUp(self) end)
 	local drag = CreateFrame("Frame", nil, s)
 	drag:SetPoint("TOPLEFT", 0, 0)
@@ -6090,7 +6739,7 @@ COL.Table = {
 
 function COL.Table.Ensure()
 	EnsureDB()
-	if db.tableGroup ~= "none" and db.tableGroup ~= "level" and db.tableGroup ~= "area" then
+	if db.tableGroup ~= "none" and db.tableGroup ~= "level" and db.tableGroup ~= "area" and db.tableGroup ~= "kind" then
 		db.tableGroup = "level"
 	end
 	local sortOk = db.tableSort == "name" or db.tableSort == "level" or db.tableSort == "area"
@@ -6102,6 +6751,52 @@ end
 
 function COL.Table.Active()
 	return db and db.view == "table" and db.minimized ~= true
+end
+
+function COL.Table.Query()
+	local q = COL.Table.query
+	if type(q) ~= "string" then return "" end
+	return (q:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function COL.Table.Matches(row, query)
+	if not query or query == "" then return true end
+	if not row then return false end
+	local parts = {
+		tostring(row.title or ""),
+		tostring(row.zoneName or ""),
+		tostring(row.targetName or ""),
+		tostring(row.level or ""),
+		tostring(row.id or ""),
+	}
+	if row.turnIn then parts[#parts + 1] = "turn in" end
+	if row.mark == "hard" then parts[#parts + 1] = "shelved hard" end
+	if row.mark == "skip" then parts[#parts + 1] = "skip" end
+	local d = row.difficulty
+	if d then
+		if d.eliteQuest or d.eliteNpc then parts[#parts + 1] = "elite" end
+		if d.dungeon then parts[#parts + 1] = "dungeon" end
+		if d.raid then parts[#parts + 1] = "raid" end
+	end
+	local blob = table.concat(parts, " "):lower()
+	for word in query:lower():gmatch("%S+") do
+		if not blob:find(word, 1, true) then return false end
+	end
+	return true
+end
+
+function COL.Table.Subtitle(matched)
+	local grouped = "one list"
+	if db.tableGroup == "area" then grouped = "by area"
+	elseif db.tableGroup == "kind" then grouped = "by elite"
+	elseif db.tableGroup == "level" then grouped = "by level"
+	end
+	local total = #lastRoute
+	local count = tostring(total)
+	if COL.Table.Query() ~= "" and matched then
+		count = string.format("%d of %d", matched, total)
+	end
+	return string.format("table · %s quests · %s · %s %s", count, grouped, db.tableSort or "level", db.tableDir or "asc")
 end
 
 function COL.Table.SortLabel(key)
@@ -6294,6 +6989,16 @@ function COL.Table.LayoutLine(b, groupLine)
 			right = right - col.w - 6
 		end
 	end
+	local gutter = 0
+	if not groupLine and b.clearBtn and b.row and b.row.mark then
+		gutter = 76
+		b.clearBtn:SetText(b.row.mark == "hard" and "Unshelve" or "Unskip")
+		b.clearBtn:ClearAllPoints()
+		b.clearBtn:SetPoint("RIGHT", b, "RIGHT", right, 0)
+		b.clearBtn:Show()
+	elseif b.clearBtn then
+		b.clearBtn:Hide()
+	end
 	b.num:ClearAllPoints()
 	b.num:SetPoint("LEFT", 6, 0)
 	b.num:SetWidth(18)
@@ -6302,7 +7007,7 @@ function COL.Table.LayoutLine(b, groupLine)
 	if groupLine then
 		b.name:SetPoint("RIGHT", b, "RIGHT", -8, 0)
 	else
-		b.name:SetPoint("RIGHT", b, "RIGHT", right, 0)
+		b.name:SetPoint("RIGHT", b, "RIGHT", right - gutter, 0)
 	end
 end
 
@@ -6321,7 +7026,7 @@ function COL.Table.FillLine(b, row, index, stripe)
 	local sev = row.difficulty and row.difficulty.severity or 0
 	if sev >= 3 and not row.turnIn then
 		title = "|cffff6655[Hard]|r " .. title
-	elseif sev >= 2 and not row.turnIn then
+	elseif row.difficulty and not row.turnIn and (row.difficulty.eliteQuest or row.difficulty.eliteNpc) then
 		title = "|cffffaa55[Elite]|r " .. title
 	end
 	if row.mark == "hard" then
@@ -6410,6 +7115,17 @@ function COL.Table.Refresh()
 		rows[i] = lastRoute[i]
 		indexOf[lastRoute[i]] = i
 	end
+	local query = COL.Table.Query()
+	if query ~= "" then
+		local kept = {}
+		for i = 1, #rows do
+			if COL.Table.Matches(rows[i], query) then
+				kept[#kept + 1] = rows[i]
+			end
+		end
+		rows = kept
+	end
+	if ui.sub then ui.sub:SetText(COL.Table.Subtitle(#rows)) end
 	table.sort(rows, COL.Table.Before)
 	local lines = {}
 	if db.tableGroup == "none" then
@@ -6425,6 +7141,17 @@ function COL.Table.Refresh()
 			if db.tableGroup == "area" then
 				local z = row.zoneName
 				if type(z) ~= "string" or z == "" then key = "Unknown" else key = z end
+			elseif db.tableGroup == "kind" then
+				local d = row.difficulty
+				if d and d.raid then
+					key = 2
+				elseif d and d.dungeon then
+					key = 1
+				elseif d and (d.eliteQuest or d.eliteNpc) then
+					key = 0
+				else
+					key = 3
+				end
 			else
 				key = tonumber(row.level) or 0
 			end
@@ -6455,6 +7182,11 @@ function COL.Table.Refresh()
 			local label
 			if db.tableGroup == "level" then
 				if bucket.key == 0 then label = "Level ?" else label = "Level " .. tostring(bucket.key) end
+			elseif db.tableGroup == "kind" then
+				if bucket.key == 0 then label = "Elite"
+				elseif bucket.key == 1 then label = "Dungeon"
+				elseif bucket.key == 2 then label = "Raid"
+				else label = "Other" end
 			else
 				label = tostring(bucket.key)
 			end
@@ -6471,6 +7203,11 @@ function COL.Table.Refresh()
 	local y = 0
 	local stripe = false
 	if COL.Table.empty then
+		if #lines == 0 and query ~= "" then
+			COL.Table.empty:SetText("No matches.")
+		else
+			COL.Table.empty:SetText("No quests yet.")
+		end
 		COL.Table.empty:SetShown(#lines == 0)
 	end
 	for i = 1, #lines do
@@ -6565,6 +7302,32 @@ function COL.Table.MakeRow(parent)
 	b:SetScript("OnMouseDown", function()
 		if ui then COL.BringUp(ui) end
 	end)
+	local clearBtn = COL.PanelButton(b)
+	clearBtn:SetSize(70, 16)
+	clearBtn:SetFrameLevel((b:GetFrameLevel() or 1) + 5)
+	clearBtn:Hide()
+	clearBtn:SetScript("OnClick", function()
+		local row = b.row
+		if not row or not row.mark then return end
+		ApplyQuestMarkToggle(row, row.mark)
+	end)
+	clearBtn:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		local row = b.row
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		if row and row.mark == "skip" then
+			GameTooltip:SetText("Unskip", 1, 1, 1)
+		else
+			GameTooltip:SetText("Unshelve", 1, 1, 1)
+		end
+		GameTooltip:AddLine("Put this quest back on the route.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	clearBtn:SetScript("OnLeave", function(self)
+		COL.HoverMark(self, false)
+		GameTooltip:Hide()
+	end)
+	b.clearBtn = clearBtn
 	return b
 end
 
@@ -6595,7 +7358,7 @@ function COL.Table.Build(f)
 			GameTooltip:AddLine("Back to the ranked route.", 0.8, 0.8, 0.8, true)
 		else
 			GameTooltip:SetText("Table", 1, 1, 1)
-			GameTooltip:AddLine("Every quest in one list. Group by level or area, and sort the columns.", 0.8, 0.8, 0.8, true)
+			GameTooltip:AddLine("Every quest in one list. Search, group by level, area, or elite and dungeon, and sort the columns.", 0.8, 0.8, 0.8, true)
 		end
 		GameTooltip:Show()
 	end)
@@ -6624,6 +7387,7 @@ function COL.Table.Build(f)
 	bar:SetPoint("TOPRIGHT", 0, 0)
 	bar:SetHeight(26)
 	local groupLab = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	COL.Table.groupLab = groupLab
 	groupLab:SetPoint("LEFT", 2, 0)
 	groupLab:SetText("Group")
 	groupLab:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
@@ -6647,7 +7411,19 @@ function COL.Table.Build(f)
 	local all = groupChip("All", "none", 40, groupLab, 8)
 	local byLevel = groupChip("Level", "level", 52, all, 4)
 	local byArea = groupChip("Area", "area", 48, byLevel, 4)
-	COL.Table.groupBtns = { all, byLevel, byArea }
+	local byKind = groupChip("Elite", "kind", 52, byArea, 4)
+	byKind:SetScript("OnEnter", function(self)
+		COL.HoverMark(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Elite and dungeon", 1, 1, 1)
+		GameTooltip:AddLine("Groups elite quests, dungeon quests, and raids apart from the rest.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	byKind:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+		COL.Table.PaintChips()
+	end)
+	COL.Table.groupBtns = { all, byLevel, byArea, byKind }
 
 	local dir = COL.PanelButton(bar)
 	dir:SetSize(46, 20)
@@ -6700,6 +7476,44 @@ function COL.Table.Build(f)
 	drop.menu:Add("Descending", function() pickDir("desc") end)
 	drop:SetValue("Sort: Level")
 	COL.Table.sortDrop = drop
+
+	local searchOk, search = pcall(CreateFrame, "EditBox", "QuestRouteTableSearch", bar, "SearchBoxTemplate")
+	if not searchOk or not search then
+		search = CreateFrame("EditBox", nil, bar, "BackdropTemplate")
+		search:SetAutoFocus(false)
+		search:SetFontObject(GameFontHighlightSmall)
+		search:SetTextInsets(8, 22, 0, 0)
+		COL.Chip(search)
+		local hint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		hint:SetPoint("LEFT", 8, 0)
+		hint:SetText("Search")
+		hint:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
+		search.hint = hint
+	end
+	search:SetAutoFocus(false)
+	search:SetHeight(20)
+	search:SetPoint("LEFT", byKind, "RIGHT", 8, 0)
+	search:SetPoint("RIGHT", drop, "LEFT", -8, 0)
+	search:SetFrameLevel((bar:GetFrameLevel() or 1) + 6)
+	if search.Instructions then search.Instructions:SetText("Search") end
+	search:SetScript("OnEscapePressed", function(box)
+		if box:GetText() ~= "" then box:SetText("") end
+		box:ClearFocus()
+	end)
+	search:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
+	search:SetScript("OnTextChanged", function(box)
+		if SearchBoxTemplate_OnTextChanged then pcall(SearchBoxTemplate_OnTextChanged, box) end
+		if box.hint then box.hint:SetShown(box:GetText() == "") end
+		local text = box:GetText() or ""
+		if text == (COL.Table.query or "") then return end
+		COL.Table.query = text
+		COL.Table.resetScroll = true
+		if COL.Table.scroll and COL.Table.Active() then COL.Table.Refresh() end
+	end)
+	search:SetScript("OnEditFocusGained", function()
+		if ui then COL.BringUp(ui) end
+	end)
+	COL.Table.search = search
 
 	local head = CreateFrame("Frame", nil, panel)
 	head:SetPoint("TOPLEFT", 0, -28)
@@ -6801,11 +7615,12 @@ BuildUI = function()
 		local point, _, rel, x, y = self:GetPoint(1)
 		db.point, db.rel, db.x, db.y = point, rel, x, y
 	end)
-	f:SetFrameStrata("HIGH")
+	f:SetFrameStrata("MEDIUM")
 	f:SetToplevel(true)
 	f:HookScript("OnMouseDown", function(self) COL.BringUp(self) end)
 	f:SetClampedToScreen(true)
 	f:Hide()
+	if COL.Stack and COL.Stack.Watch then COL.Stack.Watch(f, "pod") end
 	-- Mark open while visible; never clear here (unload OnHide would break restore)
 	f:HookScript("OnShow", function()
 		EnsureDB()
@@ -6967,7 +7782,7 @@ BuildUI = function()
 
 	local refresh = COL.PanelButton(f)
 	refresh:SetSize(70, 22)
-	refresh:SetPoint("BOTTOMRIGHT", -12, 8)
+	refresh:SetPoint("BOTTOMRIGHT", -24, 8)
 	refresh:SetText("Refresh")
 	refresh:SetScript("OnClick", function()
 		if f.OnRefresh then f.OnRefresh() end
@@ -7023,7 +7838,8 @@ BuildUI = function()
 	hint:SetPoint("BOTTOMLEFT", 14, 12)
 	hint:SetPoint("RIGHT", arrowBtn, "LEFT", -8, 0)
 	hint:SetJustifyH("LEFT")
-	hint:SetText("Click = details  ·  Right-click = pin  ·  + promotes  ·  - demotes")
+	hint:SetText("")
+	hint:Hide()
 	f.hint = hint
 
 	local header = CreateFrame("Frame", nil, f)
@@ -7225,9 +8041,19 @@ BuildUI = function()
 				end)
 				markBtn:SetScript("OnEnter", function(self)
 					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					local row = self.row
+					local on = row and row.mark == def.mark
 					if def.mark == "hard" then
-						GameTooltip:SetText("Too hard", 1, 0.55, 0.4)
-						GameTooltip:AddLine("Opens a choice: Abandon (off your map) or Hide from the route only.", 0.8, 0.8, 0.8, true)
+						if on then
+							GameTooltip:SetText("Unshelve", 0.55, 1, 0.65)
+							GameTooltip:AddLine("Put this quest back on the route.", 0.8, 0.8, 0.8, true)
+						else
+							GameTooltip:SetText("Too hard", 1, 0.55, 0.4)
+							GameTooltip:AddLine("Opens a choice: Abandon (off your map) or Hide from the route only.", 0.8, 0.8, 0.8, true)
+						end
+					elseif on then
+						GameTooltip:SetText("Unskip", 1, 0.9, 0.45)
+						GameTooltip:AddLine("Put this quest back on the route.", 0.8, 0.8, 0.8, true)
 					else
 						GameTooltip:SetText("Skip", 1, 0.9, 0.45)
 						GameTooltip:AddLine("Hide from the route but keep it in your quest log.", 0.8, 0.8, 0.8, true)
@@ -7418,6 +8244,11 @@ BuildUI = function()
 			end
 
 			GameTooltip:AddLine(" ")
+			if r.mark == "hard" then
+				GameTooltip:AddLine("Click H to unshelve", 0.55, 1, 0.65)
+			elseif r.mark == "skip" then
+				GameTooltip:AddLine("Click S to unskip", 1, 0.9, 0.45)
+			end
 			local pinned = arrowManual and r.id and lastArrowQuestId and r.id == lastArrowQuestId
 			if pinned then
 				GameTooltip:AddLine("Pinned  •  Right-click to clear", 0.55, 0.62, 0.72)
@@ -7550,8 +8381,7 @@ BuildUI = function()
 				top:Show()
 			end
 			-- Extra width is the gutter for refresh, +, the grip, and X, so the columns keep their size.
-			ui:SetWidth(FrameWidthForCols() + 92)
-			ui:SetHeight(ROW_H + 12)
+			COL.Pod.Use("mini", COL.Pod.FullWidth() + 92, ROW_H + 12)
 			local above = (top:GetFrameLevel() or 1) + 10
 			if ui.miniRefresh then ui.miniRefresh:SetFrameLevel(above) end
 			if ui.minBtn then ui.minBtn:SetFrameLevel(above) end
@@ -7560,15 +8390,17 @@ BuildUI = function()
 			if close then close:SetFrameLevel(above) end
 		elseif tableOn then
 			if ui.header then ui.header:Hide() end
-			ui:SetWidth(740)
-			ui:SetHeight(524)
+			COL.Pod.Use("table", 740, 524)
 			if COL.Table and COL.Table.Refresh then COL.Table.Refresh() end
 		elseif fullHeight then
 			if ui.header then ui.header:Show() end
-			ui:SetHeight(fullHeight)
+			COL.Pod.Use("route", COL.Pod.FullWidth(), fullHeight)
 		end
+		LayoutColumns()
+		if COL.Pod.SyncChrome then COL.Pod.SyncChrome() end
 	end
 
+	COL.Pod.Attach(f)
 	COL.Table.Build(f)
 	f._qrRaise = true
 	local function RaiseKids(frame)

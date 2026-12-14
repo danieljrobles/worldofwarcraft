@@ -1,14 +1,11 @@
 --[[
   Damage-taken sparkline. One point per second, for the last minute.
 
-  This is damage that landed on the player. The meter total is sampled
-  the same way as DPS: the change since the last second, which is 0 once
-  the fight is idle. During a fight the total is often secret, so the
-  meter's own rate is shown until the total can be read again.
+  This is damage that landed on the player. The Combat Log line is the
+  hit. "damaged you 10 Physical" counts as 10. The meter is used only
+  for a second with no parsed line.
 
-  This file never registers COMBAT_LOG_EVENT_UNFILTERED. Combat chat is
-  only a fallback when the meter has no row, and only lines that say
-  something hit you.
+  This file never registers COMBAT_LOG_EVENT_UNFILTERED.
 ]]
 
 local CHAT_EVENTS = {
@@ -39,7 +36,8 @@ end
 local function TakenFromChat(msg)
 	if Secret(msg) or type(msg) ~= "string" then return nil end
 	msg = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-	local n = msg:match("[Yy]ou for (%d+)")
+	local n = msg:match("[Dd]amaged%s+[Yy]ou%s+(%d+)")
+		or msg:match("[Yy]ou for (%d+)")
 		or msg:match("[Yy]ou suffer (%d+)")
 		or msg:match("[Hh]its you for (%d+)")
 		or msg:match("[Cc]rits you for (%d+)")
@@ -121,15 +119,13 @@ Sparklines.Register({
 	b = 0.42,
 	Style = "bars", -- damage taken each second
 	Poll = function(dt)
-		local taken = MeterSample()
-		if taken ~= nil then
-			bucket = 0
-			return taken
-		end
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
-		local taken = bucket
+		local fromChat = bucket
 		bucket = 0
-		return taken / dt
+		if fromChat > 0 then return fromChat / dt end
+		local taken = MeterSample()
+		if taken ~= nil then return taken end
+		return 0
 	end,
 })
