@@ -132,11 +132,12 @@ end
 
 local function Pass(leaf, query)
 	local filters = EnsureDB().filters
-	if filters.continent and leaf.continent ~= filters.continent then return false end
-	if filters.zone and leaf.zone ~= filters.zone then return false end
-	if filters.area and leaf.area ~= filters.area then return false end
-	if query and query ~= "" then
-		local blob = string.lower((leaf.area or "") .. " " .. (leaf.zone or "") .. " " .. (leaf.continent or "") .. " " .. (leaf.name or ""))
+	for key, value in pairs(filters) do
+		if type(value) == "string" and value ~= "" and leaf[key] ~= value then return false end
+	end
+	local cat = Current()
+	if query and query ~= "" and not (cat and cat.searched) then
+		local blob = string.lower((leaf.area or "") .. " " .. (leaf.zone or "") .. " " .. (leaf.continent or "") .. " " .. (leaf.item or "") .. " " .. (leaf.name or ""))
 		for word in string.gmatch(string.lower(query), "%S+") do
 			if not string.find(blob, word, 1, true) then return false end
 		end
@@ -186,6 +187,9 @@ local function Aggregate(leaves, pivotKey, query)
 			end
 			bucket.total = bucket.total + 1
 			if leaf.done then bucket.done = bucket.done + 1 end
+			if type(leaf.yards) == "number" and (not bucket.yards or leaf.yards < bucket.yards) then
+				bucket.yards = leaf.yards
+			end
 		end
 	end
 	local shown = {}
@@ -446,7 +450,7 @@ local function LayRoute()
 		Say("Route cleared.")
 		return
 	end
-	if not ZoneOpen() then
+	if not ZoneOpen() and not cat.near then
 		Say("Open one zone first. Marking a whole continent is too many pins.")
 		return
 	end
@@ -462,12 +466,19 @@ local function LayRoute()
 		if Pass(leaf, query) and not (db.hideDone and leaf.done) then
 			local point = PointOf(leaf, hbd)
 			if point and (not instance or point.instance == instance) then
-				point.name = leaf.area or leaf.name or "Area"
+				point.name = (cat.near and leaf.name) or leaf.area or leaf.name or "Area"
+				point.yards = leaf.yards
 				pool[#pool + 1] = point
 			else
 				skipped = skipped + 1
 			end
 		end
+	end
+	if cat.near and #pool > 12 then
+		table.sort(pool, function(a, b)
+			return (a.yards or 999999) < (b.yards or 999999)
+		end)
+		for i = #pool, 13, -1 do pool[i] = nil end
 	end
 	if #pool == 0 then
 		if skipped > 0 then
@@ -727,11 +738,24 @@ local function Build()
 			row.label:SetText(cat.label or cat.key)
 			row:SetScript("OnClick", function()
 				menu:Hide()
+				local prev = Current()
 				db.catalog = cat.key
 				db.filters = {}
-				db.pivot = (cat.pivots[1] and cat.pivots[1].key) or "zone"
+				db.pivot = cat.open or (cat.pivots[1] and cat.pivots[1].key) or "zone"
+				if cat.openSort then
+					db.sort = cat.openSort
+					db.dir = cat.openDir or "asc"
+				elseif prev and prev.near and db.sort == "yards" then
+					db.sort = "pct"
+					db.dir = "desc"
+				end
 				f.here = nil
 				f.snapHere = nil
+				if f.search then
+					f.search._quiet = true
+					f.search:SetText("")
+					f.search._quiet = nil
+				end
 				f.Refresh()
 			end)
 			row:Show()
@@ -937,6 +961,7 @@ local function Build()
 	end)
 	search:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
 	f.search = search
+	f.searchHint = hint
 
 	local crumbs = CreateFrame("Frame", nil, f)
 	crumbs:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -6)
@@ -1189,10 +1214,24 @@ local function Build()
 		end
 		PaintChip(f.hideBtn, db.hideDone)
 		PaintChip(f.routeBtn, #routePins > 0)
-		if #routePins == 0 and not ZoneOpen() and f.routeBtn.label then
+		if #routePins == 0 and not ZoneOpen() and not cat.near and f.routeBtn.label then
 			f.routeBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
 		end
 
+		if cat.near then
+			f.colDone.base = ""
+			f.colTotal.base = ""
+			f.colPct.base = "Yd"
+			f.colPct.key = "yards"
+		else
+			f.colDone.base = "Done"
+			f.colTotal.base = "Total"
+			f.colPct.base = "%"
+			f.colPct.key = "pct"
+		end
+		if f.searchHint then
+			f.searchHint:SetText(cat.near and "Item" or "Search")
+		end
 		local cols = { f.colName, f.colDone, f.colTotal, f.colPct }
 		for i = 1, #cols do
 			local col = cols[i]
@@ -1311,6 +1350,8 @@ local function Build()
 			local by = string.lower(pivot.label or pivot.key)
 			if note then
 				f.sub:SetText(note)
+			elseif cat.near then
+				f.sub:SetText(string.format("Items · %d nearby", #rows))
 			else
 				f.sub:SetText(string.format("%s · by %s · %d/%d · %d%%", cat.label or cat.key, by, doneSum, totalSum, pct))
 			end
@@ -1347,10 +1388,24 @@ local function Build()
 					row.addBtn:Hide()
 					row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
 				end
-				row.done:SetText(tostring(bucket.done))
-				row.total:SetText(tostring(bucket.total))
-				local shownPct = math.floor(bucket.pct * 100 + 0.5)
-				row.pct:SetText(tostring(shownPct) .. "%")
+				if cat.near then
+					row.done:SetText("")
+					row.total:SetText("")
+				else
+					row.done:SetText(tostring(bucket.done))
+					row.total:SetText(tostring(bucket.total))
+				end
+				if cat.near then
+					local yd = tonumber(bucket.yards)
+					if yd and yd < 900000 then
+						row.pct:SetText(tostring(math.floor(yd + 0.5)))
+					else
+						row.pct:SetText("—")
+					end
+				else
+					local shownPct = math.floor(bucket.pct * 100 + 0.5)
+					row.pct:SetText(tostring(shownPct) .. "%")
+				end
 				local complete = bucket.total > 0 and bucket.done >= bucket.total
 				if complete then
 					row.name:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
@@ -1406,7 +1461,11 @@ local function Build()
 			child:SetHeight(y)
 			child:SetWidth(scroll:GetWidth() or 400)
 			if #rows == 0 then
-				f.empty:SetText(note or "Nothing in this view.")
+				if cat.near then
+					f.empty:SetText("No vendor nearby sells that.")
+				else
+					f.empty:SetText(note or "Nothing in this view.")
+				end
 				f.empty:Show()
 			else
 				f.empty:Hide()
@@ -1429,6 +1488,23 @@ local function Build()
 			if f.ArmPod then f.ArmPod(f) end
 		end
 
+		if cat.near then
+			local typed = f.search and f.search:GetText() or ""
+			if cat._query ~= typed then
+				cat._query = typed
+				cat.cache = nil
+				cat.loading = false
+			end
+			local trimmed = typed:match("^%s*(.-)%s*$") or ""
+			if #trimmed < 2 then
+				for i = 1, #f.pool do f.pool[i]:Hide() end
+				f.sub:SetText("Items · who sells it")
+				f.empty:SetText("Type an item, such as vial.")
+				f.empty:Show()
+				if f.ArmPod then f.ArmPod(f) end
+				return
+			end
+		end
 		if cat.cache then
 			local query = f.search:GetText() or ""
 			local rows, doneSum, totalSum = Aggregate(cat.cache, pivot.key, query)
@@ -1453,8 +1529,14 @@ local function Build()
 		f.sub:SetText((cat.label or cat.key) .. " · reading")
 		f.empty:SetText("Reading All The Things…")
 		f.empty:Show()
+		local asked = f.search and f.search:GetText() or ""
 		cat.load(function(rows, why)
 			if mine ~= token then return end
+			if cat.near and (f.search and f.search:GetText() or "") ~= asked then
+				cat.loading = false
+				if f:IsShown() then f.Refresh() end
+				return
+			end
 			cat.loading = false
 			if type(rows) == "table" then
 				cat.cache = rows
@@ -1471,9 +1553,21 @@ local function Build()
 				end
 				return
 			end
+			if why == "names" then
+				f.sub:SetText("Items · item names")
+				f.empty:SetText("ItemTree is not loaded, so item names cannot be searched.")
+				f.empty:Show()
+				return
+			end
+			if why == "prompt" then
+				f.sub:SetText("Items · who sells it")
+				f.empty:SetText("Type an item, such as vial.")
+				f.empty:Show()
+				return
+			end
 			f.Refresh()
 			if f.locateWhenReady and f.Locate then f.Locate() end
-		end)
+		end, asked)
 	end
 
 	f:SetScript("OnShow", function()

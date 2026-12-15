@@ -236,3 +236,233 @@ Pivot.AddCatalog({
 	},
 	load = LoadExploration,
 })
+
+-- A vendor that sells an item is the NPC whose symlink selects that itemID.
+-- The search box names the item. The rows are the stalls that stock it, nearest first.
+
+local function Dragons()
+	if not LibStub then return end
+	local ok, lib = pcall(LibStub, "HereBeDragons-2.0", true)
+	if ok then return lib end
+end
+
+local function MapName(mapID)
+	if not mapID or not C_Map or not C_Map.GetMapInfo then return "Unknown" end
+	local ok, info = pcall(C_Map.GetMapInfo, mapID)
+	if ok and type(info) == "table" then return Plain(info.name) or "Unknown" end
+	return "Unknown"
+end
+
+local function ContinentOf(mapID)
+	if not mapID or not C_Map or not C_Map.GetMapInfo then return "Unknown" end
+	local ok, info = pcall(C_Map.GetMapInfo, mapID)
+	if not ok or type(info) ~= "table" then return "Unknown" end
+	local parent = info.parentMapID
+	if type(parent) == "number" then
+		local okParent, up = pcall(C_Map.GetMapInfo, parent)
+		if okParent and type(up) == "table" then return Plain(up.name) or "Unknown" end
+	end
+	return "Unknown"
+end
+
+local function Friendly(faction)
+	if faction ~= 1 and faction ~= 2 then return true end
+	local side = UnitFactionGroup and UnitFactionGroup("player")
+	if side == "Horde" then return faction == 1 end
+	if side == "Alliance" then return faction == 2 end
+	return true
+end
+
+local function NpcName(group, npcID)
+	local name = Plain(Field(group, "name")) or Plain(Field(group, "text"))
+	if name then return name end
+	local tree = _G.ItemTree
+	local graph = tree and tree.Graph
+	if graph and type(graph.Name) == "function" and type(npcID) == "number" then
+		local ok, got = pcall(graph.Name, "npc:" .. npcID)
+		if ok and type(got) == "string" and got ~= "" then return got end
+	end
+	if type(npcID) == "number" then return "NPC " .. npcID end
+	return "Vendor"
+end
+
+local function CoordsOf(group)
+	local here = group
+	local guard = 0
+	while type(here) == "table" and guard < 8 do
+		local coords = Field(here, "coords")
+		if type(coords) == "table" then return coords, here end
+		here = Field(here, "parent")
+		guard = guard + 1
+	end
+end
+
+local function Centroid(list)
+	if type(list) ~= "table" then return end
+	local n, sx, sy = 0, 0, 0
+	for i = 1, #list do
+		local spot = list[i]
+		if type(spot) == "table" then
+			local x, y = tonumber(spot[1]), tonumber(spot[2])
+			if x and y then
+				sx, sy, n = sx + x, sy + y, n + 1
+			end
+		end
+	end
+	if n == 0 then return end
+	return sx / n, sy / n
+end
+
+local function Yards(map, x, y, hbd, px, py, instance)
+	if not hbd or not px or not x or not y then return end
+	if x > 1 then x = x / 100 end
+	if y > 1 then y = y / 100 end
+	local wx, wy, inst = hbd:GetWorldCoordinatesFromZone(x, y, map)
+	if not wx then return end
+	if instance and inst and inst ~= instance then return end
+	local dx, dy = wx - px, wy - py
+	return (dx * dx + dy * dy) ^ 0.5
+end
+
+local function NameHit(lower, query)
+	local any = false
+	for word in string.gmatch(string.lower(query), "%S+") do
+		any = true
+		local stem = word
+		if stem:sub(-1) == "s" and #stem > 3 then stem = stem:sub(1, -2) end
+		if not string.find(lower, word, 1, true) and not string.find(lower, stem, 1, true) then
+			return false
+		end
+	end
+	return any
+end
+
+local function ItemHits(query)
+	local tree = _G.ItemTree
+	local data = tree and tree.Data
+	if not data or type(data.NameIndex) ~= "function" then return nil, "names" end
+	local ok, entries = pcall(data.NameIndex, data)
+	if not ok or type(entries) ~= "table" then return nil, "names" end
+	local hits = {}
+	for i = 1, #entries do
+		local row = entries[i]
+		local lower = row and (row.lower or (type(row.name) == "string" and string.lower(row.name)))
+		if type(row) == "table" and type(row.id) == "number" and type(lower) == "string" and NameHit(lower, query) then
+			hits[row.id] = row.name
+		end
+	end
+	return hits
+end
+
+local function Sellers(app, itemID)
+	if app.GetRawFieldContainer and not app.GetRawFieldContainer("itemIDRef") then
+		return nil
+	end
+	if app.GetRawField then
+		return app.GetRawField("itemIDRef", itemID) or {}
+	end
+	if app.SearchForField then
+		return app.SearchForField("itemIDRef", itemID) or {}
+	end
+	return {}
+end
+
+local function LoadItems(done, query)
+	if type(query) ~= "string" or #query:gsub("%s", "") < 2 then
+		done({}, "prompt")
+		return
+	end
+	local app = App()
+	if not app or not app.GetDatabaseRoot then
+		done(nil, "waiting")
+		return
+	end
+	local hits, why = ItemHits(query)
+	if not hits then
+		done(nil, why or "names")
+		return
+	end
+	local hbd = Dragons()
+	local px, py, instance
+	if hbd and hbd.GetPlayerWorldPosition then
+		px, py, instance = hbd:GetPlayerWorldPosition()
+	end
+	local rows, seen = {}, {}
+	local waiting = false
+	for itemID, itemName in pairs(hits) do
+		local groups = Sellers(app, itemID)
+		if groups == nil then
+			waiting = true
+			break
+		end
+		for i = 1, #groups do
+			local group = groups[i]
+			local faction = Field(group, "r")
+			if Friendly(faction) then
+				local coords, owner = CoordsOf(group)
+				if coords and owner then
+					local npcID = Field(owner, "npcID") or Field(owner, "creatureID") or Field(group, "npcID")
+					local vendor = NpcName(owner, npcID)
+					for map, list in pairs(coords) do
+						map = tonumber(map) or map
+						if type(map) == "number" and type(list) == "table" then
+							local key = tostring(npcID or vendor) .. ":" .. map .. ":" .. itemID
+							if not seen[key] then
+								seen[key] = true
+								local x, y = Centroid(list)
+								local zone = MapName(map)
+								local yards = Yards(map, x, y, hbd, px, py, instance) or 999999
+								local spot = itemName .. " · " .. vendor .. " · " .. zone
+								rows[#rows + 1] = {
+									id = key,
+									name = spot,
+									item = itemName,
+									zone = zone,
+									continent = ContinentOf(map),
+									spot = spot,
+									area = vendor,
+									yards = yards,
+									done = false,
+									ref = {
+										coords = { [map] = list },
+										mapID = map,
+										npcID = npcID,
+										text = spot,
+									},
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if waiting then
+		done(nil, "waiting")
+		return
+	end
+	table.sort(rows, function(a, b)
+		if a.yards ~= b.yards then return a.yards < b.yards end
+		return a.spot < b.spot
+	end)
+	if #rows > 30 then
+		for i = #rows, 31, -1 do rows[i] = nil end
+	end
+	done(rows, "ready")
+end
+
+Pivot.AddCatalog({
+	key = "items",
+	label = "Items",
+	searched = true,
+	near = true,
+	open = "spot",
+	openSort = "yards",
+	openDir = "asc",
+	pivots = {
+		{ key = "item", label = "Item" },
+		{ key = "zone", label = "Zone" },
+		{ key = "spot", label = "Spot" },
+	},
+	load = LoadItems,
+})

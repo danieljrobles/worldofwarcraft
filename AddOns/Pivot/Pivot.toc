@@ -1,9 +1,9 @@
 ## Interface: 16001
 ## Title: Pivot
-## Notes: Sortable table over All The Things. Exploration areas first. More catalogs use the same window.
+## Notes: Sortable table over All The Things. Exploration areas, and a search for who sells an item nearby.
 ## Author: Burro
-## Version: 1.0.11
-## OptionalDeps: AllTheThings, TomTom
+## Version: 1.0.12
+## OptionalDeps: AllTheThings, TomTom, ItemTree
 ## SavedVariables: PivotDB
 
 Core.lua
