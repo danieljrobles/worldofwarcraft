@@ -513,7 +513,8 @@ local function Build()
 	function frame:Layout()
 		local fishing = Fish.Mode()
 		local region = fishing and Fish.Region() or ActiveRegion()
-		self.title:SetText(fishing and "Fishing" or region.name)
+		local zone = ZoneName()
+		self.title:SetText(fishing and (zone ~= "" and zone or "Fishing") or region.name)
 		if self.heads.n then
 			self.heads.n.tipText = fishing and "#  Caught this session" or "#  In your bags"
 		end
@@ -699,26 +700,47 @@ local FISH_SPELL = {
 	[88868] = true,
 	[110410] = true,
 	[131474] = true,
+	[131476] = true,
 }
 
 local FISH_HOLD = 30
 
-local function FishSpell(...)
-	local named = false
-	local spellId
-	for i = 1, select("#", ...) do
-		local v = select(i, ...)
-		if v == "Fishing" then return true end
-		if type(v) == "string" and v ~= "" and not string.find(v, "Cast-", 1, true) and string.len(v) < 48 then
-			named = true
-		elseif type(v) == "number" and not spellId then
-			spellId = v
+local function FishingSpellName()
+	if GetProfessions and GetProfessionInfo then
+		local ok, _, _, _, fishing = pcall(GetProfessions)
+		if ok and type(fishing) == "number" then
+			local named, name = pcall(GetProfessionInfo, fishing)
+			if named and type(name) == "string" and name ~= "" then return name end
 		end
 	end
-	if named then return false end
-	if spellId and FISH_SPELL[spellId] then return true end
-	if spellId and GetSpellInfo and GetSpellInfo(spellId) == "Fishing" then return true end
+	return "Fishing"
+end
+
+local function PlayerIsFishing()
+	if type(UnitChannelInfo) ~= "function" then return false end
+	local ok, name, _, _, _, _, _, _, spellID = pcall(UnitChannelInfo, "player")
+	if not ok then return false end
+	if issecretvalue then
+		if issecretvalue(name) then name = nil end
+		if issecretvalue(spellID) then spellID = nil end
+	end
+	if type(spellID) == "number" and FISH_SPELL[spellID] then return true end
+	if type(name) == "string" and name ~= "" then
+		if name == "Fishing" or name == FishingSpellName() then return true end
+		local lower = name:lower()
+		if lower == "fishing" then return true end
+	end
 	return false
+end
+
+local function FishSpell(...)
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if not (issecretvalue and issecretvalue(v)) then
+			if v == "Fishing" or (type(v) == "number" and FISH_SPELL[v]) then return true end
+		end
+	end
+	return PlayerIsFishing()
 end
 
 local function FishLive()
@@ -922,9 +944,9 @@ function Fish.FromChat(msg)
 end
 
 function Fish.On(event, ...)
-	if event == "UNIT_SPELLCAST_CHANNEL_START" then
-		if ... == "player" and FishSpell(select(2, ...)) then
-			Fish.Begin()
+	if event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_CHANNEL_UPDATE" then
+		if ... == "player" and (PlayerIsFishing() or FishSpell(select(2, ...))) then
+			if not Fish.active then Fish.Begin() end
 			return true
 		end
 	elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" or event == "UNIT_SPELLCAST_CHANNEL_INTERRUPTED" then
@@ -959,6 +981,7 @@ local function Watch(event)
 	pcall(events.RegisterEvent, events, event)
 end
 Watch("UNIT_SPELLCAST_CHANNEL_START")
+Watch("UNIT_SPELLCAST_CHANNEL_UPDATE")
 Watch("UNIT_SPELLCAST_CHANNEL_STOP")
 Watch("UNIT_SPELLCAST_CHANNEL_INTERRUPTED")
 Watch("UNIT_SPELLCAST_INTERRUPTED")
@@ -985,10 +1008,15 @@ end)
 
 local fishPulse = 0
 events:SetScript("OnUpdate", function(_, elapsed)
-	if not Fish.untilAt or Fish.active then return end
 	fishPulse = fishPulse + (elapsed or 0)
 	if fishPulse < 0.4 then return end
 	fishPulse = 0
+	if PlayerIsFishing() then
+		if not Fish.active then Fish.Begin() end
+		return
+	end
+	if Fish.active then Fish.Stop() end
+	if not Fish.untilAt then return end
 	if GetTime() < Fish.untilAt then return end
 	Fish.untilAt = nil
 	if not frame then return end
