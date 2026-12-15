@@ -1,6 +1,7 @@
 --[[
   Regional resource table. The rows come from the region you are standing in.
   Un'Goro is the first region. Later regions plug in the same way.
+  While you fish, the same window lists what you have caught this session.
   /regions hides or shows the window. Drag the title to move it.
 ]]
 
@@ -272,6 +273,7 @@ local function IconOf(item)
 	if GetItemInfo then
 		local _, _, _, _, _, _, _, _, _, icon = GetItemInfo(item.id)
 		if type(icon) == "string" and icon ~= "" then return icon end
+		if type(icon) == "number" and icon > 0 then return icon end
 	end
 	return item.icon
 end
@@ -322,14 +324,20 @@ local function MakeButton(parent, text, tip)
 end
 
 local function BindTip(widget, text)
+	widget.tipText = text
 	widget:EnableMouse(true)
 	widget:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(text, 1, 0.95, 0.8)
+		GameTooltip:SetText(self.tipText or text, 1, 0.95, 0.8)
 		GameTooltip:Show()
 	end)
 	widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
+
+local Fish = {
+	rows = {},
+	order = {},
+}
 
 local function Build()
 	if frame then return frame end
@@ -398,10 +406,19 @@ local function Build()
 		row:EnableMouse(true)
 		row:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			if self.item and self.item.empty then
+				GameTooltip:SetText("Nothing yet", 1, 1, 1)
+				GameTooltip:AddLine("Catches show up here as you loot them.", 0.8, 0.8, 0.7, true)
+				GameTooltip:Show()
+				return
+			end
 			if GameTooltip.SetItemByID then
 				GameTooltip:SetItemByID(self.item.id)
 			else
 				GameTooltip:SetText(self.item.name, 1, 1, 1)
+			end
+			if self.item.session then
+				GameTooltip:AddLine("Caught this session: " .. tostring(self.item.caught or 0), 0.8, 0.8, 0.7, true)
 			end
 			if self.item.turnTip then
 				GameTooltip:AddLine(self.item.turnTip, 0.8, 0.8, 0.7, true)
@@ -494,8 +511,12 @@ local function Build()
 	end)
 
 	function frame:Layout()
-		local region = ActiveRegion()
-		self.title:SetText(region.name)
+		local fishing = Fish.Mode()
+		local region = fishing and Fish.Region() or ActiveRegion()
+		self.title:SetText(fishing and "Fishing" or region.name)
+		if self.heads.n then
+			self.heads.n.tipText = fishing and "#  Caught this session" or "#  In your bags"
+		end
 		local cols = VisibleCols()
 		local numbers = 0
 		for i = 1, #cols do
@@ -563,7 +584,11 @@ local function Build()
 			local items = {}
 			for i = 1, #section.items do
 				local item = section.items[i]
-				item.n = CountItem(item.id)
+				if item.session then
+					item.n = item.caught or 0
+				else
+					item.n = CountItem(item.id)
+				end
 				items[i] = item
 			end
 			if section.sort == "count" then
@@ -576,6 +601,7 @@ local function Build()
 				local item = items[i]
 				stripe = stripe + 1
 				local row = self.EnsureRow(item)
+				row.item = item
 				row:ClearAllPoints()
 				row:SetPoint("TOPLEFT", 4, y)
 				row:SetPoint("TOPRIGHT", -4, y)
@@ -585,15 +611,20 @@ local function Build()
 				else
 					row.bg:SetColorTexture(0.12, 0.115, 0.10, 0.35)
 				end
-				local each = VendorCopper(item.id)
-				local turnN = item.turn and item.turn > 0 and math.floor(item.n / item.turn) or 0
-				local values = {
-					n = tostring(item.n),
-					each = Money(each),
-					vend = Money(each * item.n),
-					ah = Money(AuctionCopper(item.id) * item.n),
-					turn = tostring(turnN),
-				}
+				local values
+				if item.empty then
+					values = { n = "—", each = "—", vend = "—", ah = "—", turn = "—" }
+				else
+					local each = VendorCopper(item.id)
+					local turnN = item.turn and item.turn > 0 and math.floor(item.n / item.turn) or 0
+					values = {
+						n = tostring(item.n),
+						each = Money(each),
+						vend = Money(each * item.n),
+						ah = Money(AuctionCopper(item.id) * item.n),
+						turn = item.session and "—" or tostring(turnN),
+					}
+				end
 				local edge = -PAD
 				for c = #cols, 1, -1 do
 					local col = cols[c]
@@ -658,17 +689,313 @@ local function Build()
 	return frame
 end
 
+local FISH_SPELL = {
+	[7620] = true,
+	[7731] = true,
+	[7732] = true,
+	[18248] = true,
+	[33095] = true,
+	[51294] = true,
+	[88868] = true,
+	[110410] = true,
+	[131474] = true,
+}
+
+local FISH_HOLD = 30
+
+local function FishSpell(...)
+	local named = false
+	local spellId
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if v == "Fishing" then return true end
+		if type(v) == "string" and v ~= "" and not string.find(v, "Cast-", 1, true) and string.len(v) < 48 then
+			named = true
+		elseif type(v) == "number" and not spellId then
+			spellId = v
+		end
+	end
+	if named then return false end
+	if spellId and FISH_SPELL[spellId] then return true end
+	if spellId and GetSpellInfo and GetSpellInfo(spellId) == "Fishing" then return true end
+	return false
+end
+
+local function FishLive()
+	if Fish.active then return true end
+	if Fish.untilAt and GetTime() < Fish.untilAt then return true end
+	return false
+end
+
+function Fish.Mode()
+	return FishLive()
+end
+
+local function FishIcon()
+	if GetSpellTexture then
+		local tex = GetSpellTexture(7620) or GetSpellTexture("Fishing")
+		if tex then return tex end
+	end
+	return 134400
+end
+
+local function PaintCatch(item)
+	if item.empty or not GetItemInfo then return end
+	local name, _, quality, _, _, _, _, _, _, icon = GetItemInfo(item.id)
+	if type(name) == "string" and name ~= "" then
+		item.name = name
+		item.short = name
+	end
+	if type(icon) == "string" and icon ~= "" then
+		item.icon = icon
+	elseif type(icon) == "number" and icon > 0 then
+		item.icon = icon
+	end
+	if ITEM_QUALITY_COLORS and quality and ITEM_QUALITY_COLORS[quality] then
+		local c = ITEM_QUALITY_COLORS[quality]
+		item.r, item.g, item.b = c.r, c.g, c.b
+	end
+end
+
+function Fish.Region()
+	local items = {}
+	for i = 1, #Fish.order do
+		local item = Fish.order[i]
+		PaintCatch(item)
+		items[i] = item
+	end
+	table.sort(items, function(a, b)
+		if a.caught ~= b.caught then return a.caught > b.caught end
+		return (a.when or 0) > (b.when or 0)
+	end)
+	if #items == 0 then
+		items[1] = {
+			id = -1,
+			name = "Nothing yet",
+			short = "Nothing yet",
+			session = true,
+			empty = true,
+			caught = 0,
+			r = SKIN.muted[1], g = SKIN.muted[2], b = SKIN.muted[3],
+			icon = FishIcon(),
+		}
+	end
+	return {
+		name = "Fishing",
+		sections = {
+			{ title = "Catches", items = items },
+		},
+	}
+end
+
+function Fish.Clear()
+	Fish.rows = {}
+	Fish.order = {}
+	Fish.active = false
+	Fish.untilAt = nil
+	Fish.popped = false
+	Fish.lastWhen = nil
+	Fish.lastSig = nil
+	Fish.lootStamp = nil
+end
+
+local function FishShow(fresh)
+	local now = GetTime()
+	if fresh and not FishLive() then
+		Fish.rows = {}
+		Fish.order = {}
+		Fish.lastSig = nil
+		Fish.lootStamp = nil
+	end
+	Fish.untilAt = now + FISH_HOLD
+	local f = Build()
+	if not f:IsShown() then
+		Fish.popped = true
+		f:Show()
+	end
+end
+
+function Fish.Begin()
+	FishShow(true)
+	Fish.active = true
+	if frame then frame:Layout() end
+end
+
+function Fish.Stop()
+	Fish.active = false
+	if Fish.untilAt then
+		Fish.untilAt = GetTime() + FISH_HOLD
+	end
+end
+
+function Fish.Add(id, qty, name, icon)
+	id = tonumber(id)
+	if not id then return end
+	qty = tonumber(qty) or 1
+	if qty < 1 then qty = 1 end
+	local now = GetTime()
+	local row = Fish.rows[id]
+	if not row then
+		row = {
+			id = id,
+			name = name or ("Item " .. id),
+			short = name or ("Item " .. id),
+			caught = 0,
+			session = true,
+			icon = icon,
+			r = SKIN.text[1], g = SKIN.text[2], b = SKIN.text[3],
+			when = now,
+		}
+		Fish.rows[id] = row
+		Fish.order[#Fish.order + 1] = row
+	end
+	if type(name) == "string" and name ~= "" then
+		row.name = name
+		row.short = name
+	end
+	if icon and not row.icon then row.icon = icon end
+	row.caught = row.caught + qty
+	row.when = now
+	PaintCatch(row)
+end
+
+local function LootIsFish()
+	if type(IsFishingLoot) == "function" then
+		local ok, v = pcall(IsFishingLoot)
+		if ok then return v and true or false end
+	end
+	return FishLive()
+end
+
+function Fish.Record()
+	if not LootIsFish() then return end
+	local n = 0
+	if GetNumLootItems then n = GetNumLootItems() or 0 end
+	local found = {}
+	for i = 1, n do
+		local link = GetLootSlotLink and GetLootSlotLink(i)
+		local id = link and tonumber(string.match(link, "item:(%d+)"))
+		if id then
+			local texture, name, qty
+			if GetLootSlotInfo then
+				texture, name, qty = GetLootSlotInfo(i)
+			end
+			found[#found + 1] = { id = id, qty = tonumber(qty) or 1, name = name, texture = texture }
+		end
+	end
+	if #found == 0 then return end
+	local parts = {}
+	for i = 1, #found do
+		parts[i] = tostring(found[i].id) .. "x" .. tostring(found[i].qty)
+	end
+	local key = table.concat(parts, "|")
+	local now = GetTime()
+	if Fish.lastSig == key and Fish.lastWhen and (now - Fish.lastWhen) < 1.5 then return end
+	FishShow(true)
+	for i = 1, #found do
+		local slot = found[i]
+		Fish.Add(slot.id, slot.qty, slot.name, slot.texture)
+	end
+	Fish.lastSig = key
+	Fish.lastWhen = now
+	Fish.lootStamp = now
+	if frame then frame:Layout() end
+end
+
+function Fish.FromChat(msg)
+	if type(msg) ~= "string" then return end
+	if not string.find(msg, "You receive loot", 1, true) then return end
+	if not FishLive() then return end
+	if Fish.lootStamp and (GetTime() - Fish.lootStamp) < 2 then return end
+	local id = tonumber(string.match(msg, "item:(%d+)"))
+	if not id then return end
+	local qty = tonumber(string.match(msg, "|h|rx(%d+)")) or tonumber(string.match(msg, "%]x(%d+)")) or 1
+	local sig = tostring(id) .. "x" .. tostring(qty)
+	local now = GetTime()
+	if Fish.lastSig == sig and Fish.lastWhen and (now - Fish.lastWhen) < 1.2 then return end
+	local name = string.match(msg, "%[(.-)%]")
+	FishShow(false)
+	Fish.Add(id, qty, name)
+	Fish.lastSig = sig
+	Fish.lastWhen = now
+	if frame then frame:Layout() end
+end
+
+function Fish.On(event, ...)
+	if event == "UNIT_SPELLCAST_CHANNEL_START" then
+		if ... == "player" and FishSpell(select(2, ...)) then
+			Fish.Begin()
+			return true
+		end
+	elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" or event == "UNIT_SPELLCAST_CHANNEL_INTERRUPTED" then
+		if ... == "player" and Fish.active then
+			Fish.Stop()
+			return true
+		end
+	elseif event == "UNIT_SPELLCAST_INTERRUPTED"
+		or event == "UNIT_SPELLCAST_FAILED"
+		or event == "UNIT_SPELLCAST_FAILED_QUIET" then
+		if ... == "player" and Fish.active and FishSpell(select(2, ...)) then
+			Fish.Stop()
+			return true
+		end
+	elseif event == "LOOT_OPENED" then
+		Fish.Record()
+		return true
+	elseif event == "CHAT_MSG_LOOT" then
+		Fish.FromChat(...)
+		return true
+	end
+	return false
+end
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 events:RegisterEvent("BAG_UPDATE")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-events:SetScript("OnEvent", function(_, event)
+local function Watch(event)
+	pcall(events.RegisterEvent, events, event)
+end
+Watch("UNIT_SPELLCAST_CHANNEL_START")
+Watch("UNIT_SPELLCAST_CHANNEL_STOP")
+Watch("UNIT_SPELLCAST_CHANNEL_INTERRUPTED")
+Watch("UNIT_SPELLCAST_INTERRUPTED")
+Watch("UNIT_SPELLCAST_FAILED")
+Watch("UNIT_SPELLCAST_FAILED_QUIET")
+Watch("LOOT_OPENED")
+Watch("CHAT_MSG_LOOT")
+events:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGIN" or not frame then
 		Build()
+		if event == "PLAYER_LOGIN" then return end
+	end
+	if event == "ZONE_CHANGED_NEW_AREA" then
+		local popped = Fish.popped
+		Fish.Clear()
+		if popped and DB().shown == false and frame then
+			frame:Hide()
+		end
+	elseif Fish.On(event, ...) then
 		return
 	end
+	if frame then frame:Layout() end
+end)
+
+local fishPulse = 0
+events:SetScript("OnUpdate", function(_, elapsed)
+	if not Fish.untilAt or Fish.active then return end
+	fishPulse = fishPulse + (elapsed or 0)
+	if fishPulse < 0.4 then return end
+	fishPulse = 0
+	if GetTime() < Fish.untilAt then return end
+	Fish.untilAt = nil
+	if not frame then return end
+	if Fish.popped and DB().shown == false then
+		frame:Hide()
+	end
+	Fish.popped = false
 	frame:Layout()
 end)
 
