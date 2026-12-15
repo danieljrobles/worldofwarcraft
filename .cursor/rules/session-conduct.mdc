@@ -10,5 +10,6 @@ alwaysApply: true
 - Do not force-push, do not change git config, do not skip hooks, and do not commit secrets. On PowerShell, pass the commit message with a here-string. If a hook rejects the commit, fix it and make a new commit. Do not amend unless they asked and that commit is yours and unpushed.
 - Open a pull request only when they ask in that message. Use `gh`. Check status, diff, and the branch log first.
 - Say the thing directly. Skip contrast such as "X, not Y" when nothing asked for the contrast.
+- Reply in short bullets. A few words per line. No long paragraphs.
 - Do not invent a person's name from a username, email, or initials.
 - For a web UI change, use the changed flow in the browser. A single screenshot is not verification. This addon is not a web app: confirm load from `Logs/FrameXML.log` and say that `/reload` is still required.
