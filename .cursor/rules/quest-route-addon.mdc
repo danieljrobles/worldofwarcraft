@@ -14,4 +14,5 @@ Live addon: `/Applications/World of Warcraft/_forever_/Interface/AddOns/QuestRou
 - Author is Burro. Do not invent a personal name from `danieljrobles` or `drobles`.
 - RPG Awesome is the TTF only. `Fonts/OFL.txt` stays beside `Fonts/rpgawesome-webfont.ttf`. Do not rename or edit the font. Credits stay on the About tab: Daniela Howe, SIL OFL 1.1, Game Icons.
 - CurseForge slugs: `questie`, `questiedb`, `tomtom`, `all-the-things`.
-- Repo: `github.com/danieljrobles/worldofwarcraft`. `gh` as `drobles-bcg` cannot push. Push with `GIT_SSH_COMMAND='ssh -i ~/.ssh/djr-mac-cursor -o IdentitiesOnly=yes'` to `git@github.com:danieljrobles/worldofwarcraft.git`. Do not change git config. Do not commit or push unless asked.
+- Repo: `github.com/danieljrobles/worldofwarcraft`. `gh` as `drobles-bcg` cannot push. Push with `GIT_SSH_COMMAND='ssh -i ~/.ssh/djr-mac-cursor -o IdentitiesOnly=yes'` to `git@github.com:danieljrobles/worldofwarcraft.git`. Do not change git config. Commit and push before the turn ends. GitHub should match the working tree.
+- This agent's rules are the copy in `/Users/drobles/d4/.cursor/rules`, not the copy in the game folder. After every fetch, copy this repo's `.cursor/rules` over that folder. A pull that only updates AddOns leaves this agent on the old rules.
