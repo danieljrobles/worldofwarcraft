@@ -2,7 +2,7 @@
 ## Title: Regional Resources
 ## Notes: A small table of the resources for the region you are in.
 ## Author: Burro
-## Version: 1.0.3
+## Version: 1.0.4
 ## OptionalDeps: Auctionator
 ## SavedVariables: RegionsDB
 
