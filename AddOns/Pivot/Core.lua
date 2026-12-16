@@ -132,11 +132,12 @@ end
 
 local function Pass(leaf, query)
 	local filters = EnsureDB().filters
-	if filters.continent and leaf.continent ~= filters.continent then return false end
-	if filters.zone and leaf.zone ~= filters.zone then return false end
-	if filters.area and leaf.area ~= filters.area then return false end
-	if query and query ~= "" then
-		local blob = string.lower((leaf.area or "") .. " " .. (leaf.zone or "") .. " " .. (leaf.continent or "") .. " " .. (leaf.name or ""))
+	for key, value in pairs(filters) do
+		if type(value) == "string" and value ~= "" and leaf[key] ~= value then return false end
+	end
+	local cat = Current()
+	if query and query ~= "" and not (cat and cat.searched) then
+		local blob = string.lower((leaf.area or "") .. " " .. (leaf.zone or "") .. " " .. (leaf.continent or "") .. " " .. (leaf.item or "") .. " " .. (leaf.name or ""))
 		for word in string.gmatch(string.lower(query), "%S+") do
 			if not string.find(blob, word, 1, true) then return false end
 		end
@@ -180,12 +181,15 @@ local function Aggregate(leaves, pivotKey, query)
 			if type(name) ~= "string" or name == "" then name = "Unknown" end
 			local bucket = buckets[name]
 			if not bucket then
-				bucket = { name = name, done = 0, total = 0, ref = leaf.ref }
+				bucket = { name = name, done = 0, total = 0, ref = leaf.ref, id = leaf.id }
 				buckets[name] = bucket
 				order[#order + 1] = bucket
 			end
 			bucket.total = bucket.total + 1
 			if leaf.done then bucket.done = bucket.done + 1 end
+			if type(leaf.yards) == "number" and (not bucket.yards or leaf.yards < bucket.yards) then
+				bucket.yards = leaf.yards
+			end
 		end
 	end
 	local shown = {}
@@ -202,6 +206,12 @@ end
 
 local routePins = {}
 local routeAt = 0
+local soloPins = {}
+
+local function ZoneOpen()
+	local zone = EnsureDB().filters.zone
+	return type(zone) == "string" and zone ~= "" and zone ~= "Unknown"
+end
 
 local function Say(text)
 	if DEFAULT_CHAT_FRAME then
@@ -440,6 +450,10 @@ local function LayRoute()
 		Say("Route cleared.")
 		return
 	end
+	if not ZoneOpen() and not cat.near then
+		Say("Open one zone first. Marking a whole continent is too many pins.")
+		return
+	end
 	local query = ""
 	if ui and ui.search and ui.search.GetText then
 		query = ui.search:GetText() or ""
@@ -452,12 +466,19 @@ local function LayRoute()
 		if Pass(leaf, query) and not (db.hideDone and leaf.done) then
 			local point = PointOf(leaf, hbd)
 			if point and (not instance or point.instance == instance) then
-				point.name = leaf.area or leaf.name or "Area"
+				point.name = (cat.near and leaf.name) or leaf.area or leaf.name or "Area"
+				point.yards = leaf.yards
 				pool[#pool + 1] = point
 			else
 				skipped = skipped + 1
 			end
 		end
+	end
+	if cat.near and #pool > 12 then
+		table.sort(pool, function(a, b)
+			return (a.yards or 999999) < (b.yards or 999999)
+		end)
+		for i = #pool, 13, -1 do pool[i] = nil end
 	end
 	if #pool == 0 then
 		if skipped > 0 then
@@ -519,6 +540,74 @@ local function LayRoute()
 		msg = msg .. " " .. skipped .. " had no map point."
 	end
 	Say(msg)
+end
+
+local function DropPin(point, title, callbacks)
+	local ok, uid = pcall(function()
+		return TomTom:AddWaypoint(point.map, point.x, point.y, {
+			title = title,
+			crazy = false,
+			persistent = false,
+			minimap = true,
+			world = true,
+			silent = true,
+			from = "Pivot",
+			callbacks = callbacks,
+		})
+	end)
+	if ok and uid then
+		uid.title = title
+		return uid
+	end
+end
+
+local function ToggleSolo(bucket)
+	if not (TomTom and TomTom.AddWaypoint) then
+		Say("TomTom is not loaded. Enable it to drop a pin.")
+		return
+	end
+	local hbd = Dragons()
+	if not hbd then
+		Say("TomTom's map library is not ready yet.")
+		return
+	end
+	local key = bucket.id or bucket.name
+	local existing = soloPins[key]
+	if existing then
+		pcall(function()
+			if not TomTom.IsValidWaypoint or TomTom:IsValidWaypoint(existing) then
+				TomTom:RemoveWaypoint(existing)
+			end
+		end)
+		soloPins[key] = nil
+		Say("Removed " .. (bucket.name or "pin"))
+		if ui and ui.Refresh then ui.Refresh() end
+		return
+	end
+	local point = PointOf({ ref = bucket.ref, area = bucket.name, name = bucket.name }, hbd)
+	if not point then
+		Say("No map point for " .. (bucket.name or "that place"))
+		return
+	end
+	local title = bucket.name or "Area"
+	local uid = DropPin(point, title)
+	if not uid then
+		Say("TomTom did not take the pin.")
+		return
+	end
+	soloPins[key] = uid
+	if TomTom.SetCrazyArrow then
+		TomTom:SetCrazyArrow(uid, 35, title)
+	end
+	Say("Added " .. title)
+	if ui and ui.Refresh then ui.Refresh() end
+end
+
+local function SoloOn(bucket)
+	local uid = bucket and soloPins[bucket.id or bucket.name]
+	if not uid or not TomTom or not TomTom.IsValidWaypoint then return uid and true or false end
+	local ok, live = pcall(function() return TomTom:IsValidWaypoint(uid) end)
+	return ok and live and true or false
 end
 
 local function Build()
@@ -649,11 +738,24 @@ local function Build()
 			row.label:SetText(cat.label or cat.key)
 			row:SetScript("OnClick", function()
 				menu:Hide()
+				local prev = Current()
 				db.catalog = cat.key
 				db.filters = {}
-				db.pivot = (cat.pivots[1] and cat.pivots[1].key) or "zone"
+				db.pivot = cat.open or (cat.pivots[1] and cat.pivots[1].key) or "zone"
+				if cat.openSort then
+					db.sort = cat.openSort
+					db.dir = cat.openDir or "asc"
+				elseif prev and prev.near and db.sort == "yards" then
+					db.sort = "pct"
+					db.dir = "desc"
+				end
 				f.here = nil
 				f.snapHere = nil
+				if f.search then
+					f.search._quiet = true
+					f.search:SetText("")
+					f.search._quiet = nil
+				end
 				f.Refresh()
 			end)
 			row:Show()
@@ -690,7 +792,7 @@ local function Build()
 		self:SetBackdropBorderColor(INK.accent[1], INK.accent[2], INK.accent[3], 1)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Route", 1, 1, 1)
-		GameTooltip:AddLine("Waypoint every place in this view, in the shortest trip from where you are standing. Click again to clear.", 0.8, 0.8, 0.8, true)
+		GameTooltip:AddLine("Mark every unfinished place in this zone, shortest trip from where you are. Only inside one zone. Click again to clear.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	routeBtn:SetScript("OnLeave", function(self)
@@ -859,6 +961,7 @@ local function Build()
 	end)
 	search:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
 	f.search = search
+	f.searchHint = hint
 
 	local crumbs = CreateFrame("Frame", nil, f)
 	crumbs:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -6)
@@ -1008,7 +1111,22 @@ local function Build()
 		row.pct:SetPoint("RIGHT", -8, 0)
 		row.total:SetPoint("RIGHT", row.pct, "LEFT", -4, 0)
 		row.done:SetPoint("RIGHT", row.total, "LEFT", -4, 0)
-		row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
+		row.addBtn = CreateFrame("Button", nil, row)
+		row.addBtn:SetSize(18, 18)
+		row.addBtn:SetPoint("RIGHT", row.done, "LEFT", -4, 0)
+		row.addBtn:SetFrameLevel((row:GetFrameLevel() or 1) + 2)
+		row.addBtn:RegisterForClicks("LeftButtonUp")
+		local mark = row.addBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		mark:SetPoint("CENTER", 0, 0)
+		mark:SetText("+")
+		row.addBtn.label = mark
+		row.addBtn:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(self.lit and "Remove this pin" or "Add this place", 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		row.addBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
 		row:SetScript("OnMouseWheel", function(_, delta)
 			local cur = scroll:GetVerticalScroll() or 0
 			local maxv = 0
@@ -1095,7 +1213,25 @@ local function Build()
 			f.pivotButtons[i]:Hide()
 		end
 		PaintChip(f.hideBtn, db.hideDone)
+		PaintChip(f.routeBtn, #routePins > 0)
+		if #routePins == 0 and not ZoneOpen() and not cat.near and f.routeBtn.label then
+			f.routeBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
+		end
 
+		if cat.near then
+			f.colDone.base = ""
+			f.colTotal.base = ""
+			f.colPct.base = "Yd"
+			f.colPct.key = "yards"
+		else
+			f.colDone.base = "Done"
+			f.colTotal.base = "Total"
+			f.colPct.base = "%"
+			f.colPct.key = "pct"
+		end
+		if f.searchHint then
+			f.searchHint:SetText(cat.near and "Item" or "Search")
+		end
 		local cols = { f.colName, f.colDone, f.colTotal, f.colPct }
 		for i = 1, #cols do
 			local col = cols[i]
@@ -1214,6 +1350,8 @@ local function Build()
 			local by = string.lower(pivot.label or pivot.key)
 			if note then
 				f.sub:SetText(note)
+			elseif cat.near then
+				f.sub:SetText(string.format("Items · %d nearby", #rows))
 			else
 				f.sub:SetText(string.format("%s · by %s · %d/%d · %d%%", cat.label or cat.key, by, doneSum, totalSum, pct))
 			end
@@ -1229,11 +1367,45 @@ local function Build()
 				local here = f.here and bucket.name == f.here
 				row.here = here or nil
 				if here then hereAt = y end
+				row.name:ClearAllPoints()
+				row.name:SetPoint("LEFT", 8, 0)
 				row.name:SetText(bucket.name)
-				row.done:SetText(tostring(bucket.done))
-				row.total:SetText(tostring(bucket.total))
-				local shownPct = math.floor(bucket.pct * 100 + 0.5)
-				row.pct:SetText(tostring(shownPct) .. "%")
+				if finest then
+					row.addBtn:Show()
+					row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
+					local on = SoloOn(bucket)
+					row.addBtn.lit = on
+					row.addBtn.label:SetText(on and "-" or "+")
+					if on then
+						row.addBtn.label:SetTextColor(INK.accent[1], INK.accent[2], INK.accent[3])
+					else
+						row.addBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
+					end
+					row.addBtn:SetScript("OnClick", function()
+						ToggleSolo(bucket)
+					end)
+				else
+					row.addBtn:Hide()
+					row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
+				end
+				if cat.near then
+					row.done:SetText("")
+					row.total:SetText("")
+				else
+					row.done:SetText(tostring(bucket.done))
+					row.total:SetText(tostring(bucket.total))
+				end
+				if cat.near then
+					local yd = tonumber(bucket.yards)
+					if yd and yd < 900000 then
+						row.pct:SetText(tostring(math.floor(yd + 0.5)))
+					else
+						row.pct:SetText("—")
+					end
+				else
+					local shownPct = math.floor(bucket.pct * 100 + 0.5)
+					row.pct:SetText(tostring(shownPct) .. "%")
+				end
 				local complete = bucket.total > 0 and bucket.done >= bucket.total
 				if complete then
 					row.name:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
@@ -1289,7 +1461,11 @@ local function Build()
 			child:SetHeight(y)
 			child:SetWidth(scroll:GetWidth() or 400)
 			if #rows == 0 then
-				f.empty:SetText(note or "Nothing in this view.")
+				if cat.near then
+					f.empty:SetText("No vendor nearby sells that.")
+				else
+					f.empty:SetText(note or "Nothing in this view.")
+				end
 				f.empty:Show()
 			else
 				f.empty:Hide()
@@ -1312,6 +1488,23 @@ local function Build()
 			if f.ArmPod then f.ArmPod(f) end
 		end
 
+		if cat.near then
+			local typed = f.search and f.search:GetText() or ""
+			if cat._query ~= typed then
+				cat._query = typed
+				cat.cache = nil
+				cat.loading = false
+			end
+			local trimmed = typed:match("^%s*(.-)%s*$") or ""
+			if #trimmed < 2 then
+				for i = 1, #f.pool do f.pool[i]:Hide() end
+				f.sub:SetText("Items · who sells it")
+				f.empty:SetText("Type an item, such as vial.")
+				f.empty:Show()
+				if f.ArmPod then f.ArmPod(f) end
+				return
+			end
+		end
 		if cat.cache then
 			local query = f.search:GetText() or ""
 			local rows, doneSum, totalSum = Aggregate(cat.cache, pivot.key, query)
@@ -1336,8 +1529,14 @@ local function Build()
 		f.sub:SetText((cat.label or cat.key) .. " · reading")
 		f.empty:SetText("Reading All The Things…")
 		f.empty:Show()
+		local asked = f.search and f.search:GetText() or ""
 		cat.load(function(rows, why)
 			if mine ~= token then return end
+			if cat.near and (f.search and f.search:GetText() or "") ~= asked then
+				cat.loading = false
+				if f:IsShown() then f.Refresh() end
+				return
+			end
 			cat.loading = false
 			if type(rows) == "table" then
 				cat.cache = rows
@@ -1354,9 +1553,21 @@ local function Build()
 				end
 				return
 			end
+			if why == "names" then
+				f.sub:SetText("Items · item names")
+				f.empty:SetText("ItemTree is not loaded, so item names cannot be searched.")
+				f.empty:Show()
+				return
+			end
+			if why == "prompt" then
+				f.sub:SetText("Items · who sells it")
+				f.empty:SetText("Type an item, such as vial.")
+				f.empty:Show()
+				return
+			end
 			f.Refresh()
 			if f.locateWhenReady and f.Locate then f.Locate() end
-		end)
+		end, asked)
 	end
 
 	f:SetScript("OnShow", function()
