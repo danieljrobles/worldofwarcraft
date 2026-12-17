@@ -2,7 +2,7 @@
 ## Title: Resource Tracker
 ## Notes: Region items, profession nodes, and cloth. One filter at a time.
 ## Author: Burro
-## Version: 1.0.6
+## Version: 1.0.7
 ## OptionalDeps: Auctionator
 ## SavedVariables: RegionsDB
 

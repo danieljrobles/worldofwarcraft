@@ -6,7 +6,7 @@
 
 local COLS = {
 	{ key = "item", head = "Item", w = 108, lock = true, justify = "LEFT" },
-	{ key = "n", head = "#", w = 28, lock = true, justify = "RIGHT", tip = "In your bags" },
+	{ key = "n", head = "#", w = 28, lock = true, justify = "RIGHT", tip = "In your bags and bank" },
 	{ key = "got", head = "Got", w = 36, justify = "RIGHT", tip = "Picked up this sitting. Selling does not lower it." },
 	{ key = "hr", head = "Hr", w = 40, justify = "RIGHT", tip = "Average picked up per hour this sitting." },
 	{ key = "each", head = "Ea", w = 44, justify = "RIGHT", tip = "Vendor price for one" },
@@ -274,7 +274,10 @@ end
 
 local function BagCount(itemID)
 	local total = 0
-	for bag = 0, 4 do
+	-- 0-4 bags, -1 bank, 5-11 bank bags, -3 reagent bank.
+	local bags = { 0, 1, 2, 3, 4, -1, 5, 6, 7, 8, 9, 10, 11, -3 }
+	for b = 1, #bags do
+		local bag = bags[b]
 		local slots = 0
 		if C_Container and C_Container.GetContainerNumSlots then
 			slots = C_Container.GetContainerNumSlots(bag) or 0
@@ -317,14 +320,18 @@ local function PlainNumber(n)
 end
 
 local function CountItem(itemID)
-	if GetItemCount then
-		local ok, n = pcall(GetItemCount, itemID)
-		if ok then
-			n = PlainNumber(n)
-			if n then return n end
-		end
+	local bags = BagCount(itemID)
+	local api
+	if C_Item and C_Item.GetItemCount then
+		local ok, n = pcall(C_Item.GetItemCount, itemID, true, false, true)
+		if ok then api = PlainNumber(n) end
 	end
-	return BagCount(itemID)
+	if api == nil and GetItemCount then
+		local ok, n = pcall(GetItemCount, itemID, true)
+		if ok then api = PlainNumber(n) end
+	end
+	if api and api > bags then return api end
+	return bags
 end
 
 -- Bag count can fall when you sell. Got only moves up. A gap longer than
@@ -337,21 +344,28 @@ local function Watch(itemID, count)
 	local key = tostring(itemID)
 	local w = db.watch[key]
 	if type(w) ~= "table" then
-		db.watch[key] = { base = count, got = 0, span = 0, last = now }
+		db.watch[key] = { base = count, got = 0, span = 0, last = now, bank = true }
 		return 0, nil
 	end
 	if type(w.last) == "number" and now > w.last and (now - w.last) > 600 then
 		w.got = 0
 		w.span = 0
 		w.base = count
+		w.bank = true
 		w.last = now
 		return 0, nil
 	end
 	if type(w.base) ~= "number" then w.base = count end
-	if count > w.base then
+	-- First count that includes the bank rebases. That stack was already yours.
+	if not w.bank then
+		w.base = count
+		w.bank = true
+	elseif count > w.base then
 		w.got = (tonumber(w.got) or 0) + (count - w.base)
+		w.base = count
+	else
+		w.base = count
 	end
-	w.base = count
 	if type(w.last) == "number" and now > w.last then
 		local gap = now - w.last
 		if gap > 0 and gap <= 600 then
@@ -1060,6 +1074,8 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 events:RegisterEvent("BAG_UPDATE")
+events:RegisterEvent("BANKFRAME_OPENED")
+events:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:SetScript("OnEvent", function(_, event)
 	if event == "PLAYER_LOGIN" or not frame then
