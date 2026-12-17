@@ -74,7 +74,6 @@ Sparklines.Register({
 	b = 0.95,
 	Format = FormatMph,
 	Style = "bars",
-	Instant = true,
 	Poll = function()
 		return MilesPerHour()
 	end,

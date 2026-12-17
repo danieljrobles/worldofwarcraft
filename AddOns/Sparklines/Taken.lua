@@ -86,19 +86,19 @@ local function MeterSample()
 	if Secret(total) then
 		totalWasSecret = true
 		local rate = src.amountPerSecond
-		if rate ~= nil then return rate end
-		return nil
+		if rate ~= nil then return rate, true end
+		return nil, false
 	end
-	if type(total) ~= "number" then return 0 end
+	if type(total) ~= "number" then return nil, false end
 	if totalWasSecret or type(lastTotal) ~= "number" then
 		totalWasSecret = false
 		lastTotal = total
-		return 0
+		return 0, false
 	end
 	local taken = 0
 	if total > lastTotal then taken = total - lastTotal end
 	lastTotal = total
-	return taken
+	return taken, false
 end
 
 local watch = CreateFrame("Frame")
@@ -118,14 +118,16 @@ Sparklines.Register({
 	g = 0.48,
 	b = 0.42,
 	Style = "bars", -- damage taken each second
+	Readout = "now",
 	Poll = function(dt)
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
 		local fromChat = bucket
 		bucket = 0
+		local taken, isRate = MeterSample()
+		if isRate then return taken end
+		if taken ~= nil then return taken / dt end
 		if fromChat > 0 then return fromChat / dt end
-		local taken = MeterSample()
-		if taken ~= nil then return taken end
 		return 0
 	end,
 })

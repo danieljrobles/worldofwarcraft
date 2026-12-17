@@ -90,20 +90,20 @@ local function MeterSample()
 	if Secret(total) then
 		totalWasSecret = true
 		local rate = src.amountPerSecond
-		if rate ~= nil then return rate end
-		return nil
+		if rate ~= nil then return rate, true end
+		return nil, false
 	end
-	if type(total) ~= "number" then return 0 end
+	if type(total) ~= "number" then return nil, false end
 	-- First readable total after a hidden fight is the whole fight, not this second.
 	if totalWasSecret or type(lastTotal) ~= "number" then
 		totalWasSecret = false
 		lastTotal = total
-		return 0
+		return 0, false
 	end
 	local dealt = 0
 	if total > lastTotal then dealt = total - lastTotal end
 	lastTotal = total
-	return dealt
+	return dealt, false
 end
 
 local watch = CreateFrame("Frame")
@@ -123,14 +123,18 @@ Sparklines.Register({
 	g = 0.95,
 	b = 0.72,
 	Style = "bars", -- damage dealt each second
+	Readout = "now",
 	Poll = function(dt)
 		dt = dt or 1
 		if dt <= 0 then dt = 1 end
 		local fromChat = bucket
 		bucket = 0
+		-- A readable meter total is the whole second. Chat is only the fallback
+		-- when that row is missing, so the same hit is not added again next tick.
+		local dealt, isRate = MeterSample()
+		if isRate then return dealt end
+		if dealt ~= nil then return dealt / dt end
 		if fromChat > 0 then return fromChat / dt end
-		local dealt = MeterSample()
-		if dealt ~= nil then return dealt end
 		return 0
 	end,
 })

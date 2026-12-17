@@ -99,7 +99,7 @@ function Sparklines.Secret(v)
 end
 
 local function BlankSamples()
-	local s = {}
+	local s = { n = 0 }
 	for i = 1, WINDOW do s[i] = 0 end
 	return s
 end
@@ -110,24 +110,33 @@ local function PushSample(samples, value)
 	end
 	table.remove(samples, 1)
 	samples[#samples + 1] = value
+	local n = samples.n or 0
+	if n < WINDOW then samples.n = n + 1 end
 end
 
-local function Recent(samples, n)
-	local latest = samples[#samples]
-	if Secret(latest) then return latest end
-	local total, count = 0, 0
-	local i = #samples
-	while i > 0 and count < n do
+-- Current is the newest second. Avg is the mean of seconds actually recorded
+-- (the leading zeros are empty buffer, not time you stood still). Max is the
+-- highest of those seconds. A secret anywhere in that span cannot be added.
+local function FilledStats(samples)
+	local n = samples.n or 0
+	if n < 1 then return 0, 0, 0, false end
+	if n > #samples then n = #samples end
+	local start = #samples - n + 1
+	local current = samples[#samples]
+	if Secret(current) then return current, nil, nil, true end
+	local total, count, maxv = 0, 0, 0
+	for i = start, #samples do
 		local v = samples[i]
-		if Secret(v) then break end
+		if Secret(v) then return current, nil, nil, true end
 		if type(v) == "number" then
 			total = total + v
 			count = count + 1
+			if v > maxv then maxv = v end
 		end
-		i = i - 1
 	end
-	if count == 0 then return 0 end
-	return total / count
+	local avg = 0
+	if count > 0 then avg = total / count end
+	return current, avg, maxv, false
 end
 
 local function PlainMax(samples)
@@ -171,17 +180,6 @@ local function ShowReading(font, samples, src)
 	local format = (src and src.Format) or FormatNum
 	local style = (src and src.Style) or "line"
 
-	-- Instant = this second only. No window average and no held peak.
-	if src and src.Instant then
-		local instant = samples[#samples]
-		if Secret(instant) then
-			ShowValue(font, instant)
-			return
-		end
-		font:SetText(format(tonumber(instant) or 0))
-		return
-	end
-
 	-- Sum = running total in the readout; chart samples are per-second gains.
 	if style == "sum" then
 		local total = tonumber(src and src.total) or 0
@@ -196,44 +194,25 @@ local function ShowReading(font, samples, src)
 		return
 	end
 
-	-- Bars = moments: show this second's amount and the window average.
-	if style == "bars" then
-		local instant = samples[#samples]
-		if Secret(instant) then
-			ShowValue(font, instant)
-			return
-		end
-		local avg = Recent(samples, #samples)
-		if Secret(avg) then
-			ShowValue(font, avg)
-			return
-		end
-		instant = tonumber(instant) or 0
-		avg = tonumber(avg) or 0
-		if instant <= 0 and avg <= 0 then
-			font:SetText("0")
-			return
-		end
-		font:SetText(format(instant) .. "  avg " .. format(avg))
+	-- Current, then the mean of the recorded minute, then the highest second.
+	local current, avg, maxv, hidden = FilledStats(samples)
+	if hidden or Secret(current) then
+		ShowValue(font, current)
 		return
 	end
-
-	-- Lines = rates: show the reading (Span) and peak.
-	local span = (src and src.Span) or 5
-	local latest = Recent(samples, span)
-	if Secret(latest) then
-		ShowValue(font, latest)
+	current = tonumber(current) or 0
+	avg = tonumber(avg) or 0
+	maxv = tonumber(maxv) or 0
+	-- DPS, Taken, and Self are the live second only.
+	if src and src.Readout == "now" then
+		font:SetText(format(current))
 		return
 	end
-	local maxv = PlainMax(samples)
-	local srcPeak = tonumber(src and src.peak)
-	if srcPeak and srcPeak > maxv then maxv = srcPeak end
-	local cur = format(latest)
-	if maxv > 0 then
-		font:SetText(cur .. "  max " .. format(maxv))
-	else
-		font:SetText(cur)
+	if current <= 0 and avg <= 0 and maxv <= 0 then
+		font:SetText("0")
+		return
 	end
+	font:SetText(format(current) .. "  avg " .. format(avg) .. "  max " .. format(maxv))
 end
 
 local function HasSecret(samples)
