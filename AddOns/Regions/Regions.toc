@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Regional Resources
-## Notes: A small table of the resources for the region you are in.
+## Notes: Region resources, plus the profession nodes you choose to track.
 ## Author: Burro
-## Version: 1.0.3
+## Version: 1.0.5
 ## OptionalDeps: Auctionator
 ## SavedVariables: RegionsDB
 

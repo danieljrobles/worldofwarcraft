@@ -1,12 +1,14 @@
 --[[
-  Regional resource table. The rows come from the region you are standing in.
-  Un'Goro is the first region. Later regions plug in the same way.
+  Regional resource table. Auto follows your zone. The chips pin a region.
+  Profession rows follow the gathering skills you know. Click one to track it.
   /regions hides or shows the window. Drag the title to move it.
 ]]
 
 local COLS = {
 	{ key = "item", head = "Item", w = 108, lock = true, justify = "LEFT" },
 	{ key = "n", head = "#", w = 28, lock = true, justify = "RIGHT", tip = "In your bags" },
+	{ key = "got", head = "Got", w = 36, justify = "RIGHT", tip = "Picked up this sitting. Selling does not lower it." },
+	{ key = "hr", head = "Hr", w = 40, justify = "RIGHT", tip = "Average picked up per hour this sitting." },
 	{ key = "each", head = "Ea", w = 44, justify = "RIGHT", tip = "Vendor price for one" },
 	{ key = "vend", head = "Vend", w = 48, justify = "RIGHT", tip = "Total if sold to a vendor" },
 	{ key = "ah", head = "AH", w = 48, justify = "RIGHT", tip = "Total at the auction price" },
@@ -19,6 +21,84 @@ local function Crystal(id, name, short, r, g, b, icon, order)
 		order = order, turn = 10, turnTip = "Each pylon use takes 10 of this color.",
 	}
 end
+
+-- optional rows are profession nodes. Click one to track it. Off skips Got and Hr.
+local function Node(id, name, short, r, g, b)
+	return {
+		id = id, name = name, short = short, r = r, g = g, b = b,
+		icon = "Interface\\Icons\\INV_Misc_QuestionMark",
+		optional = true,
+	}
+end
+
+local UNGORO_GATHER = {
+	Herbalism = {
+		title = "Herbs",
+		items = {
+			Node(8831, "Purple Lotus", "Purple Lotus", 0.72, 0.45, 0.9),
+			Node(8838, "Sungrass", "Sungrass", 0.86, 0.78, 0.28),
+			Node(8839, "Blindweed", "Blindweed", 0.45, 0.62, 0.38),
+			Node(13464, "Golden Sansam", "Golden Sansam", 0.92, 0.72, 0.28),
+			Node(13463, "Dreamfoil", "Dreamfoil", 0.45, 0.75, 0.55),
+			Node(13465, "Mountain Silversage", "Silversage", 0.72, 0.78, 0.82),
+			Node(13468, "Black Lotus", "Black Lotus", 0.55, 0.5, 0.62),
+		},
+	},
+	Mining = {
+		title = "Ore",
+		items = {
+			Node(10620, "Thorium Ore", "Thorium", 0.55, 0.62, 0.58),
+			Node(7911, "Truesilver Ore", "Truesilver", 0.75, 0.84, 0.92),
+			Node(3858, "Mithril Ore", "Mithril", 0.5, 0.7, 0.85),
+			Node(2776, "Gold Ore", "Gold", 0.95, 0.78, 0.32),
+			Node(12365, "Dense Stone", "Dense Stone", 0.5, 0.52, 0.48),
+		},
+	},
+	Skinning = {
+		title = "Leather",
+		items = {
+			Node(8170, "Rugged Leather", "Rugged", 0.72, 0.55, 0.32),
+			Node(4304, "Thick Leather", "Thick", 0.62, 0.48, 0.28),
+			Node(15417, "Devilsaur Leather", "Devilsaur", 0.42, 0.62, 0.34),
+		},
+	},
+}
+
+local PLAGUE_GATHER = {
+	Herbalism = {
+		title = "Herbs",
+		items = {
+			Node(8836, "Arthas' Tears", "Arthas' Tears", 0.7, 0.75, 0.85),
+			Node(8838, "Sungrass", "Sungrass", 0.86, 0.78, 0.28),
+			Node(13464, "Golden Sansam", "Golden Sansam", 0.92, 0.72, 0.28),
+			Node(13463, "Dreamfoil", "Dreamfoil", 0.45, 0.75, 0.55),
+			Node(13465, "Mountain Silversage", "Silversage", 0.72, 0.78, 0.82),
+			Node(13466, "Plaguebloom", "Plaguebloom", 0.72, 0.85, 0.4),
+			Node(13467, "Icecap", "Icecap", 0.7, 0.86, 0.92),
+			Node(13468, "Black Lotus", "Black Lotus", 0.55, 0.5, 0.62),
+		},
+	},
+	Mining = {
+		title = "Ore",
+		items = {
+			Node(10620, "Thorium Ore", "Thorium", 0.55, 0.62, 0.58),
+			Node(7911, "Truesilver Ore", "Truesilver", 0.75, 0.84, 0.92),
+			Node(3858, "Mithril Ore", "Mithril", 0.5, 0.7, 0.85),
+			Node(2776, "Gold Ore", "Gold", 0.95, 0.78, 0.32),
+			Node(12365, "Dense Stone", "Dense Stone", 0.5, 0.52, 0.48),
+		},
+	},
+	Skinning = {
+		title = "Leather",
+		items = {
+			Node(8170, "Rugged Leather", "Rugged", 0.72, 0.55, 0.32),
+			Node(4304, "Thick Leather", "Thick", 0.62, 0.48, 0.28),
+		},
+	},
+}
+
+local REGION_ORDER = { "ungoro", "plaguelands" }
+local GATHER_ORDER = { "Herbalism", "Mining", "Skinning" }
 
 local REGIONS = {
 	ungoro = {
@@ -51,6 +131,7 @@ local REGIONS = {
 				},
 			},
 		},
+		gather = UNGORO_GATHER,
 	},
 	plaguelands = {
 		name = "Plaguelands",
@@ -82,6 +163,18 @@ local REGIONS = {
 					},
 				},
 			},
+		},
+		gather = PLAGUE_GATHER,
+	},
+}
+
+-- Shown under whichever region is open. Mageweave is the first cloth.
+local CLOTH = {
+	title = "Cloth",
+	items = {
+		{
+			id = 4338, name = "Mageweave Cloth", short = "Mageweave",
+			r = 0.75, g = 0.82, b = 0.95, icon = "Interface\\Icons\\INV_Fabric_Mageweave_01",
 		},
 	},
 }
@@ -127,12 +220,55 @@ end
 
 local function ActiveRegion()
 	local db = DB()
-	local id = RegionByZone(ZoneName())
-	if id then
-		db.region = id
+	local zoneId = RegionByZone(ZoneName())
+	local pick = db.pick or "auto"
+	if pick == "auto" then
+		if zoneId then db.region = zoneId end
+		local id = db.region or "ungoro"
+		return REGIONS[id] or REGIONS.ungoro
 	end
-	id = db.region or "ungoro"
-	return REGIONS[id] or REGIONS.ungoro
+	return REGIONS[pick] or REGIONS.ungoro
+end
+
+local function KnownGathering()
+	local known = {}
+	local saw = false
+	local function note(name)
+		if type(name) ~= "string" or name == "" then return end
+		saw = true
+		known[name] = true
+	end
+	if type(GetProfessions) == "function" and type(GetProfessionInfo) == "function" then
+		local p1, p2, arch, fish, cook = GetProfessions()
+		if p1 then note(GetProfessionInfo(p1)) end
+		if p2 then note(GetProfessionInfo(p2)) end
+		if arch then note(GetProfessionInfo(arch)) end
+		if fish then note(GetProfessionInfo(fish)) end
+		if cook then note(GetProfessionInfo(cook)) end
+	end
+	if not saw and type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+		for i = 1, GetNumSkillLines() do
+			local name, isHeader = GetSkillLineInfo(i)
+			if not isHeader then note(name) end
+		end
+	end
+	if not saw then
+		known.Herbalism = true
+		known.Mining = true
+		known.Skinning = true
+	end
+	return known
+end
+
+local function Tracked(itemID)
+	local t = DB().track
+	return type(t) == "table" and t[tostring(itemID)] == true
+end
+
+local function SetTracked(itemID, on)
+	local db = DB()
+	if type(db.track) ~= "table" then db.track = {} end
+	db.track[tostring(itemID)] = on and true or false
 end
 
 local function BagCount(itemID)
@@ -170,12 +306,62 @@ local function BagCount(itemID)
 	return total
 end
 
+local function PlainNumber(n)
+	if type(n) ~= "number" then return nil end
+	if type(issecretvalue) == "function" then
+		local ok, secret = pcall(issecretvalue, n)
+		if ok and secret == true then return nil end
+	end
+	return n
+end
+
 local function CountItem(itemID)
 	if GetItemCount then
 		local ok, n = pcall(GetItemCount, itemID)
-		if ok and type(n) == "number" then return n end
+		if ok then
+			n = PlainNumber(n)
+			if n then return n end
+		end
 	end
 	return BagCount(itemID)
+end
+
+-- Bag count can fall when you sell. Got only moves up. A gap longer than
+-- 10 minutes starts a new sitting so yesterday's farm does not dilute Hr.
+local function Watch(itemID, count)
+	count = PlainNumber(count) or 0
+	local db = DB()
+	if type(db.watch) ~= "table" then db.watch = {} end
+	local now = time and time() or 0
+	local key = tostring(itemID)
+	local w = db.watch[key]
+	if type(w) ~= "table" then
+		db.watch[key] = { base = count, got = 0, span = 0, last = now }
+		return 0, nil
+	end
+	if type(w.last) == "number" and now > w.last and (now - w.last) > 600 then
+		w.got = 0
+		w.span = 0
+		w.base = count
+		w.last = now
+		return 0, nil
+	end
+	if type(w.base) ~= "number" then w.base = count end
+	if count > w.base then
+		w.got = (tonumber(w.got) or 0) + (count - w.base)
+	end
+	w.base = count
+	if type(w.last) == "number" and now > w.last then
+		local gap = now - w.last
+		if gap > 0 and gap <= 600 then
+			w.span = (tonumber(w.span) or 0) + gap
+		end
+	end
+	w.last = now
+	local got = tonumber(w.got) or 0
+	local span = tonumber(w.span) or 0
+	if got <= 0 or span < 60 then return got, nil end
+	return got, got / (span / 3600)
 end
 
 local function VendorCopper(itemID)
@@ -341,6 +527,51 @@ local function Build()
 	frame.gearBtn = MakeButton(frame, "...", "Columns")
 	frame.gearBtn:SetPoint("RIGHT", frame.closeBtn, "LEFT", -4, 0)
 
+	frame.regionChips = {}
+	local chipSpecs = { { pick = "auto", text = "Auto", tip = "Follow the zone you are in." } }
+	for i = 1, #REGION_ORDER do
+		local id = REGION_ORDER[i]
+		chipSpecs[#chipSpecs + 1] = {
+			pick = id,
+			text = REGIONS[id].name,
+			tip = "Show this region until you pick Auto.",
+		}
+	end
+	local chipX = 8
+	for i = 1, #chipSpecs do
+		local spec = chipSpecs[i]
+		local b = MakeButton(frame, spec.text, spec.tip)
+		b.pick = spec.pick
+		b.label:SetFontObject(GameFontHighlightSmall)
+		b:SetHeight(18)
+		local w = b.label:GetStringWidth() or 0
+		if w < 8 then w = string.len(spec.text) * 7 end
+		b:SetWidth(math.floor(w + 14))
+		b:SetPoint("TOPLEFT", chipX, -30)
+		chipX = chipX + b:GetWidth() + 4
+		b:SetScript("OnClick", function(self)
+			DB().pick = self.pick
+			frame:Layout()
+		end)
+		b:SetScript("OnLeave", function(self)
+			HoverChip(self, false)
+			frame:PaintRegions()
+			GameTooltip:Hide()
+		end)
+		frame.regionChips[#frame.regionChips + 1] = b
+	end
+	function frame:PaintRegions()
+		local pick = DB().pick or "auto"
+		for n = 1, #self.regionChips do
+			local b = self.regionChips[n]
+			local on = b.pick == pick
+			local edge = on and SKIN.accent or SKIN.line
+			local ink = on and SKIN.accent or SKIN.muted
+			b:SetBackdropBorderColor(edge[1], edge[2], edge[3], 1)
+			b.label:SetTextColor(ink[1], ink[2], ink[3])
+		end
+	end
+
 	frame.heads = {}
 	for i = 1, #COLS do
 		local col = COLS[i]
@@ -390,16 +621,30 @@ local function Build()
 			if self.item.turnTip then
 				GameTooltip:AddLine(self.item.turnTip, 0.8, 0.8, 0.7, true)
 			end
+			if self.item.optional then
+				if Tracked(self.item.id) then
+					GameTooltip:AddLine("Click to stop tracking.", 0.8, 0.8, 0.7, true)
+				else
+					GameTooltip:AddLine("Click to track this.", 0.8, 0.8, 0.7, true)
+				end
+			end
 			GameTooltip:Show()
 		end)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		row:SetScript("OnMouseUp", function(self, button)
+			if button ~= "LeftButton" then return end
+			local item = self.item
+			if not item or not item.optional then return end
+			SetTracked(item.id, not Tracked(item.id))
+			frame:Layout()
+		end)
 		frame.rows[item.id] = row
 		return row
 	end
 	frame.EnsureRow = EnsureRow
 
 	local panel = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-	panel:SetSize(196, 148)
+	panel:SetSize(228, 200)
 	panel:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
 	panel:SetFrameLevel((frame:GetFrameLevel() or 1) + 5)
 	panel:Hide()
@@ -414,6 +659,8 @@ local function Build()
 	pline:SetPoint("TOPRIGHT", -12, -28)
 	pline:SetColorTexture(SKIN.line[1], SKIN.line[2], SKIN.line[3], 1)
 	local checks = {
+		{ key = "got", label = "Got", help = "Kept after you sell" },
+		{ key = "hr", label = "Hr", help = "Gained per hour" },
 		{ key = "each", label = "Ea", help = "Vendor price for one" },
 		{ key = "vend", label = "Vend", help = "Total if sold to a vendor" },
 		{ key = "ah", label = "AH", help = "Total at the auction price" },
@@ -479,6 +726,7 @@ local function Build()
 
 	function frame:Layout()
 		local region = ActiveRegion()
+		self:PaintRegions()
 		self.title:SetText(region.name)
 		local cols = VisibleCols()
 		local numbers = 0
@@ -489,7 +737,7 @@ local function Build()
 		end
 		local width = PAD + 112 + numbers + PAD
 		if width < 240 then width = 240 end
-		local headY = -34
+		local headY = -52
 		local right = -PAD
 		for i = #cols, 1, -1 do
 			local col = cols[i]
@@ -523,8 +771,22 @@ local function Build()
 		local stripe = 0
 		local sIndex = 0
 		self.sectionBars = self.sectionBars or {}
+		local sections = {}
 		for s = 1, #region.sections do
-			local section = region.sections[s]
+			sections[#sections + 1] = region.sections[s]
+		end
+		local known = KnownGathering()
+		if region.gather then
+			for g = 1, #GATHER_ORDER do
+				local key = GATHER_ORDER[g]
+				if known[key] and region.gather[key] then
+					sections[#sections + 1] = region.gather[key]
+				end
+			end
+		end
+		sections[#sections + 1] = CLOTH
+		for s = 1, #sections do
+			local section = sections[s]
 			sIndex = sIndex + 1
 			local bar = self.sectionBars[sIndex]
 			if not bar then
@@ -548,6 +810,12 @@ local function Build()
 			for i = 1, #section.items do
 				local item = section.items[i]
 				item.n = CountItem(item.id)
+				if item.optional then item.on = Tracked(item.id) end
+				if item.optional and not item.on then
+					item.got, item.hr = 0, nil
+				else
+					item.got, item.hr = Watch(item.id, item.n)
+				end
 				items[i] = item
 			end
 			if section.sort == "count" then
@@ -560,6 +828,7 @@ local function Build()
 				local item = items[i]
 				stripe = stripe + 1
 				local row = self.EnsureRow(item)
+				row.item = item
 				row:ClearAllPoints()
 				row:SetPoint("TOPLEFT", 4, y)
 				row:SetPoint("TOPRIGHT", -4, y)
@@ -571,8 +840,15 @@ local function Build()
 				end
 				local each = VendorCopper(item.id)
 				local turnN = item.turn and item.turn > 0 and math.floor(item.n / item.turn) or 0
+				local tracking = not item.optional or item.on
+				local hrText = "—"
+				if tracking and type(item.hr) == "number" and item.hr > 0 then
+					hrText = tostring(math.floor(item.hr + 0.5))
+				end
 				local values = {
 					n = tostring(item.n),
+					got = tracking and tostring(item.got or 0) or "—",
+					hr = hrText,
 					each = Money(each),
 					vend = Money(each * item.n),
 					ah = Money(AuctionCopper(item.id) * item.n),
@@ -591,7 +867,7 @@ local function Build()
 						local blank = values[col.key] == "—" or values[col.key] == "0"
 						if blank then
 							fs:SetTextColor(SKIN.muted[1], SKIN.muted[2], SKIN.muted[3])
-						elseif col.key == "turn" or col.key == "n" then
+						elseif col.key == "turn" or col.key == "n" or col.key == "got" or col.key == "hr" then
 							fs:SetTextColor(SKIN.text[1], SKIN.text[2], SKIN.text[3])
 						else
 							fs:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
@@ -603,13 +879,22 @@ local function Build()
 				row.icon:ClearAllPoints()
 				row.icon:SetPoint("LEFT", PAD, 0)
 				row.icon:SetTexture(IconOf(item))
+				if item.optional and not item.on then
+					row.icon:SetVertexColor(0.45, 0.45, 0.45)
+				else
+					row.icon:SetVertexColor(1, 1, 1)
+				end
 				row.icon:Show()
 				row.label:ClearAllPoints()
 				row.label:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
 				row.label:SetPoint("RIGHT", row, "RIGHT", edge, 0)
 				row.label:SetJustifyH("LEFT")
 				row.label:SetText(item.short)
-				row.label:SetTextColor(item.r, item.g, item.b)
+				if item.optional and not item.on then
+					row.label:SetTextColor(SKIN.muted[1], SKIN.muted[2], SKIN.muted[3])
+				else
+					row.label:SetTextColor(item.r, item.g, item.b)
+				end
 				row.label:Show()
 				for c = 1, #COLS do
 					local key = COLS[c].key
