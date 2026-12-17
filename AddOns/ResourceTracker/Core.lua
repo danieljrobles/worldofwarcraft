@@ -625,6 +625,16 @@ local function Build()
 	end
 
 	frame.heads = {}
+	local function ClickSort(key)
+		local db = DB()
+		if db.sort == key then
+			db.sortDir = db.sortDir == "desc" and "asc" or "desc"
+		else
+			db.sort = key
+			db.sortDir = "asc"
+		end
+		frame:Layout()
+	end
 	for i = 1, #COLS do
 		local col = COLS[i]
 		local fs = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -633,6 +643,8 @@ local function Build()
 		fs:SetTextColor(SKIN.muted[1], SKIN.muted[2], SKIN.muted[3])
 		fs:SetJustifyH(col.justify or "RIGHT")
 		if col.tip then BindTip(fs, col.head .. "  " .. col.tip) end
+		fs:EnableMouse(true)
+		fs:SetScript("OnMouseDown", function() ClickSort(col.key) end)
 		frame.heads[col.key] = fs
 	end
 
@@ -852,6 +864,16 @@ local function Build()
 		if width < 280 then width = 280 end
 		local headY = -52
 		if #subSpecs > 0 then headY = -74 end
+		local function MarkHead(head, col)
+			local mark = ""
+			if db.sort == col.key then
+				mark = db.sortDir == "desc" and " v" or " ^"
+				head:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
+			else
+				head:SetTextColor(SKIN.muted[1], SKIN.muted[2], SKIN.muted[3])
+			end
+			head:SetText(col.head .. mark)
+		end
 		local right = -PAD
 		for i = #cols, 1, -1 do
 			local col = cols[i]
@@ -861,6 +883,7 @@ local function Build()
 				head:SetWidth(col.w)
 				head:SetJustifyH("RIGHT")
 				head:SetPoint("TOPRIGHT", right, headY)
+				MarkHead(head, col)
 				head:Show()
 				right = right - col.w - GAP
 			end
@@ -869,6 +892,7 @@ local function Build()
 		itemHead:ClearAllPoints()
 		itemHead:SetPoint("TOPLEFT", PAD + 4, headY)
 		itemHead:SetJustifyH("LEFT")
+		MarkHead(itemHead, COLS[1])
 		itemHead:Show()
 		for i = 1, #COLS do
 			local key = COLS[i].key
@@ -939,7 +963,32 @@ local function Build()
 				end
 				items[i] = item
 			end
-			if section.sort == "count" then
+			local function SortValue(item, key)
+				if key == "item" then return string.lower(item.short or item.name or "") end
+				if key == "n" then return item.n or 0 end
+				if key == "got" then return item.got or 0 end
+				if key == "hr" then return item.hr or 0 end
+				if key == "each" then return VendorCopper(item.id) end
+				if key == "vend" then return VendorCopper(item.id) * (item.n or 0) end
+				if key == "ah" then return AuctionCopper(item.id) * (item.n or 0) end
+				if key == "turn" then
+					if item.turn and item.turn > 0 then return math.floor((item.n or 0) / item.turn) end
+					return 0
+				end
+				return 0
+			end
+			if db.sort then
+				local desc = db.sortDir == "desc"
+				local key = db.sort
+				table.sort(items, function(a, b)
+					local va, vb = SortValue(a, key), SortValue(b, key)
+					if va ~= vb then
+						if desc then return va > vb end
+						return va < vb
+					end
+					return (a.order or 0) < (b.order or 0)
+				end)
+			elseif section.sort == "count" then
 				table.sort(items, function(a, b)
 					if a.n ~= b.n then return a.n < b.n end
 					return (a.order or 0) < (b.order or 0)
