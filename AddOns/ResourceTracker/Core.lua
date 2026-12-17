@@ -1,7 +1,7 @@
 --[[
-  Regional resource table. Auto follows your zone. The chips pin a region.
-  Profession rows follow the gathering skills you know. Click one to track it.
-  /regions hides or shows the window. Drag the title to move it.
+  Resource Tracker. One filter at a time: Region, Profession, or Cloth.
+  Profession shows the nodes for a gathering skill you know. Click a row to track it.
+  /resources hides or shows the window. Drag the title to move it.
 ]]
 
 local COLS = {
@@ -23,76 +23,76 @@ local function Crystal(id, name, short, r, g, b, icon, order)
 end
 
 -- optional rows are profession nodes. Click one to track it. Off skips Got and Hr.
-local function Node(id, name, short, r, g, b)
+local function Node(id, name, short, icon, r, g, b)
 	return {
-		id = id, name = name, short = short, r = r, g = g, b = b,
-		icon = "Interface\\Icons\\INV_Misc_QuestionMark",
+		id = id, name = name, short = short,
+		r = r or 0.62, g = g or 0.78, b = b or 0.45,
+		icon = icon,
 		optional = true,
 	}
 end
 
-local UNGORO_GATHER = {
-	Herbalism = {
-		title = "Herbs",
-		items = {
-			Node(8831, "Purple Lotus", "Purple Lotus", 0.72, 0.45, 0.9),
-			Node(8838, "Sungrass", "Sungrass", 0.86, 0.78, 0.28),
-			Node(8839, "Blindweed", "Blindweed", 0.45, 0.62, 0.38),
-			Node(13464, "Golden Sansam", "Golden Sansam", 0.92, 0.72, 0.28),
-			Node(13463, "Dreamfoil", "Dreamfoil", 0.45, 0.75, 0.55),
-			Node(13465, "Mountain Silversage", "Silversage", 0.72, 0.78, 0.82),
-			Node(13468, "Black Lotus", "Black Lotus", 0.55, 0.5, 0.62),
-		},
-	},
-	Mining = {
-		title = "Ore",
-		items = {
-			Node(10620, "Thorium Ore", "Thorium", 0.55, 0.62, 0.58),
-			Node(7911, "Truesilver Ore", "Truesilver", 0.75, 0.84, 0.92),
-			Node(3858, "Mithril Ore", "Mithril", 0.5, 0.7, 0.85),
-			Node(2776, "Gold Ore", "Gold", 0.95, 0.78, 0.32),
-			Node(12365, "Dense Stone", "Dense Stone", 0.5, 0.52, 0.48),
-		},
-	},
-	Skinning = {
-		title = "Leather",
-		items = {
-			Node(8170, "Rugged Leather", "Rugged", 0.72, 0.55, 0.32),
-			Node(4304, "Thick Leather", "Thick", 0.62, 0.48, 0.28),
-			Node(15417, "Devilsaur Leather", "Devilsaur", 0.42, 0.62, 0.34),
-		},
-	},
-}
+local function Herb(id, name, icon)
+	return Node(id, name, name, "Interface\\Icons\\" .. icon)
+end
 
-local PLAGUE_GATHER = {
+-- Same order as the herbalism skill list: highest skill first.
+local PROFESSIONS = {
 	Herbalism = {
-		title = "Herbs",
+		title = "Herbalism",
 		items = {
-			Node(8836, "Arthas' Tears", "Arthas' Tears", 0.7, 0.75, 0.85),
-			Node(8838, "Sungrass", "Sungrass", 0.86, 0.78, 0.28),
-			Node(13464, "Golden Sansam", "Golden Sansam", 0.92, 0.72, 0.28),
-			Node(13463, "Dreamfoil", "Dreamfoil", 0.45, 0.75, 0.55),
-			Node(13465, "Mountain Silversage", "Silversage", 0.72, 0.78, 0.82),
-			Node(13466, "Plaguebloom", "Plaguebloom", 0.72, 0.85, 0.4),
-			Node(13467, "Icecap", "Icecap", 0.7, 0.86, 0.92),
-			Node(13468, "Black Lotus", "Black Lotus", 0.55, 0.5, 0.62),
+			Herb(13468, "Black Lotus", "INV_Misc_Herb_BlackLotus"),
+			Herb(13467, "Icecap", "INV_Misc_Herb_IceCap"),
+			Herb(13466, "Plaguebloom", "INV_Misc_Herb_PlagueBloom"),
+			Herb(13465, "Mountain Silversage", "INV_Misc_Herb_MountainSilverSage"),
+			Herb(13463, "Dreamfoil", "INV_Misc_Herb_DreamFoil"),
+			Herb(13464, "Golden Sansam", "INV_Misc_Herb_SansamRoot"),
+			Herb(8846, "Gromsblood", "INV_Misc_Herb_16"),
+			Herb(8845, "Ghost Mushroom", "INV_Mushroom_08"),
+			Herb(8839, "Blindweed", "INV_Misc_Herb_14"),
+			Herb(8838, "Sungrass", "INV_Misc_Herb_18"),
+			Herb(8836, "Arthas' Tears", "INV_Misc_Herb_13"),
+			Herb(8831, "Purple Lotus", "INV_Misc_Herb_17"),
+			Herb(4625, "Firebloom", "INV_Misc_Herb_19"),
+			Herb(3819, "Wintersbite", "INV_Misc_Flower_03"),
+			Herb(3358, "Khadgar's Whisker", "INV_Misc_Herb_08"),
+			Herb(3821, "Goldthorn", "INV_Misc_Herb_15"),
+			Herb(3818, "Fadeleaf", "INV_Misc_Herb_12"),
+			Herb(3357, "Liferoot", "INV_Misc_Root_02"),
+			Herb(3356, "Kingsblood", "INV_Misc_Herb_03"),
+			Herb(3369, "Grave Moss", "INV_Misc_Dust_02"),
+			Herb(3355, "Wild Steelbloom", "INV_Misc_Flower_01"),
+			Herb(2453, "Bruiseweed", "INV_Misc_Herb_01"),
+			Herb(3820, "Stranglekelp", "INV_Misc_Herb_11"),
+			Herb(2450, "Briarthorn", "INV_Misc_Root_01"),
+			Herb(785, "Mageroyal", "INV_Jewelry_Talisman_03"),
+			Herb(2449, "Earthroot", "INV_Misc_Herb_07"),
+			Herb(2447, "Peacebloom", "INV_Misc_Flower_02"),
+			Herb(765, "Silverleaf", "INV_Misc_Herb_10"),
 		},
 	},
 	Mining = {
-		title = "Ore",
+		title = "Mining",
 		items = {
-			Node(10620, "Thorium Ore", "Thorium", 0.55, 0.62, 0.58),
-			Node(7911, "Truesilver Ore", "Truesilver", 0.75, 0.84, 0.92),
-			Node(3858, "Mithril Ore", "Mithril", 0.5, 0.7, 0.85),
-			Node(2776, "Gold Ore", "Gold", 0.95, 0.78, 0.32),
-			Node(12365, "Dense Stone", "Dense Stone", 0.5, 0.52, 0.48),
+			Node(10620, "Thorium Ore", "Thorium", "Interface\\Icons\\INV_Ore_Thorium_02", 0.55, 0.62, 0.58),
+			Node(7911, "Truesilver Ore", "Truesilver", "Interface\\Icons\\INV_Ore_TrueSilver_01", 0.75, 0.84, 0.92),
+			Node(3858, "Mithril Ore", "Mithril", "Interface\\Icons\\INV_Ore_Mithril_02", 0.5, 0.7, 0.85),
+			Node(2776, "Gold Ore", "Gold", "Interface\\Icons\\INV_Ore_Gold_01", 0.95, 0.78, 0.32),
+			Node(2772, "Iron Ore", "Iron", "Interface\\Icons\\INV_Ore_Iron_01", 0.55, 0.5, 0.45),
+			Node(2775, "Silver Ore", "Silver", "Interface\\Icons\\INV_Ore_Silver_01", 0.75, 0.78, 0.82),
+			Node(2771, "Tin Ore", "Tin", "Interface\\Icons\\INV_Ore_Tin_01", 0.62, 0.64, 0.66),
+			Node(2770, "Copper Ore", "Copper", "Interface\\Icons\\INV_Ore_Copper_01", 0.72, 0.48, 0.32),
 		},
 	},
 	Skinning = {
-		title = "Leather",
+		title = "Skinning",
 		items = {
-			Node(8170, "Rugged Leather", "Rugged", 0.72, 0.55, 0.32),
-			Node(4304, "Thick Leather", "Thick", 0.62, 0.48, 0.28),
+			Node(15417, "Devilsaur Leather", "Devilsaur", "Interface\\Icons\\INV_Misc_Pelt_GreatWhiteBear_01", 0.42, 0.62, 0.34),
+			Node(8170, "Rugged Leather", "Rugged", "Interface\\Icons\\INV_Misc_LeatherScrap_02", 0.72, 0.55, 0.32),
+			Node(4304, "Thick Leather", "Thick", "Interface\\Icons\\INV_Misc_LeatherScrap_08", 0.62, 0.48, 0.28),
+			Node(4234, "Heavy Leather", "Heavy", "Interface\\Icons\\INV_Misc_LeatherScrap_07", 0.58, 0.42, 0.26),
+			Node(2319, "Medium Leather", "Medium", "Interface\\Icons\\INV_Misc_LeatherScrap_05", 0.64, 0.5, 0.32),
+			Node(2318, "Light Leather", "Light", "Interface\\Icons\\INV_Misc_LeatherScrap_03", 0.72, 0.6, 0.4),
 		},
 	},
 }
@@ -131,7 +131,6 @@ local REGIONS = {
 				},
 			},
 		},
-		gather = UNGORO_GATHER,
 	},
 	plaguelands = {
 		name = "Plaguelands",
@@ -164,7 +163,6 @@ local REGIONS = {
 				},
 			},
 		},
-		gather = PLAGUE_GATHER,
 	},
 }
 
@@ -262,7 +260,10 @@ end
 
 local function Tracked(itemID)
 	local t = DB().track
-	return type(t) == "table" and t[tostring(itemID)] == true
+	if type(t) ~= "table" then return true end
+	local v = t[tostring(itemID)]
+	if v == nil then return true end
+	return v == true
 end
 
 local function SetTracked(itemID, on)
@@ -439,9 +440,16 @@ local function HoverChip(b, on)
 end
 
 local function IconOf(item)
+	if type(GetItemIcon) == "function" then
+		local ok, icon = pcall(GetItemIcon, item.id)
+		if ok and (type(icon) == "string" or type(icon) == "number") and icon ~= "" and icon ~= 0 then
+			return icon
+		end
+	end
 	if GetItemInfo then
 		local _, _, _, _, _, _, _, _, _, icon = GetItemInfo(item.id)
 		if type(icon) == "string" and icon ~= "" then return icon end
+		if type(icon) == "number" and icon > 0 then return icon end
 	end
 	return item.icon
 end
@@ -503,7 +511,7 @@ end
 
 local function Build()
 	if frame then return frame end
-	frame = CreateFrame("Frame", "RegionsFrame", UIParent, "BackdropTemplate")
+	frame = CreateFrame("Frame", "ResourceTrackerFrame", UIParent, "BackdropTemplate")
 	frame:SetFrameStrata("MEDIUM")
 	frame:SetClampedToScreen(true)
 	frame:SetMovable(true)
@@ -514,6 +522,7 @@ local function Build()
 
 	frame.title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	frame.title:SetPoint("TOPLEFT", 12, -8)
+	frame.title:SetText("Resource Tracker")
 	frame.title:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
 
 	frame.closeBtn = MakeButton(frame, "x", "Close")
@@ -527,49 +536,78 @@ local function Build()
 	frame.gearBtn = MakeButton(frame, "...", "Columns")
 	frame.gearBtn:SetPoint("RIGHT", frame.closeBtn, "LEFT", -4, 0)
 
-	frame.regionChips = {}
-	local chipSpecs = { { pick = "auto", text = "Auto", tip = "Follow the zone you are in." } }
-	for i = 1, #REGION_ORDER do
-		local id = REGION_ORDER[i]
-		chipSpecs[#chipSpecs + 1] = {
-			pick = id,
-			text = REGIONS[id].name,
-			tip = "Show this region until you pick Auto.",
-		}
-	end
-	local chipX = 8
-	for i = 1, #chipSpecs do
-		local spec = chipSpecs[i]
-		local b = MakeButton(frame, spec.text, spec.tip)
-		b.pick = spec.pick
+	frame.viewChips = {}
+	frame.subChips = {}
+	local function EnsureChip(pool, i)
+		local b = pool[i]
+		if b then return b end
+		b = MakeButton(frame, "", nil)
 		b.label:SetFontObject(GameFontHighlightSmall)
 		b:SetHeight(18)
-		local w = b.label:GetStringWidth() or 0
-		if w < 8 then w = string.len(spec.text) * 7 end
-		b:SetWidth(math.floor(w + 14))
-		b:SetPoint("TOPLEFT", chipX, -30)
-		chipX = chipX + b:GetWidth() + 4
 		b:SetScript("OnClick", function(self)
-			DB().pick = self.pick
+			if self.apply then self.apply(self.pick) end
 			frame:Layout()
+		end)
+		b:SetScript("OnEnter", function(self)
+			HoverChip(self, true)
+			if self.tip then
+				GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+				GameTooltip:SetText(self.tip, 1, 1, 1)
+				GameTooltip:Show()
+			end
 		end)
 		b:SetScript("OnLeave", function(self)
 			HoverChip(self, false)
-			frame:PaintRegions()
+			frame:PaintChips()
 			GameTooltip:Hide()
 		end)
-		frame.regionChips[#frame.regionChips + 1] = b
+		pool[i] = b
+		return b
 	end
-	function frame:PaintRegions()
-		local pick = DB().pick or "auto"
-		for n = 1, #self.regionChips do
-			local b = self.regionChips[n]
-			local on = b.pick == pick
-			local edge = on and SKIN.accent or SKIN.line
-			local ink = on and SKIN.accent or SKIN.muted
-			b:SetBackdropBorderColor(edge[1], edge[2], edge[3], 1)
-			b.label:SetTextColor(ink[1], ink[2], ink[3])
+	local function PlaceChips(pool, specs, y)
+		local x = 8
+		for i = 1, #specs do
+			local spec = specs[i]
+			local b = EnsureChip(pool, i)
+			b.pick = spec.pick
+			b.tip = spec.tip
+			b.apply = spec.apply
+			b.label:SetText(spec.text)
+			local w = b.label:GetStringWidth() or 0
+			if w < 8 then w = string.len(spec.text) * 6 end
+			b:SetWidth(math.floor(w + 14))
+			b:ClearAllPoints()
+			b:SetPoint("TOPLEFT", x, y)
+			b:Show()
+			x = x + b:GetWidth() + 4
 		end
+		for i = #specs + 1, #pool do
+			pool[i]:Hide()
+		end
+	end
+	frame.PlaceChips = PlaceChips
+	function frame:PaintChips()
+		local function paint(pool, selected)
+			for i = 1, #pool do
+				local b = pool[i]
+				if b:IsShown() then
+					local on = b.pick == selected
+					local edge = on and SKIN.accent or SKIN.line
+					local ink = on and SKIN.accent or SKIN.muted
+					b:SetBackdropBorderColor(edge[1], edge[2], edge[3], 1)
+					b.label:SetTextColor(ink[1], ink[2], ink[3])
+				end
+			end
+		end
+		local db = DB()
+		paint(self.viewChips, db.view or "profession")
+		local sub = "Herbalism"
+		if db.view == "region" then
+			sub = db.pick or "auto"
+		elseif db.prof then
+			sub = db.prof
+		end
+		paint(self.subChips, sub)
 	end
 
 	frame.heads = {}
@@ -584,12 +622,32 @@ local function Build()
 		frame.heads[col.key] = fs
 	end
 
+	frame.scroll = CreateFrame("ScrollFrame", nil, frame)
+	frame.scroll:EnableMouseWheel(true)
+	frame.body = CreateFrame("Frame", nil, frame.scroll)
+	frame.body:SetSize(200, 40)
+	frame.scroll:SetScrollChild(frame.body)
+	local function Wheel(self, delta)
+		local cur = self:GetVerticalScroll() or 0
+		local maxScroll = 0
+		if self.GetVerticalScrollRange then
+			maxScroll = self:GetVerticalScrollRange() or 0
+		end
+		local nextScroll = cur - delta * ROW_H * 3
+		if nextScroll < 0 then nextScroll = 0 end
+		if nextScroll > maxScroll then nextScroll = maxScroll end
+		self:SetVerticalScroll(nextScroll)
+	end
+	frame.scroll:SetScript("OnMouseWheel", Wheel)
+	frame:EnableMouseWheel(true)
+	frame:SetScript("OnMouseWheel", function(_, delta) Wheel(frame.scroll, delta) end)
+
 	frame.sectionLabels = {}
 	frame.rows = {}
 	local function EnsureRow(item)
 		local row = frame.rows[item.id]
 		if row then return row end
-		row = CreateFrame("Frame", nil, frame)
+		row = CreateFrame("Frame", nil, frame.body)
 		row:SetHeight(ROW_H)
 		row.item = item
 		row.bg = row:CreateTexture(nil, "BACKGROUND")
@@ -611,6 +669,8 @@ local function Build()
 			end
 		end
 		row:EnableMouse(true)
+		row:EnableMouseWheel(true)
+		row:SetScript("OnMouseWheel", function(_, delta) Wheel(frame.scroll, delta) end)
 		row:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			if GameTooltip.SetItemByID then
@@ -725,9 +785,48 @@ local function Build()
 	end)
 
 	function frame:Layout()
+		local db = DB()
+		local view = db.view or "profession"
+		if view == "profession" and not PROFESSIONS[db.prof or ""] then
+			db.prof = "Herbalism"
+		end
 		local region = ActiveRegion()
-		self:PaintRegions()
-		self.title:SetText(region.name)
+		self.title:SetText("Resource Tracker")
+		local viewSpecs = {
+			{ pick = "region", text = "Region", tip = "Zone items such as crystals and stones.", apply = function(id) DB().view = id end },
+			{ pick = "profession", text = "Profession", tip = "Nodes from a gathering skill you know.", apply = function(id) DB().view = id end },
+			{ pick = "cloth", text = "Cloth", tip = "Cloth you pick up.", apply = function(id) DB().view = id end },
+		}
+		self.PlaceChips(self.viewChips, viewSpecs, -28)
+		local subSpecs = {}
+		if view == "region" then
+			subSpecs[1] = { pick = "auto", text = "Auto", tip = "Follow the zone you are in.", apply = function(id) DB().pick = id end }
+			for i = 1, #REGION_ORDER do
+				local id = REGION_ORDER[i]
+				subSpecs[#subSpecs + 1] = {
+					pick = id, text = REGIONS[id].name,
+					tip = "Show this region until you pick Auto.",
+					apply = function(pick) DB().pick = pick end,
+				}
+			end
+		elseif view == "profession" then
+			local known = KnownGathering()
+			for i = 1, #GATHER_ORDER do
+				local key = GATHER_ORDER[i]
+				if known[key] and PROFESSIONS[key] then
+					subSpecs[#subSpecs + 1] = {
+						pick = key, text = key,
+						tip = "Show " .. key .. " nodes.",
+						apply = function(id) DB().prof = id end,
+					}
+				end
+			end
+			if #subSpecs == 0 then
+				subSpecs[1] = { pick = "Herbalism", text = "Herbalism", tip = "Show herbalism nodes.", apply = function(id) DB().prof = id end }
+			end
+		end
+		self.PlaceChips(self.subChips, subSpecs, -50)
+		self:PaintChips()
 		local cols = VisibleCols()
 		local numbers = 0
 		for i = 1, #cols do
@@ -735,9 +834,10 @@ local function Build()
 				numbers = numbers + cols[i].w + GAP
 			end
 		end
-		local width = PAD + 112 + numbers + PAD
-		if width < 240 then width = 240 end
+		local width = PAD + 156 + numbers + PAD
+		if width < 280 then width = 280 end
 		local headY = -52
+		if #subSpecs > 0 then headY = -74 end
 		local right = -PAD
 		for i = #cols, 1, -1 do
 			local col = cols[i]
@@ -767,36 +867,43 @@ local function Build()
 		for _, row in pairs(self.rows) do
 			row:Hide()
 		end
-		local y = headY - 18
+		local y = 0
 		local stripe = 0
 		local sIndex = 0
 		self.sectionBars = self.sectionBars or {}
 		local sections = {}
-		for s = 1, #region.sections do
-			sections[#sections + 1] = region.sections[s]
-		end
-		local known = KnownGathering()
-		if region.gather then
-			for g = 1, #GATHER_ORDER do
-				local key = GATHER_ORDER[g]
-				if known[key] and region.gather[key] then
-					sections[#sections + 1] = region.gather[key]
+		if view == "region" then
+			for s = 1, #region.sections do
+				sections[#sections + 1] = region.sections[s]
+			end
+		elseif view == "cloth" then
+			sections[1] = CLOTH
+		else
+			local prof = db.prof or "Herbalism"
+			if not PROFESSIONS[prof] then prof = "Herbalism" end
+			local known = KnownGathering()
+			if not known[prof] then
+				for i = 1, #GATHER_ORDER do
+					if known[GATHER_ORDER[i]] then prof = GATHER_ORDER[i] end
 				end
 			end
+			db.prof = prof
+			sections[1] = PROFESSIONS[prof]
 		end
-		sections[#sections + 1] = CLOTH
 		for s = 1, #sections do
 			local section = sections[s]
 			sIndex = sIndex + 1
 			local bar = self.sectionBars[sIndex]
 			if not bar then
-				bar = CreateFrame("Frame", nil, self)
+				bar = CreateFrame("Frame", nil, self.body)
 				bar:SetHeight(ROW_H)
 				bar.bg = bar:CreateTexture(nil, "BACKGROUND")
 				bar.bg:SetAllPoints()
 				bar.bg:SetColorTexture(0.16, 0.15, 0.13, 1)
 				bar.text = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 				bar.text:SetPoint("LEFT", 8, 0)
+				bar:EnableMouseWheel(true)
+				bar:SetScript("OnMouseWheel", function(_, delta) Wheel(frame.scroll, delta) end)
 				self.sectionBars[sIndex] = bar
 			end
 			bar:ClearAllPoints()
@@ -912,7 +1019,28 @@ local function Build()
 		for i = sIndex + 1, #self.sectionBars do
 			self.sectionBars[i]:Hide()
 		end
-		self:SetSize(width, -y + 10)
+		local contentH = -y
+		if contentH < ROW_H then contentH = ROW_H end
+		local viewH = contentH
+		if viewH > 360 then viewH = 360 end
+		self.body:SetSize(width, contentH)
+		self.scroll:ClearAllPoints()
+		self.scroll:SetPoint("TOPLEFT", 0, headY - 16)
+		self.scroll:SetSize(width, viewH)
+		local sig = view .. ":" .. tostring(db.prof) .. ":" .. tostring(db.pick)
+		if self.scrollSig ~= sig then
+			self.scroll:SetVerticalScroll(0)
+			self.scrollSig = sig
+		else
+			local maxScroll = 0
+			if self.scroll.GetVerticalScrollRange then
+				maxScroll = self.scroll:GetVerticalScrollRange() or 0
+			end
+			if (self.scroll:GetVerticalScroll() or 0) > maxScroll then
+				self.scroll:SetVerticalScroll(maxScroll)
+			end
+		end
+		self:SetSize(width, -headY + 16 + viewH + 10)
 	end
 
 	local db = DB()
@@ -941,8 +1069,7 @@ events:SetScript("OnEvent", function(_, event)
 	frame:Layout()
 end)
 
-SLASH_REGIONS1 = "/regions"
-SlashCmdList["REGIONS"] = function()
+local function ToggleTracker()
 	local f = Build()
 	if f:IsShown() then
 		f:Hide()
@@ -952,3 +1079,7 @@ SlashCmdList["REGIONS"] = function()
 	end
 	DB().shown = f:IsShown() and true or false
 end
+
+SLASH_RESOURCES1 = "/resources"
+SLASH_RESOURCES2 = "/regions"
+SlashCmdList["RESOURCES"] = ToggleTracker

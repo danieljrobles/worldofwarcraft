@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Resource Tracker
+## Notes: Region items, profession nodes, and cloth. One filter at a time.
+## Author: Burro
+## Version: 1.0.6
+## OptionalDeps: Auctionator
+## SavedVariables: RegionsDB
+
+Core.lua

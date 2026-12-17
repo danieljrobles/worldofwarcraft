@@ -1,9 +1,0 @@
-## Interface: 16001
-## Title: Regional Resources
-## Notes: Region resources, plus the profession nodes you choose to track.
-## Author: Burro
-## Version: 1.0.5
-## OptionalDeps: Auctionator
-## SavedVariables: RegionsDB
-
-Core.lua
