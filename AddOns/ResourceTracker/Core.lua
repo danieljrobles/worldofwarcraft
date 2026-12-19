@@ -95,10 +95,37 @@ local PROFESSIONS = {
 			Node(2318, "Light Leather", "Light", "Interface\\Icons\\INV_Misc_LeatherScrap_03", 0.72, 0.6, 0.4),
 		},
 	},
+	Fishing = {
+		title = "Fishing",
+		items = {
+			Node(13422, "Stonescale Eel", "Stonescale", "Interface\\Icons\\INV_Misc_Fish_31", 0.45, 0.55, 0.62),
+			Node(13889, "Raw Whitescale Salmon", "Whitescale", "Interface\\Icons\\INV_Misc_Fish_20", 0.72, 0.78, 0.82),
+			Node(13893, "Large Raw Mightfish", "Mightfish", "Interface\\Icons\\INV_Misc_Fish_04", 0.42, 0.62, 0.72),
+			Node(13888, "Darkclaw Lobster", "Lobster", "Interface\\Icons\\INV_Misc_Fish_14", 0.72, 0.28, 0.22),
+			Node(13756, "Raw Summer Bass", "Summer Bass", "Interface\\Icons\\INV_Misc_Fish_06", 0.55, 0.72, 0.42),
+			Node(13759, "Raw Nightfin Snapper", "Nightfin", "Interface\\Icons\\INV_Misc_Fish_05", 0.35, 0.42, 0.62),
+			Node(13760, "Raw Sunscale Salmon", "Sunscale", "Interface\\Icons\\INV_Misc_Fish_21", 0.92, 0.62, 0.28),
+			Node(13758, "Raw Redgill", "Redgill", "Interface\\Icons\\INV_Misc_Fish_06", 0.82, 0.32, 0.28),
+			Node(4603, "Raw Spotted Yellowtail", "Yellowtail", "Interface\\Icons\\INV_Misc_Fish_01", 0.92, 0.78, 0.28),
+			Node(21153, "Raw Greater Sagefish", "Greater Sage", "Interface\\Icons\\INV_Misc_Fish_21", 0.42, 0.62, 0.48),
+			Node(6362, "Raw Rockscale Cod", "Rockscale", "Interface\\Icons\\INV_Misc_Fish_04", 0.55, 0.58, 0.52),
+			Node(8365, "Raw Mithril Head Trout", "Mithril Head", "Interface\\Icons\\INV_Misc_Fish_02", 0.45, 0.7, 0.78),
+			Node(6359, "Firefin Snapper", "Firefin", "Interface\\Icons\\INV_Misc_Fish_18", 0.92, 0.42, 0.18),
+			Node(6358, "Oily Blackmouth", "Blackmouth", "Interface\\Icons\\INV_Misc_Fish_11", 0.28, 0.3, 0.32),
+			Node(21071, "Raw Sagefish", "Sagefish", "Interface\\Icons\\INV_Misc_Fish_20", 0.48, 0.68, 0.42),
+			Node(6522, "Raw Deviate Fish", "Deviate", "Interface\\Icons\\INV_Misc_Fish_03", 0.55, 0.42, 0.72),
+			Node(6308, "Raw Bristle Whisker Catfish", "Catfish", "Interface\\Icons\\INV_Misc_Fish_30", 0.62, 0.55, 0.38),
+			Node(6317, "Raw Loch Frenzy", "Loch Frenzy", "Interface\\Icons\\INV_Misc_Fish_27", 0.38, 0.55, 0.72),
+			Node(6361, "Raw Rainbow Fin Albacore", "Albacore", "Interface\\Icons\\INV_Misc_Fish_19", 0.85, 0.55, 0.42),
+			Node(6289, "Raw Longjaw Mud Snapper", "Mud Snapper", "Interface\\Icons\\INV_Misc_Fish_32", 0.55, 0.48, 0.32),
+			Node(6303, "Raw Slitherskin Mackerel", "Mackerel", "Interface\\Icons\\INV_Misc_Fish_24", 0.62, 0.68, 0.55),
+			Node(6291, "Raw Brilliant Smallfish", "Smallfish", "Interface\\Icons\\INV_Misc_Fish_07", 0.72, 0.82, 0.88),
+		},
+	},
 }
 
 local REGION_ORDER = { "ungoro", "plaguelands" }
-local GATHER_ORDER = { "Herbalism", "Mining", "Skinning" }
+local GATHER_ORDER = { "Herbalism", "Mining", "Skinning", "Fishing" }
 
 local REGIONS = {
 	ungoro = {
@@ -241,7 +268,10 @@ local function KnownGathering()
 		if p1 then note(GetProfessionInfo(p1)) end
 		if p2 then note(GetProfessionInfo(p2)) end
 		if arch then note(GetProfessionInfo(arch)) end
-		if fish then note(GetProfessionInfo(fish)) end
+		if fish then
+			note(GetProfessionInfo(fish))
+			known.Fishing = true
+		end
 		if cook then note(GetProfessionInfo(cook)) end
 	end
 	if not saw and type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
@@ -254,6 +284,7 @@ local function KnownGathering()
 		known.Herbalism = true
 		known.Mining = true
 		known.Skinning = true
+		known.Fishing = true
 	end
 	return known
 end
