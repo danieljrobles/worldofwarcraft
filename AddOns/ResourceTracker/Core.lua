@@ -618,8 +618,10 @@ local function PlaceIcon()
 	icon:ClearAllPoints()
 	if db.iconPoint and db.iconX and db.iconY then
 		icon:SetPoint(db.iconPoint, UIParent, db.iconRelative or db.iconPoint, db.iconX, db.iconY)
+	elseif Minimap then
+		icon:SetPoint("TOPRIGHT", Minimap, "BOTTOMRIGHT", 0, -8)
 	else
-		icon:SetPoint("RIGHT", UIParent, "RIGHT", -18, 40)
+		icon:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -16, -160)
 	end
 	icon:Show()
 end
@@ -630,20 +632,27 @@ local function BuildIcon()
 		return icon
 	end
 	icon = CreateFrame("Button", "ResourceTrackerIcon", UIParent, "BackdropTemplate")
-	icon:SetSize(32, 32)
-	icon:SetFrameStrata("MEDIUM")
+	icon:SetSize(46, 46)
+	icon:SetFrameStrata("HIGH")
+	icon:SetFrameLevel(50)
 	icon:SetClampedToScreen(true)
 	icon:SetMovable(true)
 	icon:EnableMouse(true)
 	icon:RegisterForDrag("LeftButton")
 	icon:RegisterForClicks("LeftButtonUp")
 	Chip(icon)
+	icon:SetBackdropBorderColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3], 1)
 	local tex = icon:CreateTexture(nil, "ARTWORK")
-	tex:SetPoint("TOPLEFT", 4, -4)
-	tex:SetPoint("BOTTOMRIGHT", -4, 4)
-	tex:SetTexture("Interface\\Icons\\INV_Misc_Bag_10")
+	tex:SetPoint("TOPLEFT", 5, -5)
+	tex:SetPoint("BOTTOMRIGHT", -5, 5)
+	tex:SetTexture("Interface\\Icons\\INV_Misc_Bag_08")
 	tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	icon.tex = tex
+	local mark = icon:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+	mark:SetPoint("CENTER", 0, 1)
+	mark:SetText("R")
+	mark:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
+	icon.mark = mark
 	icon:SetScript("OnMouseDown", function(self)
 		self.dragged = false
 	end)
@@ -682,6 +691,7 @@ local function BuildIcon()
 	end)
 	icon:SetScript("OnLeave", function(self)
 		HoverChip(self, false)
+		self:SetBackdropBorderColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3], 1)
 		GameTooltip:Hide()
 	end)
 	PlaceIcon()
@@ -1298,6 +1308,7 @@ events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:SetScript("OnEvent", function(_, event)
 	if event == "PLAYER_LOGIN" or not frame then
 		Build()
+		BuildIcon()
 		return
 	end
 	frame:Layout()
