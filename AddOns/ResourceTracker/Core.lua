@@ -2,6 +2,7 @@
   Resource Tracker. One filter at a time: Region, Profession, or Cloth.
   Profession shows the nodes for a gathering skill you know. Click a row to track it.
   /resources hides or shows the window. Drag the title to move it.
+  The icon stays on screen. Click it to open or close the table. Drag it to move it.
 ]]
 
 local COLS = {
@@ -274,6 +275,7 @@ local SKIN = {
 	chip = { 0.15, 0.145, 0.13, 1 },
 }
 local frame
+local icon
 
 local function DB()
 	if type(RegionsDB) ~= "table" then RegionsDB = {} end
@@ -610,8 +612,87 @@ local function BindTip(widget, text)
 	widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 
+local function PlaceIcon()
+	if not icon then return end
+	local db = DB()
+	icon:ClearAllPoints()
+	if db.iconPoint and db.iconX and db.iconY then
+		icon:SetPoint(db.iconPoint, UIParent, db.iconRelative or db.iconPoint, db.iconX, db.iconY)
+	else
+		icon:SetPoint("RIGHT", UIParent, "RIGHT", -18, 40)
+	end
+	icon:Show()
+end
+
+local function BuildIcon()
+	if icon then
+		PlaceIcon()
+		return icon
+	end
+	icon = CreateFrame("Button", "ResourceTrackerIcon", UIParent, "BackdropTemplate")
+	icon:SetSize(32, 32)
+	icon:SetFrameStrata("MEDIUM")
+	icon:SetClampedToScreen(true)
+	icon:SetMovable(true)
+	icon:EnableMouse(true)
+	icon:RegisterForDrag("LeftButton")
+	icon:RegisterForClicks("LeftButtonUp")
+	Chip(icon)
+	local tex = icon:CreateTexture(nil, "ARTWORK")
+	tex:SetPoint("TOPLEFT", 4, -4)
+	tex:SetPoint("BOTTOMRIGHT", -4, 4)
+	tex:SetTexture("Interface\\Icons\\INV_Misc_Bag_10")
+	tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	icon.tex = tex
+	icon:SetScript("OnMouseDown", function(self)
+		self.dragged = false
+	end)
+	icon:SetScript("OnDragStart", function(self)
+		self.dragged = true
+		self:StartMoving()
+	end)
+	icon:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local point, _, relative, x, y = self:GetPoint(1)
+		local db = DB()
+		db.iconPoint, db.iconRelative, db.iconX, db.iconY = point, relative, x, y
+	end)
+	icon:SetScript("OnClick", function(self)
+		if self.dragged then
+			self.dragged = false
+			return
+		end
+		local f = Build()
+		if f:IsShown() then
+			f:Hide()
+			if f.panel then f.panel:Hide() end
+		else
+			f:Show()
+			f:Layout()
+		end
+		DB().shown = f:IsShown() and true or false
+	end)
+	icon:SetScript("OnEnter", function(self)
+		HoverChip(self, true)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Resource Tracker", 1, 1, 1)
+		GameTooltip:AddLine("Click to open or close the table.", 0.84, 0.83, 0.79)
+		GameTooltip:AddLine("Drag to move this icon.", 0.56, 0.55, 0.51)
+		GameTooltip:Show()
+	end)
+	icon:SetScript("OnLeave", function(self)
+		HoverChip(self, false)
+		GameTooltip:Hide()
+	end)
+	PlaceIcon()
+	return icon
+end
+
 local function Build()
-	if frame then return frame end
+	if frame then
+		BuildIcon()
+		return frame
+	end
 	frame = CreateFrame("Frame", "ResourceTrackerFrame", UIParent, "BackdropTemplate")
 	frame:SetFrameStrata("MEDIUM")
 	frame:SetClampedToScreen(true)
@@ -1202,6 +1283,7 @@ local function Build()
 	end
 	if db.shown == false then frame:Hide() else frame:Show() end
 	frame:Layout()
+	BuildIcon()
 	return frame
 end
 
