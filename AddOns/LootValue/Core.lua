@@ -604,6 +604,58 @@ local function PlacePanel(panel, tip)
 	panel:SetPoint("TOPLEFT", tip, "TOPLEFT", 0, 0)
 end
 
+local function LayoutTips()
+	local main = panels[GameTooltip]
+	if not main or not main:IsShown() then
+		if ItemRefTooltip and panels[ItemRefTooltip] and panels[ItemRefTooltip]:IsShown() then
+			PlacePanel(panels[ItemRefTooltip], ItemRefTooltip)
+		end
+		return
+	end
+	local shop = panels[_G.ShoppingTooltip1]
+	local shop2 = panels[_G.ShoppingTooltip2]
+	local gap = 8
+	local mainW = main:GetWidth() or 360
+	local shopW = (shop and shop:IsShown() and shop:GetWidth()) or 0
+	local shop2W = (shop2 and shop2:IsShown() and shop2:GetWidth()) or 0
+	local total = mainW
+	if shopW > 0 then total = total + gap + shopW end
+	if shop2W > 0 then total = total + gap + shop2W end
+
+	local scale = UIParent:GetEffectiveScale() or 1
+	local cx, cy = GetCursorPosition()
+	cx, cy = (cx or 0) / scale, (cy or 0) / scale
+	local screenW = UIParent:GetWidth() or 800
+	local screenH = UIParent:GetHeight() or 600
+	local left
+	if cx > screenW * 0.5 then
+		left = cx - total - 28
+	else
+		left = cx + 28
+	end
+	if left < 8 then left = 8 end
+	if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
+
+	local tall = main:GetHeight() or 0
+	if shopW > 0 then tall = math.max(tall, shop:GetHeight() or 0) end
+	if shop2W > 0 then tall = math.max(tall, shop2:GetHeight() or 0) end
+	local top = math.min(screenH - 8, cy + 40)
+	if top - tall < 8 then top = math.min(screenH - 8, tall + 8) end
+
+	main:ClearAllPoints()
+	main:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+	local x = left + mainW + gap
+	if shopW > 0 then
+		shop:ClearAllPoints()
+		shop:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
+		x = x + shopW + gap
+	end
+	if shop2W > 0 then
+		shop2:ClearAllPoints()
+		shop2:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
+	end
+end
+
 local SPEC_ICON = {
 	Frost = "Interface\\Icons\\Spell_Frost_FrostBolt02",
 	Fire = "Interface\\Icons\\Spell_Fire_FireBolt02",
@@ -662,18 +714,6 @@ local function DropRows(tip)
 	return out
 end
 
-local function SeparateCompare()
-	local main = panels[GameTooltip]
-	local shop = panels[_G.ShoppingTooltip1]
-	if not main or not shop or not main:IsShown() or not shop:IsShown() then return end
-	local al, ar, at, ab = main:GetLeft(), main:GetRight(), main:GetTop(), main:GetBottom()
-	local bl, br, bt, bb = shop:GetLeft(), shop:GetRight(), shop:GetTop(), shop:GetBottom()
-	if not al or not bl then return end
-	if ar + 4 < bl or br + 4 < al or at < bb or bt < ab then return end
-	shop:ClearAllPoints()
-	shop:SetPoint("TOPLEFT", main, "TOPRIGHT", 8, 0)
-end
-
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -685,8 +725,7 @@ local function PaintPanel(panel)
 	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(ItemIdFromTooltip(tip))
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
-		PlacePanel(panel, tip)
-		SeparateCompare()
+		if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 		return
 	end
 	panel.sig = sig
@@ -838,10 +877,9 @@ local function PaintPanel(panel)
 	panel:SetSize(width, -y + 10)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
-	PlacePanel(panel, tip)
 	panel:Show()
 	SetTipFace(tip, 0)
-	SeparateCompare()
+	if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 end
 
 local function PanelFor(tip)
