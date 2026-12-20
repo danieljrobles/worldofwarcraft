@@ -15,7 +15,7 @@ local PREFIX = "|cff2f6f8f▌|r|cff8fd0f0 Loot Value|r|cff555555 · |r"
 local GREY = "|cff9aa0a6"
 local HEAD = "|cff8fd0f0Loot Value|r"
 local WORTH = "|cff8fd0f0Worth|r"
-local CLEAN_REV = 1
+local CLEAN_REV = 2
 local MAX_LINES = 8
 local MIN_CHANCE = 0.5 -- hide tiny % noise
 
@@ -41,17 +41,17 @@ end
 local function ApplyTipClean()
 	EnsureDB()
 	if AllTheThings and AllTheThings.Settings and AllTheThings.Settings.SetTooltipSetting then
-		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "Locations", 2)
-		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "SummarizeThings", true)
+		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "Locations", 5)
+		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "SummarizeThings", false)
 	end
-	SetItemTree("tooltipShowUses", false)
-	SetItemTree("tooltipShowQuests", false)
+	SetItemTree("tooltipShowUses", true)
+	SetItemTree("tooltipShowQuests", true)
 	SetItemTree("tooltipShowHint", false)
-	SetItemTree("tooltipShowProfessions", false)
-	SetItemTree("tooltipShowCrates", false)
-	SetItemTree("tooltipShowDarkmoon", false)
-	SetItemTree("showGuessSources", false)
-	SetItemTree("tooltipCompact", true)
+	SetItemTree("tooltipShowProfessions", true)
+	SetItemTree("tooltipShowCrates", true)
+	SetItemTree("tooltipShowDarkmoon", true)
+	SetItemTree("showGuessSources", true)
+	SetItemTree("tooltipCompact", false)
 	SetItemTree("tooltipShowGear", true)
 	local fp = ForeverPlus and ForeverPlus.GetModule and ForeverPlus:GetModule("Tooltip")
 	if fp and type(fp.db) == "table" then
@@ -64,11 +64,11 @@ local function ApplyTipClean()
 		pcall(Auctionator.Config.Set, "auction_tooltips", false)
 	end
 	if Syndicator and Syndicator.Config and Syndicator.Config.Set then
-		pcall(Syndicator.Config.Set, "show_tooltips_on_shift", true)
-		pcall(Syndicator.Config.Set, "show_guild_banks_in_tooltips", false)
+		pcall(Syndicator.Config.Set, "show_tooltips_on_shift", false)
+		pcall(Syndicator.Config.Set, "show_guild_banks_in_tooltips", true)
 	elseif type(SYNDICATOR_CONFIG) == "table" then
-		SYNDICATOR_CONFIG.show_tooltips_on_shift = true
-		SYNDICATOR_CONFIG.show_guild_banks_in_tooltips = false
+		SYNDICATOR_CONFIG.show_tooltips_on_shift = false
+		SYNDICATOR_CONFIG.show_guild_banks_in_tooltips = true
 	end
 	db.cleanRev = CLEAN_REV
 end
@@ -398,9 +398,14 @@ local function AddItemPrices(tt, itemId)
 		1, 1, 1, 1, 1, 1
 	)
 	tt:AddDoubleLine(
-		Fit("  ", NAME_W),
-		PriceCols(itemId),
-		1, 1, 1, 1, 1, 1
+		"Vendor",
+		MoneyCol(VendorCopper(itemId)),
+		0.84, 0.83, 0.79, 1, 1, 1
+	)
+	tt:AddDoubleLine(
+		"Auction",
+		MoneyCol(AuctionCopper(itemId)),
+		0.84, 0.83, 0.79, 1, 1, 1
 	)
 	tt:Show()
 end
@@ -522,6 +527,200 @@ SlashCmdList.LOOTVALUE = function(msg)
 	end
 end
 
+local SECTION_ORDER = { "Item", "Source", "Details", "Disenchant", "Gear", "Uses", "Owned", "Compare", "Worth", "More" }
+local panels = {}
+
+local function PlainTip(text)
+	return (tostring(text or "")
+		:gsub("|c%x%x%x%x%x%x%x%x", "")
+		:gsub("|r", "")
+		:gsub("|T.-|t", "")
+		:gsub("|A.-|a", ""))
+end
+
+local function SectionOf(plain, current)
+	local text = plain or ""
+	if text == "" then return current end
+	if text:find("Worth", 1, true) or text == "Vendor" or text == "Auction" then return "Worth" end
+	if text:find("GearQuest", 1, true) or text:find("Rank #", 1, true) then return "Gear" end
+	if text:find("Disenchant", 1, true) or text:find("DE value", 1, true) then return "Disenchant" end
+	if text:find("ItemTree", 1, true) or text:find("Hold Ctrl", 1, true) then return "Uses" end
+	if text:find("ATT", 1, true) then return "Source" end
+	if text:find("Item ID", 1, true) or text:find("Added With Patch", 1, true) then return "Details" end
+	if text:find("Inventory", 1, true) or text:find("Total:", 1, true) then return "Owned" end
+	if text:find("If you replace", 1, true) then return "Compare" end
+	if current == "Disenchant" or current == "Gear" or current == "Uses" or current == "Source" or current == "Owned" or current == "Compare" or current == "Worth" or current == "Details" then
+		return current
+	end
+	return "Item"
+end
+
+local function ReadTipLines(tip)
+	local rows = {}
+	local count = tip.NumLines and tip:NumLines() or 0
+	local name = tip.GetName and tip:GetName()
+	for i = 1, count do
+		local left = name and _G[name .. "TextLeft" .. i]
+		local right = name and _G[name .. "TextRight" .. i]
+		local l = left and left.GetText and left:GetText() or ""
+		local r = ""
+		if right and right.IsShown and right:IsShown() and right.GetText then
+			r = right:GetText() or ""
+		end
+		if (l and l ~= "") or (r and r ~= "") then
+			local lr, lg, lb = 1, 1, 1
+			local rr, rg, rb = 1, 1, 1
+			if left and left.GetTextColor then lr, lg, lb = left:GetTextColor() end
+			if right and right.GetTextColor then rr, rg, rb = right:GetTextColor() end
+			rows[#rows + 1] = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb }
+		end
+	end
+	return rows
+end
+
+local function PaintPanel(panel)
+	local tip = panel.tip
+	if not tip or not tip:IsShown() then
+		panel:Hide()
+		if tip and tip.SetAlpha then tip:SetAlpha(1) end
+		return
+	end
+	local rows = ReadTipLines(tip)
+	if #rows == 0 then return end
+	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l)
+	if panel.sig == sig and panel:IsShown() then
+		tip:SetAlpha(0)
+		return
+	end
+	panel.sig = sig
+
+	local buckets = {}
+	local current = "Item"
+	for i = 1, #rows do
+		local plain = PlainTip(rows[i].l)
+		if plain == "" then plain = PlainTip(rows[i].r) end
+		current = SectionOf(plain, current)
+		buckets[current] = buckets[current] or {}
+		local list = buckets[current]
+		list[#list + 1] = rows[i]
+	end
+
+	panel.lines = panel.lines or {}
+	local used = 0
+	local y = -8
+	local width = 280
+	local function take()
+		used = used + 1
+		local line = panel.lines[used]
+		if not line then
+			line = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+			line:SetJustifyH("LEFT")
+			panel.lines[used] = line
+		end
+		line:Show()
+		return line
+	end
+
+	for s = 1, #SECTION_ORDER do
+		local key = SECTION_ORDER[s]
+		local list = buckets[key]
+		if list and #list > 0 then
+			if key ~= "Item" then
+				y = y - 8
+				local head = take()
+				head:ClearAllPoints()
+				head:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+				head:SetText(key)
+				head:SetTextColor(1, 0.82, 0)
+				y = y - 16
+			end
+			for i = 1, #list do
+				local row = list[i]
+				local left = take()
+				left:ClearAllPoints()
+				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+				left:SetPoint("RIGHT", panel, "RIGHT", row.r ~= "" and -110 or -10, 0)
+				left:SetText(row.l)
+				left:SetTextColor(row.lr, row.lg, row.lb)
+				if row.r ~= "" then
+					local right = take()
+					right:ClearAllPoints()
+					right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
+					right:SetJustifyH("RIGHT")
+					right:SetText(row.r)
+					right:SetTextColor(row.rr, row.rg, row.rb)
+				end
+				local plain = PlainTip(row.l)
+				local extra = math.max(0, math.floor(#plain / 42))
+				y = y - 14 - extra * 12
+				local need = 20 + #plain * 6
+				if need > width then width = math.min(need, 420) end
+			end
+		end
+	end
+	for i = used + 1, #panel.lines do panel.lines[i]:Hide() end
+
+	panel:SetSize(width, -y + 10)
+	panel:ClearAllPoints()
+	local point, rel, relPoint, x, yoff = tip:GetPoint(1)
+	if point then
+		panel:SetPoint(point, rel or UIParent, relPoint or point, x or 0, yoff or 0)
+	else
+		panel:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	end
+	panel:SetFrameStrata("TOOLTIP")
+	panel:Show()
+	tip:SetAlpha(0)
+end
+
+local function PanelFor(tip)
+	local panel = panels[tip]
+	if panel then return panel end
+	panel = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+	panel.tip = tip
+	panel:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+		edgeSize = 14,
+		insets = { left = 3, right = 3, top = 3, bottom = 3 },
+	})
+	panel:SetBackdropColor(0.05, 0.05, 0.07, 0.96)
+	panel:SetBackdropBorderColor(0.55, 0.52, 0.45, 1)
+	panel:EnableMouse(false)
+	panel:Hide()
+	panel:SetScript("OnUpdate", function(self, elapsed)
+		self.wait = (self.wait or 0) + elapsed
+		if self.wait < 0.05 then return end
+		self.wait = 0
+		PaintPanel(self)
+	end)
+	panels[tip] = panel
+	return panel
+end
+
+local function WatchTip(tip)
+	if not tip or tip.lvSectionWatch then return end
+	tip.lvSectionWatch = true
+	tip:HookScript("OnShow", function(self)
+		local panel = PanelFor(self)
+		panel.sig = nil
+		panel:Show()
+		PaintPanel(panel)
+	end)
+	tip:HookScript("OnHide", function(self)
+		local panel = panels[self]
+		if panel then panel:Hide() end
+		if self.SetAlpha then self:SetAlpha(1) end
+	end)
+end
+
+local function WatchSectionTips()
+	WatchTip(GameTooltip)
+	WatchTip(ItemRefTooltip)
+	WatchTip(_G.ShoppingTooltip1)
+	WatchTip(_G.ShoppingTooltip2)
+end
+
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("ADDON_LOADED")
 boot:RegisterEvent("PLAYER_LOGIN")
@@ -532,6 +731,7 @@ boot:SetScript("OnEvent", function(_, event, name)
 		EnsureDB()
 		Install()
 		WatchShoppingTips()
+		WatchSectionTips()
 		if db.cleanRev ~= CLEAN_REV then
 			ApplyTipClean()
 			if C_Timer and C_Timer.After then
