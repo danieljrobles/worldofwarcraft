@@ -794,10 +794,26 @@ local function DropRows(tip)
 	return out
 end
 
+local function CursorOnMinimap()
+	if not Minimap or not Minimap.IsMouseOver then return false end
+	local ok, over = pcall(Minimap.IsMouseOver, Minimap)
+	return ok and over and true or false
+end
+
+-- Forever rewrites GameTooltip every frame for minimap blips. Leave that text alone.
+local function ReleaseMinimapTip(panel, tip)
+	if tip then SetTipFace(tip, 1) end
+	if panel then panel:Hide() end
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
 		panel:Hide()
+		return
+	end
+	if tip == GameTooltip and CursorOnMinimap() then
+		ReleaseMinimapTip(panel, tip)
 		return
 	end
 	local rows = ReadTipLines(tip)
@@ -981,6 +997,10 @@ local function PanelFor(tip)
 	panel:Hide()
 	panel:SetScript("OnUpdate", function(self)
 		local tip = self.tip
+		if tip == GameTooltip and CursorOnMinimap() then
+			ReleaseMinimapTip(self, tip)
+			return
+		end
 		if tip and tip:IsShown() then
 			SetTipFace(tip, 0)
 		end
@@ -1005,10 +1025,16 @@ local function WatchTip(tip)
 	if hooksecurefunc then
 		hooksecurefunc(tip, "Show", function(self)
 			if self.lvSectionWatch and self:IsShown() then
+				if self == GameTooltip and CursorOnMinimap() then
+					SetTipFace(self, 1)
+					return
+				end
 				SetTipFace(self, 0)
 				if C_Timer and C_Timer.After then
 					C_Timer.After(0, function()
-						if self:IsShown() then SetTipFace(self, 0) end
+						if self:IsShown() and not (self == GameTooltip and CursorOnMinimap()) then
+							SetTipFace(self, 0)
+						end
 					end)
 				end
 			end
@@ -1019,6 +1045,10 @@ local function WatchTip(tip)
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0.05, function()
 				if self:IsShown() then
+					if self == GameTooltip and CursorOnMinimap() then
+						ReleaseMinimapTip(panel, self)
+						return
+					end
 					if panel then
 						panel.sig = nil
 						panel:Show()
@@ -1051,6 +1081,7 @@ end
 -- World unit tips fade for a couple of seconds. Drop them as soon as the cursor leaves the unit.
 local function HideLeftUnitTip()
 	local tip = GameTooltip
+	if CursorOnMinimap() then return end
 	if not tip or not tip:IsShown() or not tip.GetUnit then return end
 	local ok, _, unit = pcall(tip.GetUnit, tip)
 	if not ok or type(unit) ~= "string" or unit == "" or Secret(unit) then return end
