@@ -580,7 +580,7 @@ end
 
 local function SetTipFace(tip, alpha)
 	if not tip then return end
-	if tip.SetAlpha then tip:SetAlpha(alpha) end
+	-- Leave the frame shown. Alpha 0 makes the compare tip hide and show again.
 	if tip.NineSlice and tip.NineSlice.SetAlpha then tip.NineSlice:SetAlpha(alpha) end
 	local name = tip.GetName and tip:GetName()
 	if not name then return end
@@ -618,7 +618,7 @@ local function PaintPanel(panel)
 	end
 	local rows = ReadTipLines(tip)
 	if #rows == 0 then return end
-	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(tip:GetLeft()) .. ":" .. tostring(tip:GetTop())
+	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l)
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
 		PlacePanel(panel, tip)
@@ -723,9 +723,13 @@ local function PanelFor(tip)
 	panel:SetBackdropBorderColor(0.55, 0.52, 0.45, 1)
 	panel:EnableMouse(false)
 	panel:Hide()
-	panel:SetScript("OnUpdate", function(self, elapsed)
-		self.wait = (self.wait or 0) + elapsed
-		if self.wait < 0.05 then return end
+	panel:SetScript("OnUpdate", function(self)
+		local tip = self.tip
+		if tip and tip:IsShown() then
+			SetTipFace(tip, 0)
+		end
+		self.wait = (self.wait or 0) + 1
+		if self.wait < 3 then return end
 		self.wait = 0
 		PaintPanel(self)
 	end)
@@ -742,6 +746,13 @@ local function WatchTip(tip)
 		panel:Show()
 		PaintPanel(panel)
 	end)
+	if hooksecurefunc then
+		hooksecurefunc(tip, "Show", function(self)
+			if self.lvSectionWatch and self:IsShown() then
+				SetTipFace(self, 0)
+			end
+		end)
+	end
 	tip:HookScript("OnHide", function(self)
 		local panel = panels[self]
 		if panel then panel:Hide() end
