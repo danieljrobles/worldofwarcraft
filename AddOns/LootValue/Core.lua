@@ -137,21 +137,21 @@ local C_ON = CoinIcon("UI-CopperIcon")
 local COIN_OFF = "|TInterface\\AddOns\\LootValue\\Media\\blank:13:13:1:0|t"
 local GOLD_W, SILVER_W, COPPER_W = 3, 2, 2
 local MONEY_W = GOLD_W + SILVER_W + COPPER_W
--- Leading places are invisible zeros, not spaces. Digits share one width; spaces do not,
--- so a space-padded 7 sat left of a 55 and the coins no longer stacked.
+-- Leading places are blank spacers, not zeros. This client draws |c00000000 as dark digits.
+-- A spacer keeps a 7 under a 55 so the coins still stack.
+local DIGIT = "|TInterface\\AddOns\\LootValue\\Media\\blank:8:12|t"
 local function Denom(n, width, color, iconOn, iconOff)
-	local invis = "|c000000000|r"
 	local places = ""
 	if n > 0 then
 		if n > (10 ^ width) - 1 then n = (10 ^ width) - 1 end
 		local shown = tostring(n)
 		for _ = 1, width - #shown do
-			places = places .. invis
+			places = places .. DIGIT
 		end
 		return places .. "|cff" .. color .. shown .. "|r" .. iconOn
 	end
 	for _ = 1, width do
-		places = places .. invis
+		places = places .. DIGIT
 	end
 	return places .. iconOff
 end
@@ -600,7 +600,8 @@ local function ReadTipLines(tip)
 		local right = name and _G[name .. "TextRight" .. i]
 		local l = left and left.GetText and left:GetText() or ""
 		local r = ""
-		if right and right.IsShown and right:IsShown() and right.GetText then
+		-- The overlay hides these strings every frame. Hidden right text is still this hover.
+		if right and right.GetText and ((right.IsShown and right:IsShown()) or right.lvFaceHidden) then
 			r = right:GetText() or ""
 		end
 		if IsSecret(l) or IsSecret(r) then
@@ -635,11 +636,23 @@ local function SetTipFace(tip, alpha)
 		local right = _G[name .. "TextRight" .. i]
 		if left then
 			if left.SetAlpha then left:SetAlpha(alpha) end
-			if alpha == 0 and left.Hide then left:Hide() elseif alpha == 1 and left.Show then left:Show() end
+			if alpha == 0 then
+				if left.IsShown and left:IsShown() then left.lvFaceHidden = true end
+				if left.Hide then left:Hide() end
+			elseif alpha == 1 then
+				left.lvFaceHidden = nil
+				if left.Show then left:Show() end
+			end
 		end
 		if right then
 			if right.SetAlpha then right:SetAlpha(alpha) end
-			if alpha == 0 and right.Hide then right:Hide() elseif alpha == 1 and right.Show then right:Show() end
+			if alpha == 0 then
+				if right.IsShown and right:IsShown() then right.lvFaceHidden = true end
+				if right.Hide then right:Hide() end
+			elseif alpha == 1 then
+				right.lvFaceHidden = nil
+				if right.Show then right:Show() end
+			end
 		end
 	end
 	if tip.GetRegions then
@@ -767,6 +780,25 @@ local function MouseOverUI()
 	return true
 end
 
+local function BottomClearance()
+	local top = 8
+	local names = { "MainMenuBar", "MainActionBar", "MultiBarBottomLeft", "MultiBarBottomRight", "StanceBar", "OverrideActionBar" }
+	for i = 1, #names do
+		local frame = _G[names[i]]
+		if frame and frame.IsShown and frame:IsShown() and frame.GetTop then
+			local ok, edge = pcall(frame.GetTop, frame)
+			if ok and not IsSecret(edge) and type(edge) == "number" then
+				local frameScale = frame.GetEffectiveScale and frame:GetEffectiveScale() or 1
+				local parentScale = UIParent:GetEffectiveScale() or 1
+				if parentScale == 0 then parentScale = 1 end
+				local y = edge * frameScale / parentScale
+				if y > top then top = y end
+			end
+		end
+	end
+	return top + 8
+end
+
 local function LayoutTips()
 	local main = panels[GameTooltip]
 	if not main or not main:IsShown() then
@@ -788,6 +820,7 @@ local function LayoutTips()
 	local screenW = UIParent:GetWidth() or 800
 	local screenH = UIParent:GetHeight() or 600
 	local mouseOnRight = cx > screenW * 0.5
+	local floorY = BottomClearance()
 
 	-- Hovered item stays beside the cursor. Equipped sits on the far side.
 	local order = {}
@@ -846,7 +879,7 @@ local function LayoutTips()
 		top = anchorTop - tab
 		if left < 8 then left = 8 end
 		if top > screenH - 8 then top = screenH - 8 end
-		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+		if top - tall < floorY then top = math.min(screenH - 8 - tab, tall + floorY) end
 	else
 		if mouseOnRight then
 			left = cx - cursorGap - total
@@ -861,17 +894,17 @@ local function LayoutTips()
 		if left < 8 then left = 8 end
 		if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
 		top = math.min(screenH - 8 - tab, cy + 40)
-		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+		if top - tall < floorY then top = math.min(screenH - 8 - tab, tall + floorY) end
 	end
-	-- Keep the whole pair on screen. A tip taller than the screen stays pinned to the top.
+	-- Keep the whole pair on screen and above the action bar.
 	if left < 8 then left = 8 end
 	if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
 	local maxTop = screenH - 8 - tab
-	if tall + tab + 16 > screenH then
+	if tall + tab + floorY + 8 > screenH then
 		top = maxTop
 	else
 		if top > maxTop then top = maxTop end
-		if top - tall < 8 then top = tall + 8 end
+		if top - tall < floorY then top = tall + floorY end
 	end
 
 	local x = left
@@ -1152,9 +1185,13 @@ local function PaintPanel(panel)
 		local line = panel.lines[used]
 		if not line then
 			line = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-			line:SetJustifyH("LEFT")
 			panel.lines[used] = line
 		end
+		-- A reused line keeps the last width and justify. Worth then draws on the far side.
+		line:ClearAllPoints()
+		if line.SetWidth then pcall(line.SetWidth, line, 0) end
+		if line.SetWordWrap then line:SetWordWrap(false) end
+		line:SetJustifyH("LEFT")
 		line:Show()
 		return line
 	end
