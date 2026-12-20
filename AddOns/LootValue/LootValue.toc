@@ -1,9 +1,9 @@
 ## Interface: 16001
 ## Title: Loot Value
-## Notes: On creature tooltips, show drop vendor and auction values. Also adds vend/AH on item tooltips. Uses Questie drop data when available; ForeverDrops is optional.
+## Notes: Creature drops with vend and AH. Item tips get one Worth block. Login trims repeated tooltip lines from other addons.
 ## Author: Burro
-## Version: 1.0.8
-## OptionalDeps: Questie, QuestieDB, Auctionator, ForeverDrops
+## Version: 1.0.9
+## OptionalDeps: Questie, QuestieDB, Auctionator, ForeverDrops, AllTheThings, ItemTree, ForeverPlus, Syndicator
 ## SavedVariables: LootValueDB
 
 Core.lua

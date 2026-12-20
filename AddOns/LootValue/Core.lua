@@ -3,7 +3,8 @@
 
   Creature hover: lists known drops with vend / AH (Questie drop tables).
   ForeverDrops is optional enrichment only — not required.
-  Item hover: always appends vend + AH for that item.
+  Item hover: appends one Worth block with vend + AH.
+  On login, turns off the same facts other addons were repeating.
 ]]
 
 local ADDON = ...
@@ -13,6 +14,8 @@ LootValueDB = LootValueDB or {}
 local PREFIX = "|cff2f6f8f▌|r|cff8fd0f0 Loot Value|r|cff555555 · |r"
 local GREY = "|cff9aa0a6"
 local HEAD = "|cff8fd0f0Loot Value|r"
+local WORTH = "|cff8fd0f0Worth|r"
+local CLEAN_REV = 1
 local MAX_LINES = 8
 local MIN_CHANCE = 0.5 -- hide tiny % noise
 
@@ -27,6 +30,74 @@ local function EnsureDB()
 	if db.enabled == nil then db.enabled = true end
 	if db.itemTips == nil then db.itemTips = true end
 	if db.unitTips == nil then db.unitTips = true end
+	if db.cleanRev == nil then db.cleanRev = 0 end
+end
+
+local function SetItemTree(key, value)
+	local settings = ItemTree and ItemTree.db and ItemTree.db.settings
+	if type(settings) == "table" then settings[key] = value end
+end
+
+local function ApplyTipClean()
+	EnsureDB()
+	if AllTheThings and AllTheThings.Settings and AllTheThings.Settings.SetTooltipSetting then
+		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "Locations", 2)
+		pcall(AllTheThings.Settings.SetTooltipSetting, AllTheThings.Settings, "SummarizeThings", true)
+	end
+	SetItemTree("tooltipShowUses", false)
+	SetItemTree("tooltipShowQuests", false)
+	SetItemTree("tooltipShowHint", false)
+	SetItemTree("tooltipShowProfessions", false)
+	SetItemTree("tooltipShowCrates", false)
+	SetItemTree("tooltipShowDarkmoon", false)
+	SetItemTree("showGuessSources", false)
+	SetItemTree("tooltipCompact", true)
+	SetItemTree("tooltipShowGear", true)
+	local fp = ForeverPlus and ForeverPlus.GetModule and ForeverPlus:GetModule("Tooltip")
+	if fp and type(fp.db) == "table" then
+		fp.db.vendorPrice = false
+		fp.db.stock = false
+		fp.db.stockPlaces = false
+	end
+	if Auctionator and Auctionator.Config and Auctionator.Config.Set then
+		pcall(Auctionator.Config.Set, "vendor_tooltips", false)
+		pcall(Auctionator.Config.Set, "auction_tooltips", false)
+	end
+	if Syndicator and Syndicator.Config and Syndicator.Config.Set then
+		pcall(Syndicator.Config.Set, "show_tooltips_on_shift", true)
+		pcall(Syndicator.Config.Set, "show_guild_banks_in_tooltips", false)
+	elseif type(SYNDICATOR_CONFIG) == "table" then
+		SYNDICATOR_CONFIG.show_tooltips_on_shift = true
+		SYNDICATOR_CONFIG.show_guild_banks_in_tooltips = false
+	end
+	db.cleanRev = CLEAN_REV
+end
+
+local function HideShoppingTips()
+	if GameTooltip and GameTooltip:IsShown() then return end
+	local function hide(tip)
+		if tip and tip ~= GameTooltip and tip.IsShown and tip:IsShown() then
+			tip:Hide()
+		end
+	end
+	hide(_G.ShoppingTooltip1)
+	hide(_G.ShoppingTooltip2)
+	hide(_G.ShoppingTooltip3)
+	local extra = GameTooltip and GameTooltip.shoppingTooltips
+	if type(extra) == "table" then
+		for i = 1, #extra do hide(extra[i]) end
+	end
+end
+
+local function WatchShoppingTips()
+	if not GameTooltip or GameTooltip.lvShopWatch then return end
+	GameTooltip.lvShopWatch = true
+	GameTooltip:HookScript("OnHide", function()
+		HideShoppingTips()
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, HideShoppingTips)
+		end
+	end)
 end
 
 local function Print(msg)
@@ -322,7 +393,7 @@ local function AddItemPrices(tt, itemId)
 	if not itemId then return end
 	tt:AddLine(" ")
 	tt:AddDoubleLine(
-		HEAD,
+		WORTH,
 		GREY .. Fit("vend", MONEY_W, true) .. ColGap() .. Fit("ah", MONEY_W, true) .. "|r",
 		1, 1, 1, 1, 1, 1
 	)
@@ -436,6 +507,10 @@ SlashCmdList.LOOTVALUE = function(msg)
 	elseif msg == "on" then
 		db.enabled = true
 		Print("on")
+	elseif msg == "clean" then
+		db.cleanRev = 0
+		ApplyTipClean()
+		Print("tooltip lines trimmed")
 	elseif msg == "rebuild" then
 		indexBuilt = false
 		BuildIndex()
@@ -443,7 +518,7 @@ SlashCmdList.LOOTVALUE = function(msg)
 		if byNpc then for _ in pairs(byNpc) do n = n + 1 end end
 		Print("index rebuilt · " .. n .. " NPCs")
 	else
-		Print((db.enabled and "on" or "off") .. "  ·  /lootvalue on|off|rebuild")
+		Print((db.enabled and "on" or "off") .. "  ·  /lootvalue on|off|rebuild|clean")
 	end
 end
 
@@ -456,6 +531,13 @@ boot:SetScript("OnEvent", function(_, event, name)
 	elseif event == "PLAYER_LOGIN" then
 		EnsureDB()
 		Install()
+		WatchShoppingTips()
+		if db.cleanRev ~= CLEAN_REV then
+			ApplyTipClean()
+			if C_Timer and C_Timer.After then
+				C_Timer.After(2, ApplyTipClean)
+			end
+		end
 		Print("loaded  ·  /lootvalue")
 	end
 end)
