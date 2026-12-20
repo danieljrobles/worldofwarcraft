@@ -766,6 +766,24 @@ local function FrameLeft(frame)
 	return left * frameScale / parentScale
 end
 
+local function FrameRight(frame)
+	if not frame or not frame.GetRight then return nil end
+	local ok, right = pcall(frame.GetRight, frame)
+	if not ok or IsSecret(right) or type(right) ~= "number" then return nil end
+	local frameScale = frame.GetEffectiveScale and frame:GetEffectiveScale() or 1
+	local parentScale = UIParent:GetEffectiveScale() or 1
+	if parentScale == 0 then parentScale = 1 end
+	return right * frameScale / parentScale
+end
+
+local function TipOwnerIsUI(tip)
+	if not tip or not tip.GetOwner then return false end
+	local ok, owner = pcall(tip.GetOwner, tip)
+	if not ok or not owner or IsSecret(owner) then return false end
+	if owner == UIParent or owner == WorldFrame or owner == GameTooltipDefaultContainer then return false end
+	return true
+end
+
 local function BagWindowLeft()
 	local bags = _G.ContainerFrameCombinedBags
 	if bags and bags.IsShown and bags:IsShown() then
@@ -831,8 +849,8 @@ local function LayoutTips()
 	local screenH = UIParent:GetHeight() or 600
 	local mouseOnRight = cx > screenW * 0.5
 	local floorY = BottomClearance()
-	-- Keep one anchor for the whole hover. A focus flicker was jumping the tip.
-	if main.hoverUI == nil then main.hoverUI = MouseOverUI() end
+	-- A bag button owns the tip. Mouse focus can flicker and park that tip on the bags.
+	if main.hoverUI == nil then main.hoverUI = TipOwnerIsUI(GameTooltip) or MouseOverUI() end
 
 	-- Hovered item stays beside the cursor. Equipped sits on the far side.
 	local order = {}
@@ -928,6 +946,19 @@ local function LayoutTips()
 		end
 		if left < 8 then left = 8 end
 		if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
+	end
+
+	-- Keep the pair off the hovered bag or button. Covering it drops the hover and the tip blinks.
+	local owner = GameTooltip.GetOwner and GameTooltip:GetOwner()
+	if main.hoverUI and owner and owner ~= UIParent and owner ~= WorldFrame then
+		local ownerLeft = FrameLeft(owner)
+		local ownerRight = FrameRight(owner)
+		if mouseOnRight and ownerLeft then
+			left = math.min(left, ownerLeft - cursorGap - total)
+		elseif ownerRight then
+			left = math.max(left, ownerRight + cursorGap)
+		end
+		if left < 8 then left = 8 end
 	end
 
 	local x = left
@@ -1438,14 +1469,28 @@ local function WatchTip(tip)
 		local panel = PanelFor(self)
 		panel.sig = nil
 		panel.hoverUI = nil
+		-- Hide the native tip before the frame draws. The paint runs later.
+		SetTipFace(self, 0)
 		QueuePaint(self)
 	end)
 	if hooksecurefunc then
 		hooksecurefunc(tip, "Show", function(self)
 			if self.lvSectionWatch and self:IsShown() then
+				SetTipFace(self, 0)
 				QueuePaint(self)
 			end
 		end)
+	end
+	if tip.HookScript and tip.HasScript then
+		local okScript, hasUpdate = pcall(tip.HasScript, tip, "OnUpdate")
+		if okScript and hasUpdate then
+			pcall(tip.HookScript, tip, "OnUpdate", function(self)
+				local panel = panels[self]
+				if panel and panel:IsShown() and self:IsShown() then
+					SetTipFace(self, 0)
+				end
+			end)
+		end
 	end
 	tip:HookScript("OnHide", function(self)
 		local panel = panels[self]
