@@ -624,11 +624,23 @@ local function SetTipFace(tip, alpha)
 	if tip.NineSlice and tip.NineSlice.SetAlpha then tip.NineSlice:SetAlpha(alpha) end
 	local name = tip.GetName and tip:GetName()
 	if not name then return end
-	for i = 1, 40 do
+	-- Long item tips run past line 40. Those leftover lines stay visible with no box.
+	local limit = 80
+	if tip.NumLines then
+		local ok, n = pcall(tip.NumLines, tip)
+		if ok and not IsSecret(n) and type(n) == "number" and n > limit then limit = n end
+	end
+	for i = 1, limit do
 		local left = _G[name .. "TextLeft" .. i]
 		local right = _G[name .. "TextRight" .. i]
-		if left and left.SetAlpha then left:SetAlpha(alpha) end
-		if right and right.SetAlpha then right:SetAlpha(alpha) end
+		if left then
+			if left.SetAlpha then left:SetAlpha(alpha) end
+			if alpha == 0 and left.Hide then left:Hide() elseif alpha == 1 and left.Show then left:Show() end
+		end
+		if right then
+			if right.SetAlpha then right:SetAlpha(alpha) end
+			if alpha == 0 and right.Hide then right:Hide() elseif alpha == 1 and right.Show then right:Show() end
+		end
 	end
 	if tip.GetRegions then
 		local regions = { tip:GetRegions() }
@@ -721,6 +733,24 @@ local function CursorOnMinimap()
 	return ok and over and true or false
 end
 
+local function FrameLeft(frame)
+	if not frame or not frame.GetLeft then return nil end
+	local ok, left = pcall(frame.GetLeft, frame)
+	if not ok or IsSecret(left) or type(left) ~= "number" then return nil end
+	local frameScale = frame.GetEffectiveScale and frame:GetEffectiveScale() or 1
+	local parentScale = UIParent:GetEffectiveScale() or 1
+	if parentScale == 0 then parentScale = 1 end
+	return left * frameScale / parentScale
+end
+
+local function BagWindowLeft()
+	local bags = _G.ContainerFrameCombinedBags
+	if bags and bags.IsShown and bags:IsShown() then
+		return FrameLeft(bags)
+	end
+	return nil
+end
+
 local function MouseOverUI()
 	if CursorOnMinimap() then return true end
 	local focus
@@ -775,9 +805,13 @@ local function LayoutTips()
 	local tall = 0
 	local tab = 0
 	for i = 1, #order do
-		total = total + (order[i]:GetWidth() or 360)
+		local wide = order[i]:GetWidth()
+		local high = order[i]:GetHeight()
+		if IsSecret(wide) or type(wide) ~= "number" then wide = 360 end
+		if IsSecret(high) or type(high) ~= "number" then high = 0 end
+		total = total + wide
 		if i > 1 then total = total + gap end
-		tall = math.max(tall, order[i]:GetHeight() or 0)
+		tall = math.max(tall, high)
 		if order[i].equipTab and order[i].equipTab:IsShown() then
 			tab = math.max(tab, 18)
 		end
@@ -816,6 +850,11 @@ local function LayoutTips()
 	else
 		if mouseOnRight then
 			left = cx - cursorGap - total
+			-- The bag window sits under the cursor and covers the tip's right edge.
+			local bagLeft = BagWindowLeft()
+			if bagLeft and bagLeft > 40 then
+				left = math.min(left, bagLeft - cursorGap - total)
+			end
 		else
 			left = cx + cursorGap
 		end
@@ -823,6 +862,16 @@ local function LayoutTips()
 		if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
 		top = math.min(screenH - 8 - tab, cy + 40)
 		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+	end
+	-- Keep the whole pair on screen. A tip taller than the screen stays pinned to the top.
+	if left < 8 then left = 8 end
+	if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
+	local maxTop = screenH - 8 - tab
+	if tall + tab + 16 > screenH then
+		top = maxTop
+	else
+		if top > maxTop then top = maxTop end
+		if top - tall < 8 then top = tall + 8 end
 	end
 
 	local x = left
@@ -1188,7 +1237,7 @@ local function PaintPanel(panel)
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				left:SetWidth((not row.secret and row.r ~= "") and 250 or 340)
+				left:SetWidth((not row.secret and row.r ~= "") and 280 or 400)
 				left:SetWordWrap(true)
 				left:SetJustifyH("LEFT")
 				local shown = row.l
@@ -1210,6 +1259,14 @@ local function PaintPanel(panel)
 						rowH = math.max(16, height + 3)
 					end
 				end
+				-- A wrapped line that reports one line of height draws the next row on top of it.
+				if rowH < 20 and not row.secret and left.GetStringWidth then
+					local okW, stringW = pcall(left.GetStringWidth, left)
+					local wrapW = left.GetWidth and left:GetWidth() or 280
+					if okW and not IsSecret(stringW) and type(stringW) == "number" and not IsSecret(wrapW) and type(wrapW) == "number" and wrapW > 0 and stringW > wrapW + 2 then
+						rowH = math.max(rowH, math.ceil(stringW / wrapW) * 16)
+					end
+				end
 				if not row.secret and row.r ~= "" then
 					local right = take()
 					right:ClearAllPoints()
@@ -1229,8 +1286,24 @@ local function PaintPanel(panel)
 	end
 	for i = used + 1, #panel.lines do panel.lines[i]:Hide() end
 
-	local tipW = tip.GetWidth and tip:GetWidth() or 0
+	local tipW = 0
+	if tip.GetWidth then
+		local okW, measured = pcall(tip.GetWidth, tip)
+		if okW and not IsSecret(measured) and type(measured) == "number" then tipW = measured end
+	end
 	if tipW > width then width = tipW end
+	-- Right-hand values were drawing past the panel edge.
+	local needed = 360
+	for i = 1, used do
+		local line = panel.lines[i]
+		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
+			local okS, stringW = pcall(line.GetStringWidth, line)
+			if okS and not IsSecret(stringW) and type(stringW) == "number" then
+				needed = math.max(needed, stringW + 28)
+			end
+		end
+	end
+	if needed > width then width = math.min(needed, 620) end
 	panel:SetSize(width, -y + 10)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
@@ -1267,7 +1340,7 @@ local function PanelFor(tip)
 		end
 		-- Minimap_OnUpdate puts the native name back every frame. Hide it again
 		-- while this panel is the hover the player should see.
-		if tip == GameTooltip and MinimapMouseoverData() then
+		if tip == GameTooltip or IsCompareTip(tip) then
 			SetTipFace(tip, 0)
 		end
 		QueuePaint(tip)
