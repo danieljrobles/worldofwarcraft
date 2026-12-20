@@ -599,14 +599,9 @@ local function SetTipFace(tip, alpha)
 end
 
 local function PlacePanel(panel, tip)
+	if not tip then return end
 	panel:ClearAllPoints()
-	local left, top = tip:GetLeft(), tip:GetTop()
-	if left and top then
-		local scale = (tip:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
-		panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * scale, top * scale)
-	else
-		panel:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-	end
+	panel:SetPoint("TOPLEFT", tip, "TOPLEFT", 0, 0)
 end
 
 local SPEC_ICON = {
@@ -692,6 +687,7 @@ local function PaintPanel(panel)
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
 		PlacePanel(panel, tip)
+		SeparateCompare()
 		return
 	end
 	panel.sig = sig
