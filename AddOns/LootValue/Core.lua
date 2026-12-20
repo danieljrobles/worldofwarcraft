@@ -551,12 +551,23 @@ end
 local SECTION_ORDER = { "Item", "Source", "Details", "Disenchant", "Gear", "Uses", "Owned", "Compare", "Worth", "More" }
 local panels = {}
 
+local function IsSecret(value)
+	if not issecretvalue then return false end
+	local ok, secret = pcall(issecretvalue, value)
+	return ok and secret and true or false
+end
+
 local function PlainTip(text)
-	return (tostring(text or "")
-		:gsub("|c%x%x%x%x%x%x%x%x", "")
-		:gsub("|r", "")
-		:gsub("|T.-|t", "")
-		:gsub("|A.-|a", ""))
+	if text == nil or IsSecret(text) then return "" end
+	local ok, plain = pcall(function()
+		return (tostring(text)
+			:gsub("|c%x%x%x%x%x%x%x%x", "")
+			:gsub("|r", "")
+			:gsub("|T.-|t", "")
+			:gsub("|A.-|a", ""))
+	end)
+	if not ok or type(plain) ~= "string" then return "" end
+	return plain
 end
 
 local function SectionOf(plain, current)
@@ -587,6 +598,10 @@ local function ReadTipLines(tip)
 		local r = ""
 		if right and right.IsShown and right:IsShown() and right.GetText then
 			r = right:GetText() or ""
+		end
+		if IsSecret(l) or IsSecret(r) then
+			rows.secret = true
+			return rows
 		end
 		if (l and l ~= "") or (r and r ~= "") then
 			local lr, lg, lb = 1, 1, 1
@@ -835,6 +850,11 @@ local function PaintPanel(panel)
 	-- Other addons and the minimap write their lines first. Format after that.
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
+	if rows.secret then
+		SetTipFace(tip, 1)
+		panel:Hide()
+		return
+	end
 	if #rows == 0 then return end
 	local sig = TipSignature(tip, rows)
 	if panel.sig == sig and panel:IsShown() then
@@ -998,6 +1018,8 @@ local function PaintPanel(panel)
 	if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 end
 
+local QueuePaint
+
 local function PanelFor(tip)
 	local panel = panels[tip]
 	if panel then return panel end
@@ -1015,16 +1037,17 @@ local function PanelFor(tip)
 	panel:Hide()
 	panel:SetScript("OnUpdate", function(self)
 		local tip = self.tip
-		if tip and tip:IsShown() then
-			QueuePaint(tip)
+		if not tip or not tip:IsShown() then
+			self:Hide()
+			return
 		end
+		QueuePaint(tip)
 	end)
 	panels[tip] = panel
 	return panel
 end
 
 local paintQueued = {}
-local QueuePaint
 
 QueuePaint = function(tip)
 	if not tip or paintQueued[tip] then return end
@@ -1109,17 +1132,22 @@ local function HideLeftUnitTip()
 	if not tip or not tip:IsShown() then return end
 
 	local owner = tip.GetOwner and tip:GetOwner()
-	if owner and owner ~= UIParent and owner ~= WorldFrame then
+	local worldOwner = (not owner) or owner == UIParent or owner == WorldFrame or owner == GameTooltipDefaultContainer
+	if owner and not worldOwner then
+		if owner.IsMouseOver then
+			local overOK, over = pcall(owner.IsMouseOver, owner)
+			if overOK and over then return end
+		end
 		return
 	end
 
 	local itemOK, _, itemLink = false, nil, nil
 	if tip.GetItem then itemOK, _, itemLink = pcall(tip.GetItem, tip) end
-	if itemOK and type(itemLink) == "string" and itemLink ~= "" and not Secret(itemLink) then return end
+	if itemOK and not IsSecret(itemLink) and type(itemLink) == "string" and itemLink ~= "" then return end
 
 	local ok, _, unit = false, nil, nil
 	if tip.GetUnit then ok, _, unit = pcall(tip.GetUnit, tip) end
-	if not ok or type(unit) ~= "string" or unit == "" or Secret(unit) then
+	if not ok or IsSecret(unit) or type(unit) ~= "string" or unit == "" then
 		-- Herbs and other objects have no unit. Hide when the world cursor is empty.
 		if WorldCursorGone() then HideWorldTip(tip) end
 		return
@@ -1150,6 +1178,20 @@ local function WatchUnitTipLeave()
 	if GameTooltip and GameTooltip.lvUnitLeave then return end
 	if GameTooltip then GameTooltip.lvUnitLeave = true end
 	local watch = CreateFrame("Frame")
+	pcall(watch.RegisterEvent, watch, "WORLD_CURSOR_TOOLTIP_UPDATE")
+	watch:SetScript("OnEvent", function(_, _, anchorType)
+		local none = Enum and Enum.WorldCursorAnchorType and Enum.WorldCursorAnchorType.None or 0
+		if anchorType ~= none and anchorType ~= 0 then return end
+		if CursorOnMinimap() then return end
+		local tip = GameTooltip
+		if not tip or not tip:IsShown() then return end
+		local owner = tip.GetOwner and tip:GetOwner()
+		if owner and owner ~= UIParent and owner ~= WorldFrame and owner ~= GameTooltipDefaultContainer then return end
+		local itemOK, _, itemLink = false, nil, nil
+		if tip.GetItem then itemOK, _, itemLink = pcall(tip.GetItem, tip) end
+		if itemOK and not IsSecret(itemLink) and type(itemLink) == "string" and itemLink ~= "" then return end
+		HideWorldTip(tip)
+	end)
 	watch:SetScript("OnUpdate", HideLeftUnitTip)
 end
 
