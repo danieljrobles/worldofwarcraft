@@ -611,8 +611,18 @@ local function ReadTipLines(tip)
 		elseif (l and l ~= "") or (r and r ~= "") then
 			local lr, lg, lb = 1, 1, 1
 			local rr, rg, rb = 1, 1, 1
-			if left and left.GetTextColor then lr, lg, lb = left:GetTextColor() end
-			if right and right.GetTextColor then rr, rg, rb = right:GetTextColor() end
+			if left and left.GetTextColor then
+				local okC, cr, cg, cb = pcall(left.GetTextColor, left)
+				if okC and not IsSecret(cr) and not IsSecret(cg) and not IsSecret(cb) then
+					lr, lg, lb = cr or 1, cg or 1, cb or 1
+				end
+			end
+			if right and right.GetTextColor then
+				local okC, cr, cg, cb = pcall(right.GetTextColor, right)
+				if okC and not IsSecret(cr) and not IsSecret(cg) and not IsSecret(cb) then
+					rr, rg, rb = cr or 1, cg or 1, cb or 1
+				end
+			end
 			rows[#rows + 1] = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb }
 		end
 	end
@@ -821,6 +831,8 @@ local function LayoutTips()
 	local screenH = UIParent:GetHeight() or 600
 	local mouseOnRight = cx > screenW * 0.5
 	local floorY = BottomClearance()
+	-- Keep one anchor for the whole hover. A focus flicker was jumping the tip.
+	if main.hoverUI == nil then main.hoverUI = MouseOverUI() end
 
 	-- Hovered item stays beside the cursor. Equipped sits on the far side.
 	local order = {}
@@ -852,7 +864,7 @@ local function LayoutTips()
 	if (shopOn or shop2On) and tab == 0 then tab = 18 end
 
 	-- Bags and action bars follow the cursor. World units and objects stay on the screen edge.
-	local worldHover = not MouseOverUI()
+	local worldHover = not main.hoverUI
 
 	local left
 	local top
@@ -905,6 +917,17 @@ local function LayoutTips()
 	else
 		if top > maxTop then top = maxTop end
 		if top - tall < floorY then top = tall + floorY end
+	end
+
+	-- A tip under the cursor steals the hover, then the game hides it and shows it again.
+	if cx >= left and cx <= left + total and cy <= top and cy >= top - tall then
+		if mouseOnRight then
+			left = cx - cursorGap - total
+		else
+			left = cx + cursorGap
+		end
+		if left < 8 then left = 8 end
+		if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
 	end
 
 	local x = left
@@ -1151,6 +1174,11 @@ local function PaintPanel(panel)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
 	if #rows == 0 then
+		-- One empty read while the hover is still up used to hide the panel and flash the native tip.
+		if panel:IsShown() and panel.sig then
+			SetTipFace(tip, 0)
+			return
+		end
 		SetTipFace(tip, 1)
 		panel:Hide()
 		return
@@ -1344,12 +1372,11 @@ local function PaintPanel(panel)
 	panel:SetSize(width, -y + 10)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
-	panel:SetAlpha(0)
-	panel:Show()
+	panel:SetAlpha(1)
 	SetTipFace(tip, 0)
 	SetEquipTab(panel, tip)
 	if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
-	panel:SetAlpha(1)
+	panel:Show()
 end
 
 local QueuePaint
@@ -1372,7 +1399,7 @@ local function PanelFor(tip)
 	panel:SetScript("OnUpdate", function(self)
 		local tip = self.tip
 		if not tip or not tip:IsShown() then
-			self:Hide()
+			-- OnHide waits out a rebuild. Hiding here made the tip blink.
 			return
 		end
 		-- Minimap_OnUpdate puts the native name back every frame. Hide it again
@@ -1410,6 +1437,7 @@ local function WatchTip(tip)
 	tip:HookScript("OnShow", function(self)
 		local panel = PanelFor(self)
 		panel.sig = nil
+		panel.hoverUI = nil
 		QueuePaint(self)
 	end)
 	if hooksecurefunc then
@@ -1422,13 +1450,33 @@ local function WatchTip(tip)
 	tip:HookScript("OnHide", function(self)
 		local panel = panels[self]
 		if C_Timer and C_Timer.After then
-			C_Timer.After(0.05, function()
+			local wait = IsCompareTip(self) and 0.2 or 0.05
+			C_Timer.After(wait, function()
 				if self:IsShown() then
 					if panel then panel.sig = nil end
 					QueuePaint(self)
 					return
 				end
-				if panel then panel:Hide() end
+				-- Compare tips hide for a moment while the game rebuilds them.
+				if IsCompareTip(self) and GameTooltip and GameTooltip:IsShown() then
+					C_Timer.After(0.15, function()
+						if self:IsShown() then
+							if panel then panel.sig = nil end
+							QueuePaint(self)
+							return
+						end
+						if panel then
+							panel.hoverUI = nil
+							panel:Hide()
+						end
+						SetTipFace(self, 1)
+					end)
+					return
+				end
+				if panel then
+					panel.hoverUI = nil
+					panel:Hide()
+				end
 				SetTipFace(self, 1)
 			end)
 			return
@@ -1457,10 +1505,18 @@ local function Secret(value)
 	return issecretvalue and issecretvalue(value)
 end
 
+local worldGoneSince
+local unitGoneSince
+
 local function HideWorldTip(tip)
+	worldGoneSince = nil
+	unitGoneSince = nil
 	tip:Hide()
 	local panel = panels[tip]
-	if panel then panel:Hide() end
+	if panel then
+		panel.hoverUI = nil
+		panel:Hide()
+	end
 end
 
 local function WorldCursorGone()
@@ -1470,6 +1526,19 @@ local function WorldCursorGone()
 	if data == nil then return true end
 	if type(data) ~= "table" or Secret(data.type) then return false end
 	return false
+end
+
+local function WorldHoverGone()
+	if not WorldCursorGone() then
+		worldGoneSince = nil
+		return false
+	end
+	local now = GetTime and GetTime() or 0
+	if not worldGoneSince then
+		worldGoneSince = now
+		return false
+	end
+	return (now - worldGoneSince) >= 0.12
 end
 
 -- World tips fade for a couple of seconds. Drop them as soon as the cursor leaves.
@@ -1496,7 +1565,7 @@ local function HideLeftUnitTip()
 	if tip.GetUnit then ok, _, unit = pcall(tip.GetUnit, tip) end
 	if not ok or IsSecret(unit) or type(unit) ~= "string" or unit == "" then
 		-- Herbs and other objects have no unit. Hide when the world cursor is empty.
-		if WorldCursorGone() then HideWorldTip(tip) end
+		if WorldHoverGone() then HideWorldTip(tip) end
 		return
 	end
 
@@ -1516,8 +1585,19 @@ local function HideLeftUnitTip()
 		return guid
 	end)
 	if not mouseOK or mouseGUID == false then return end
-	if type(mouseGUID) == "string" and mouseGUID == tipGUID then return end
+	if type(mouseGUID) == "string" and mouseGUID == tipGUID then
+		unitGoneSince = nil
+		return
+	end
 
+	-- A one-frame mouseover miss hid the unit tip, and the game showed it again.
+	local now = GetTime and GetTime() or 0
+	if not unitGoneSince then
+		unitGoneSince = now
+		return
+	end
+	if (now - unitGoneSince) < 0.12 then return end
+	unitGoneSince = nil
 	HideWorldTip(tip)
 end
 
@@ -1528,10 +1608,15 @@ local function WatchUnitTipLeave()
 	pcall(watch.RegisterEvent, watch, "WORLD_CURSOR_TOOLTIP_UPDATE")
 	watch:SetScript("OnEvent", function(_, _, anchorType)
 		local none = Enum and Enum.WorldCursorAnchorType and Enum.WorldCursorAnchorType.None or 0
-		if anchorType ~= none and anchorType ~= 0 then return end
+		if anchorType ~= none and anchorType ~= 0 then
+			worldGoneSince = nil
+			return
+		end
 		if CursorOnMinimap() then return end
 		local tip = GameTooltip
 		if not tip or not tip:IsShown() then return end
+		-- A single empty cursor update was hiding the tip and the game showed it again.
+		if not WorldHoverGone() then return end
 		local owner = tip.GetOwner and tip:GetOwner()
 		if owner and owner ~= UIParent and owner ~= WorldFrame and owner ~= GameTooltipDefaultContainer then return end
 		local itemOK, _, itemLink = false, nil, nil
