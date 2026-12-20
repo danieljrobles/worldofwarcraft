@@ -20,6 +20,7 @@ local MAX_LINES = 8
 local MIN_CHANCE = 0.5 -- hide tiny % noise
 
 local db
+local tipPostLast
 local byNpc -- npcId -> { { id, chance }, ... } sorted
 local indexBuilt = false
 local indexBuilding = false
@@ -467,6 +468,12 @@ local function OnUnit(tt)
 	AddUnitPrices(tt, unit)
 end
 
+local function EnsureOwnLines(tip)
+	if tip ~= GameTooltip and tip ~= ItemRefTooltip then return end
+	OnItem(tip)
+	if tip == GameTooltip then OnUnit(tip) end
+end
+
 local function HookTooltip(tt)
 	if not tt or tt.lvHooked then return end
 	tt.lvHooked = true
@@ -488,13 +495,23 @@ local function Install()
 	EnsureDB()
 	HookTooltip(GameTooltip)
 	HookTooltip(ItemRefTooltip)
-	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+	-- Register after the other addons so our lines are added last.
+	local function RegisterLast()
+		if tipPostLast then return end
+		if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType) then return end
+		tipPostLast = true
 		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt)
 			if tt == GameTooltip or tt == ItemRefTooltip then OnItem(tt) end
 		end)
 		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tt)
 			if tt == GameTooltip then OnUnit(tt) end
 		end)
+	end
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, RegisterLast)
+		C_Timer.After(1, RegisterLast)
+	else
+		RegisterLast()
 	end
 	-- Questie drop tables may finish loading after us.
 	if C_Timer and C_Timer.After then
@@ -800,10 +817,13 @@ local function CursorOnMinimap()
 	return ok and over and true or false
 end
 
--- Forever rewrites GameTooltip every frame for minimap blips. Leave that text alone.
-local function ReleaseMinimapTip(panel, tip)
-	if tip then SetTipFace(tip, 1) end
-	if panel then panel:Hide() end
+local function TipSignature(tip, rows)
+	local parts = { tostring(#rows), tostring(ItemIdFromTooltip(tip) or "") }
+	for i = 1, #rows do
+		parts[#parts + 1] = rows[i].l or ""
+		parts[#parts + 1] = rows[i].r or ""
+	end
+	return table.concat(parts, "\n")
 end
 
 local function PaintPanel(panel)
@@ -812,13 +832,11 @@ local function PaintPanel(panel)
 		panel:Hide()
 		return
 	end
-	if tip == GameTooltip and CursorOnMinimap() then
-		ReleaseMinimapTip(panel, tip)
-		return
-	end
+	-- Other addons and the minimap write their lines first. Format after that.
+	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
 	if #rows == 0 then return end
-	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(ItemIdFromTooltip(tip))
+	local sig = TipSignature(tip, rows)
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
 		SetEquipTab(panel, tip)
@@ -997,20 +1015,31 @@ local function PanelFor(tip)
 	panel:Hide()
 	panel:SetScript("OnUpdate", function(self)
 		local tip = self.tip
-		if tip == GameTooltip and CursorOnMinimap() then
-			ReleaseMinimapTip(self, tip)
-			return
-		end
 		if tip and tip:IsShown() then
-			SetTipFace(tip, 0)
+			QueuePaint(tip)
 		end
-		self.wait = (self.wait or 0) + 1
-		if self.wait < 3 then return end
-		self.wait = 0
-		PaintPanel(self)
 	end)
 	panels[tip] = panel
 	return panel
+end
+
+local paintQueued = {}
+local QueuePaint
+
+QueuePaint = function(tip)
+	if not tip or paintQueued[tip] then return end
+	paintQueued[tip] = true
+	local function run()
+		paintQueued[tip] = nil
+		if not tip:IsShown() then return end
+		local panel = panels[tip] or PanelFor(tip)
+		PaintPanel(panel)
+	end
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, run)
+	else
+		run()
+	end
 end
 
 local function WatchTip(tip)
@@ -1019,24 +1048,12 @@ local function WatchTip(tip)
 	tip:HookScript("OnShow", function(self)
 		local panel = PanelFor(self)
 		panel.sig = nil
-		panel:Show()
-		PaintPanel(panel)
+		QueuePaint(self)
 	end)
 	if hooksecurefunc then
 		hooksecurefunc(tip, "Show", function(self)
 			if self.lvSectionWatch and self:IsShown() then
-				if self == GameTooltip and CursorOnMinimap() then
-					SetTipFace(self, 1)
-					return
-				end
-				SetTipFace(self, 0)
-				if C_Timer and C_Timer.After then
-					C_Timer.After(0, function()
-						if self:IsShown() and not (self == GameTooltip and CursorOnMinimap()) then
-							SetTipFace(self, 0)
-						end
-					end)
-				end
+				QueuePaint(self)
 			end
 		end)
 	end
@@ -1045,16 +1062,8 @@ local function WatchTip(tip)
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0.05, function()
 				if self:IsShown() then
-					if self == GameTooltip and CursorOnMinimap() then
-						ReleaseMinimapTip(panel, self)
-						return
-					end
-					if panel then
-						panel.sig = nil
-						panel:Show()
-						PaintPanel(panel)
-					end
-					SetTipFace(self, 0)
+					if panel then panel.sig = nil end
+					QueuePaint(self)
 					return
 				end
 				if panel then panel:Hide() end
@@ -1078,13 +1087,43 @@ local function Secret(value)
 	return issecretvalue and issecretvalue(value)
 end
 
--- World unit tips fade for a couple of seconds. Drop them as soon as the cursor leaves the unit.
+local function HideWorldTip(tip)
+	tip:Hide()
+	local panel = panels[tip]
+	if panel then panel:Hide() end
+end
+
+local function WorldCursorGone()
+	if not (C_TooltipInfo and C_TooltipInfo.GetWorldCursor) then return false end
+	local ok, data = pcall(C_TooltipInfo.GetWorldCursor)
+	if not ok then return false end
+	if data == nil then return true end
+	if type(data) ~= "table" or Secret(data.type) then return false end
+	return false
+end
+
+-- World tips fade for a couple of seconds. Drop them as soon as the cursor leaves.
 local function HideLeftUnitTip()
 	local tip = GameTooltip
 	if CursorOnMinimap() then return end
-	if not tip or not tip:IsShown() or not tip.GetUnit then return end
-	local ok, _, unit = pcall(tip.GetUnit, tip)
-	if not ok or type(unit) ~= "string" or unit == "" or Secret(unit) then return end
+	if not tip or not tip:IsShown() then return end
+
+	local owner = tip.GetOwner and tip:GetOwner()
+	if owner and owner ~= UIParent and owner ~= WorldFrame then
+		return
+	end
+
+	local itemOK, _, itemLink = false, nil, nil
+	if tip.GetItem then itemOK, _, itemLink = pcall(tip.GetItem, tip) end
+	if itemOK and type(itemLink) == "string" and itemLink ~= "" and not Secret(itemLink) then return end
+
+	local ok, _, unit = false, nil, nil
+	if tip.GetUnit then ok, _, unit = pcall(tip.GetUnit, tip) end
+	if not ok or type(unit) ~= "string" or unit == "" or Secret(unit) then
+		-- Herbs and other objects have no unit. Hide when the world cursor is empty.
+		if WorldCursorGone() then HideWorldTip(tip) end
+		return
+	end
 
 	local owner = tip.GetOwner and tip:GetOwner()
 	if owner and owner ~= UIParent and owner ~= WorldFrame and owner.IsMouseOver then
@@ -1104,9 +1143,7 @@ local function HideLeftUnitTip()
 	if not mouseOK or mouseGUID == false then return end
 	if type(mouseGUID) == "string" and mouseGUID == tipGUID then return end
 
-	tip:Hide()
-	local panel = panels[tip]
-	if panel then panel:Hide() end
+	HideWorldTip(tip)
 end
 
 local function WatchUnitTipLeave()
