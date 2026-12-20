@@ -596,6 +596,67 @@ local function SetTipFace(tip, alpha)
 			if regions[i] and regions[i].SetAlpha then regions[i]:SetAlpha(alpha) end
 		end
 	end
+	-- The Equipped tab is a child frame, so hiding regions leaves it behind.
+	if tip.CompareHeader and tip.CompareHeader.SetAlpha then
+		tip.CompareHeader:SetAlpha(alpha)
+	end
+end
+
+local function IsCompareTip(tip)
+	return tip == _G.ShoppingTooltip1 or tip == _G.ShoppingTooltip2
+		or tip == _G.ItemRefShoppingTooltip1 or tip == _G.ItemRefShoppingTooltip2
+end
+
+local function CompareHeaderText(tip)
+	local header = tip and tip.CompareHeader
+	if header then
+		if header.Text and header.Text.GetText then
+			local text = header.Text:GetText()
+			if text and text ~= "" then return text end
+		end
+		if header.GetRegions then
+			local regions = { header:GetRegions() }
+			for i = 1, #regions do
+				if regions[i] and regions[i].GetText then
+					local text = regions[i]:GetText()
+					if text and text ~= "" then return text end
+				end
+			end
+		end
+	end
+	return EQUIPPED or "Equipped"
+end
+
+local function SetEquipTab(panel, tip)
+	if not IsCompareTip(tip) then
+		if panel.equipTab then panel.equipTab:Hide() end
+		return
+	end
+	local tab = panel.equipTab
+	if not tab then
+		tab = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+		tab:SetBackdrop({
+			bgFile = "Interface\\Buttons\\WHITE8X8",
+			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+			edgeSize = 12,
+			insets = { left = 3, right = 3, top = 3, bottom = 3 },
+		})
+		tab:SetBackdropColor(0.05, 0.05, 0.07, 0.96)
+		tab:SetBackdropBorderColor(0.55, 0.52, 0.45, 1)
+		tab:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 10, -4)
+		tab:EnableMouse(false)
+		local label = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		label:SetPoint("CENTER", tab, "CENTER", 0, 1)
+		tab.text = label
+		panel.equipTab = tab
+	end
+	tab.text:SetText(CompareHeaderText(tip))
+	local width = 72
+	if tab.text.GetStringWidth then
+		width = math.max(72, (tab.text:GetStringWidth() or 56) + 18)
+	end
+	tab:SetSize(width, 20)
+	tab:Show()
 end
 
 local function PlacePanel(panel, tip)
@@ -615,44 +676,59 @@ local function LayoutTips()
 	local shop = panels[_G.ShoppingTooltip1]
 	local shop2 = panels[_G.ShoppingTooltip2]
 	local gap = 8
-	local mainW = main:GetWidth() or 360
-	local shopW = (shop and shop:IsShown() and shop:GetWidth()) or 0
-	local shop2W = (shop2 and shop2:IsShown() and shop2:GetWidth()) or 0
-	local total = mainW
-	if shopW > 0 then total = total + gap + shopW end
-	if shop2W > 0 then total = total + gap + shop2W end
+	local cursorGap = 28
+	local shopOn = shop and shop:IsShown()
+	local shop2On = shop2 and shop2:IsShown()
 
 	local scale = UIParent:GetEffectiveScale() or 1
 	local cx, cy = GetCursorPosition()
 	cx, cy = (cx or 0) / scale, (cy or 0) / scale
 	local screenW = UIParent:GetWidth() or 800
 	local screenH = UIParent:GetHeight() or 600
-	local left
-	if cx > screenW * 0.5 then
-		left = cx - total - 28
+	local mouseOnRight = cx > screenW * 0.5
+
+	-- Hovered item stays beside the cursor. Equipped sits on the far side.
+	local order = {}
+	if mouseOnRight then
+		if shopOn then order[#order + 1] = shop end
+		if shop2On then order[#order + 1] = shop2 end
+		order[#order + 1] = main
 	else
-		left = cx + 28
+		order[#order + 1] = main
+		if shopOn then order[#order + 1] = shop end
+		if shop2On then order[#order + 1] = shop2 end
+	end
+
+	local total = 0
+	local tall = 0
+	local tab = 0
+	for i = 1, #order do
+		total = total + (order[i]:GetWidth() or 360)
+		if i > 1 then total = total + gap end
+		tall = math.max(tall, order[i]:GetHeight() or 0)
+		if order[i].equipTab and order[i].equipTab:IsShown() then
+			tab = math.max(tab, 18)
+		end
+	end
+	if (shopOn or shop2On) and tab == 0 then tab = 18 end
+
+	local left
+	if mouseOnRight then
+		left = cx - cursorGap - total
+	else
+		left = cx + cursorGap
 	end
 	if left < 8 then left = 8 end
 	if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
 
-	local tall = main:GetHeight() or 0
-	if shopW > 0 then tall = math.max(tall, shop:GetHeight() or 0) end
-	if shop2W > 0 then tall = math.max(tall, shop2:GetHeight() or 0) end
-	local top = math.min(screenH - 8, cy + 40)
-	if top - tall < 8 then top = math.min(screenH - 8, tall + 8) end
+	local top = math.min(screenH - 8 - tab, cy + 40)
+	if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
 
-	main:ClearAllPoints()
-	main:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
-	local x = left + mainW + gap
-	if shopW > 0 then
-		shop:ClearAllPoints()
-		shop:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
-		x = x + shopW + gap
-	end
-	if shop2W > 0 then
-		shop2:ClearAllPoints()
-		shop2:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
+	local x = left
+	for i = 1, #order do
+		order[i]:ClearAllPoints()
+		order[i]:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x, top)
+		x = x + (order[i]:GetWidth() or 360) + gap
 	end
 end
 
@@ -725,6 +801,7 @@ local function PaintPanel(panel)
 	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(ItemIdFromTooltip(tip))
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
+		SetEquipTab(panel, tip)
 		if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 		return
 	end
@@ -879,6 +956,7 @@ local function PaintPanel(panel)
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
 	panel:Show()
 	SetTipFace(tip, 0)
+	SetEquipTab(panel, tip)
 	if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 end
 
