@@ -640,6 +640,9 @@ local function SetTipFace(tip, alpha)
 	if tip.CompareHeader and tip.CompareHeader.SetAlpha then
 		tip.CompareHeader:SetAlpha(alpha)
 	end
+	-- Unit health is a child bar. Hiding the text leaves that green bar behind.
+	local bar = tip.StatusBar or (name and _G[name .. "StatusBar"])
+	if bar and bar.SetAlpha then bar:SetAlpha(alpha) end
 end
 
 local function IsCompareTip(tip)
@@ -884,12 +887,17 @@ local function PaintPanel(panel)
 	-- Other addons and the minimap write their lines first. Format after that.
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
-	if #rows == 0 then return end
+	if #rows == 0 then
+		SetTipFace(tip, 1)
+		panel:Hide()
+		return
+	end
 	local sig = TipSignature(tip, rows)
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
 		SetEquipTab(panel, tip)
 		if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
+		panel:SetAlpha(1)
 		return
 	end
 	panel.sig = sig
