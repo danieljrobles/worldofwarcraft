@@ -678,7 +678,6 @@ local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
 		panel:Hide()
-		SetTipFace(tip, 1)
 		return
 	end
 	local rows = ReadTipLines(tip)
@@ -887,11 +886,32 @@ local function WatchTip(tip)
 		hooksecurefunc(tip, "Show", function(self)
 			if self.lvSectionWatch and self:IsShown() then
 				SetTipFace(self, 0)
+				if C_Timer and C_Timer.After then
+					C_Timer.After(0, function()
+						if self:IsShown() then SetTipFace(self, 0) end
+					end)
+				end
 			end
 		end)
 	end
 	tip:HookScript("OnHide", function(self)
 		local panel = panels[self]
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0.05, function()
+				if self:IsShown() then
+					if panel then
+						panel.sig = nil
+						panel:Show()
+						PaintPanel(panel)
+					end
+					SetTipFace(self, 0)
+					return
+				end
+				if panel then panel:Hide() end
+				SetTipFace(self, 1)
+			end)
+			return
+		end
 		if panel then panel:Hide() end
 		SetTipFace(self, 1)
 	end)
