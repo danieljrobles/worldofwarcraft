@@ -577,7 +577,7 @@ local function SectionOf(plain, current)
 	if text:find("GearQuest", 1, true) or text:find("Rank #", 1, true) then return "Gear" end
 	if text:find("Disenchant", 1, true) or text:find("DE value", 1, true) then return "Disenchant" end
 	if text:find("ItemTree", 1, true) or text:find("Hold Ctrl", 1, true) then return "Uses" end
-	if text:find("ATT", 1, true) then return "Source" end
+	if text == "Source" or text:find("ATT", 1, true) then return "Source" end
 	if text:find("Item ID", 1, true) or text:find("Added With Patch", 1, true) then return "Details" end
 	if text:find("Inventory", 1, true) or text:find("Total:", 1, true) then return "Owned" end
 	if text:find("If you replace", 1, true) then return "Compare" end
@@ -634,6 +634,13 @@ local function SetTipFace(tip, alpha)
 		local regions = { tip:GetRegions() }
 		for i = 1, #regions do
 			if regions[i] and regions[i].SetAlpha then regions[i]:SetAlpha(alpha) end
+		end
+	end
+	-- Minimap hover rebuilds the tooltip every frame. Child widgets come back with it.
+	if tip.GetChildren then
+		local kids = { tip:GetChildren() }
+		for i = 1, #kids do
+			if kids[i] and kids[i].SetAlpha then kids[i]:SetAlpha(alpha) end
 		end
 	end
 	-- The Equipped tab is a child frame, so hiding regions leaves it behind.
@@ -897,6 +904,160 @@ local function TipSignature(tip, rows)
 	return table.concat(parts, "\n")
 end
 
+local function PublicText(value)
+	if value == nil or IsSecret(value) or type(value) ~= "string" or value == "" then return nil end
+	return value
+end
+
+local function PublicNumber(value)
+	if value == nil or IsSecret(value) or type(value) ~= "number" then return nil end
+	return value
+end
+
+local function MinimapMouseoverData()
+	if not CursorOnMinimap() then return nil end
+	if not (C_TooltipInfo and C_TooltipInfo.GetMinimapMouseover) then return nil end
+	local ok, data = pcall(C_TooltipInfo.GetMinimapMouseover)
+	if not ok or type(data) ~= "table" or IsSecret(data) then return nil end
+	return data
+end
+
+local function ItemIdFromName(name)
+	name = PublicText(name)
+	if not name then return nil end
+	name = name:match("^[^\r\n]+") or name
+	local link
+	if GetItemInfo then
+		local ok, _, itemLink = pcall(GetItemInfo, name)
+		if ok then link = PublicText(itemLink) end
+	end
+	if not link and C_Item and C_Item.GetItemInfo then
+		local ok, _, itemLink = pcall(C_Item.GetItemInfo, name)
+		if ok then link = PublicText(itemLink) end
+	end
+	return link and tonumber(link:match("item:(%d+)")) or nil
+end
+
+local function ItemIdFromObject(objectId)
+	objectId = PublicNumber(objectId)
+	local data = ForeverDrops and ForeverDrops.Data
+	if not objectId or not data or not data.DropsOf then return nil end
+	local ok, drops = pcall(data.DropsOf, "G:" .. objectId)
+	if not ok or type(drops) ~= "table" or not drops[1] then return nil end
+	return PublicNumber(drops[1].id) or tonumber(drops[1].id)
+end
+
+local function MinimapItemId(data, rows)
+	local name = rows[1] and rows[1].l
+	local fromName = ItemIdFromName(name)
+	if fromName then return fromName end
+	if type(data) ~= "table" then return nil end
+	local guid = PublicText(data.guid)
+	if guid then
+		local objectId = tonumber(guid:match("GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+		local fromObject = ItemIdFromObject(objectId)
+		if fromObject then return fromObject end
+	end
+	local id = PublicNumber(data.id)
+	if not id then return nil end
+	local itemName
+	if GetItemInfo then
+		local ok, found = pcall(GetItemInfo, id)
+		if ok then itemName = PublicText(found) end
+	end
+	local node = ItemIdFromObject(id)
+	if itemName and not node then return id end
+	if node and not itemName then return node end
+	return nil
+end
+
+local function AddRow(rows, left, right, lr, lg, lb)
+	rows[#rows + 1] = {
+		l = left or "",
+		r = right or "",
+		lr = lr or 1, lg = lg or 1, lb = lb or 1,
+		rr = 1, rg = 1, rb = 1,
+	}
+end
+
+local function AppendItemFacts(rows, itemId)
+	itemId = tonumber(itemId)
+	if not itemId then return rows end
+	if C_Item and C_Item.RequestLoadItemDataByID then
+		pcall(C_Item.RequestLoadItemDataByID, itemId)
+	end
+	local info
+	if C_TooltipInfo and C_TooltipInfo.GetItemByID then
+		local ok, data = pcall(C_TooltipInfo.GetItemByID, itemId)
+		if ok and type(data) == "table" and not IsSecret(data) then info = data end
+	end
+	if info and type(info.lines) == "table" and not IsSecret(info.lines) then
+		for i = 1, #info.lines do
+			local line = info.lines[i]
+			if type(line) == "table" and not IsSecret(line) then
+				local lineType = PublicNumber(line.type)
+				if not (i == 1 or lineType == 22) then
+					local left = line.leftText
+					local right = line.rightText
+					if IsSecret(left) or IsSecret(right) then
+						rows.secret = true
+						rows[#rows + 1] = { l = left or "", r = IsSecret(right) and "" or (right or ""), lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true }
+					elseif (PublicText(left) or PublicText(right)) then
+						local lr, lg, lb = 1, 1, 1
+						if type(line.leftColor) == "table" and not IsSecret(line.leftColor) then
+							lr = PublicNumber(line.leftColor.r) or 1
+							lg = PublicNumber(line.leftColor.g) or 1
+							lb = PublicNumber(line.leftColor.b) or 1
+						end
+						AddRow(rows, left or "", right or "", lr, lg, lb)
+					end
+				end
+			end
+		end
+	end
+	local count = 0
+	if GetItemCount then
+		local ok, n = pcall(GetItemCount, itemId, true)
+		if ok then count = PublicNumber(n) or 0 end
+	end
+	AddRow(rows, "Total: " .. count, "", 0.8, 0.8, 0.8)
+	local drops = ForeverDrops and ForeverDrops.Data and ForeverDrops.Data.SourcesForItem
+	if drops then
+		local ok, sources = pcall(drops, itemId)
+		if ok and type(sources) == "table" and #sources > 0 then
+			AddRow(rows, "Source", "", 1, 0.82, 0)
+			local n = math.min(#sources, 5)
+			for i = 1, n do
+				local s = sources[i]
+				local label = ForeverDrops.Data.SourceName and ForeverDrops.Data.SourceName(s.key, s.rec) or s.key
+				if PublicText(label) then
+					local chance = math.floor((tonumber(s.chance) or 0) * 1000 + 0.5) / 10
+					AddRow(rows, label, string.format("%.1f%%", chance), 1, 1, 1)
+				end
+			end
+		end
+	end
+	AddRow(rows, "Worth", "", 0.56, 0.82, 0.94)
+	AddRow(rows, "Vendor", MoneyCol(VendorCopper(itemId)), 0.84, 0.83, 0.79)
+	AddRow(rows, "Auction", MoneyCol(AuctionCopper(itemId)), 0.84, 0.83, 0.79)
+	return rows
+end
+
+local function EnrichMinimapRows(rows)
+	local data = MinimapMouseoverData()
+	if not data then return rows end
+	if #rows == 0 and type(data.lines) == "table" and not IsSecret(data.lines) and data.lines[1] then
+		local left = data.lines[1].leftText
+		if left ~= nil then
+			rows[1] = { l = left, r = "", lr = 1, lg = 0.82, lb = 0, rr = 1, rg = 1, rb = 1, secret = IsSecret(left) or nil }
+			if rows[1].secret then rows.secret = true end
+		end
+	end
+	local itemId = MinimapItemId(data, rows)
+	if itemId then AppendItemFacts(rows, itemId) end
+	return rows
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -906,6 +1067,7 @@ local function PaintPanel(panel)
 	-- Other addons and the minimap write their lines first. Format after that.
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
+	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
 	if #rows == 0 then
 		SetTipFace(tip, 1)
 		panel:Hide()
@@ -1019,8 +1181,9 @@ local function PaintPanel(panel)
 				local plainRow = row.secret and "" or PlainTip(row.l)
 				if not row.secret and key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
 					-- The rank table already names the section.
-				elseif key == "Source" and plainRow:find("Forever Drops", 1, true) then
-					-- Chance table replaces the Forever Drops header.
+				elseif (key == "Source" and (plainRow == "Source" or plainRow:find("Forever Drops", 1, true)))
+					or (key == "Worth" and plainRow == "Worth") then
+					-- The section header already names this block.
 				else
 				local left = take()
 				left:ClearAllPoints()
@@ -1102,6 +1265,11 @@ local function PanelFor(tip)
 			self:Hide()
 			return
 		end
+		-- Minimap_OnUpdate puts the native name back every frame. Hide it again
+		-- while this panel is the hover the player should see.
+		if tip == GameTooltip and MinimapMouseoverData() then
+			SetTipFace(tip, 0)
+		end
 		QueuePaint(tip)
 	end)
 	panels[tip] = panel
@@ -1165,6 +1333,14 @@ local function WatchSectionTips()
 	WatchTip(ItemRefTooltip)
 	WatchTip(_G.ShoppingTooltip1)
 	WatchTip(_G.ShoppingTooltip2)
+	if hooksecurefunc and Minimap_OnUpdate then
+		hooksecurefunc("Minimap_OnUpdate", function()
+			local panel = panels[GameTooltip]
+			if panel and panel:IsShown() and MinimapMouseoverData() then
+				SetTipFace(GameTooltip, 0)
+			end
+		end)
+	end
 end
 
 local function Secret(value)
