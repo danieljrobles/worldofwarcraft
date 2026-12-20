@@ -783,9 +783,28 @@ local function LayoutTips()
 	local left
 	local top
 	if worldHover then
-		-- World units and objects stay off the fight, on the left edge.
-		left = 24
-		top = screenH - 160 - tab
+		-- Follow the Edit Mode tooltip anchor. The user placed that on the right.
+		local anchorRight, anchorTop
+		local container = GameTooltipDefaultContainer
+		if container and container.GetRight and container.GetTop then
+			local okR, right = pcall(container.GetRight, container)
+			local okT, topEdge = pcall(container.GetTop, container)
+			if okR and okT and not IsSecret(right) and not IsSecret(topEdge) and type(right) == "number" and type(topEdge) == "number" then
+				local containerScale = container.GetEffectiveScale and container:GetEffectiveScale() or 1
+				local parentScale = UIParent:GetEffectiveScale() or 1
+				if parentScale == 0 then parentScale = 1 end
+				anchorRight = right * containerScale / parentScale
+				anchorTop = topEdge * containerScale / parentScale
+			end
+		end
+		if not anchorRight then
+			anchorRight = screenW - 24
+			anchorTop = screenH - 160
+		end
+		left = anchorRight - total
+		top = anchorTop - tab
+		if left < 8 then left = 8 end
+		if top > screenH - 8 then top = screenH - 8 end
 		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
 	else
 		if mouseOnRight then
