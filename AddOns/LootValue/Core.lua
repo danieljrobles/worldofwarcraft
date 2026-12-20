@@ -438,7 +438,11 @@ local function AddUnitPrices(tt, unit)
 	if #drops > MAX_LINES then
 		tt:AddLine(GREY .. "+" .. (#drops - MAX_LINES) .. " more drops|r")
 	end
-	tt:Show()
+	-- Show() cancels the world fade and leaves the unit tip up after the cursor moves off.
+	local mouseOK, same = pcall(function()
+		return UnitExists("mouseover") and UnitGUID("mouseover") == UnitGUID(unit)
+	end)
+	if mouseOK and same then tt:Show() end
 end
 
 local function ItemIdFromTooltip(tt)
@@ -1040,6 +1044,47 @@ local function WatchSectionTips()
 	WatchTip(_G.ShoppingTooltip2)
 end
 
+local function Secret(value)
+	return issecretvalue and issecretvalue(value)
+end
+
+-- World unit tips fade for a couple of seconds. Drop them as soon as the cursor leaves the unit.
+local function HideLeftUnitTip()
+	local tip = GameTooltip
+	if not tip or not tip:IsShown() or not tip.GetUnit then return end
+	local ok, _, unit = pcall(tip.GetUnit, tip)
+	if not ok or type(unit) ~= "string" or unit == "" or Secret(unit) then return end
+
+	local owner = tip.GetOwner and tip:GetOwner()
+	if owner and owner ~= UIParent and owner ~= WorldFrame and owner.IsMouseOver then
+		local overOK, over = pcall(owner.IsMouseOver, owner)
+		if overOK and over then return end
+	end
+
+	local guidOK, tipGUID = pcall(UnitGUID, unit)
+	if not guidOK or type(tipGUID) ~= "string" or Secret(tipGUID) then return end
+
+	local mouseOK, mouseGUID = pcall(function()
+		if not UnitExists("mouseover") then return nil end
+		local guid = UnitGUID("mouseover")
+		if Secret(guid) then return false end
+		return guid
+	end)
+	if not mouseOK or mouseGUID == false then return end
+	if type(mouseGUID) == "string" and mouseGUID == tipGUID then return end
+
+	tip:Hide()
+	local panel = panels[tip]
+	if panel then panel:Hide() end
+end
+
+local function WatchUnitTipLeave()
+	if GameTooltip and GameTooltip.lvUnitLeave then return end
+	if GameTooltip then GameTooltip.lvUnitLeave = true end
+	local watch = CreateFrame("Frame")
+	watch:SetScript("OnUpdate", HideLeftUnitTip)
+end
+
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("ADDON_LOADED")
 boot:RegisterEvent("PLAYER_LOGIN")
@@ -1051,6 +1096,7 @@ boot:SetScript("OnEvent", function(_, event, name)
 		Install()
 		WatchShoppingTips()
 		WatchSectionTips()
+		WatchUnitTipLeave()
 		if db.cleanRev ~= CLEAN_REV then
 			ApplyTipClean()
 			if C_Timer and C_Timer.After then
