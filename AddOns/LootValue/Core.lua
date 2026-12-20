@@ -609,6 +609,76 @@ local function PlacePanel(panel, tip)
 	end
 end
 
+local SPEC_ICON = {
+	Frost = "Interface\\Icons\\Spell_Frost_FrostBolt02",
+	Fire = "Interface\\Icons\\Spell_Fire_FireBolt02",
+	Arcane = "Interface\\Icons\\Spell_Holy_ArcaneIntellect",
+	Arms = "Interface\\Icons\\Ability_Warrior_SavageBlow",
+	Fury = "Interface\\Icons\\Ability_Warrior_InnerRage",
+	Protection = "Interface\\Icons\\Ability_Warrior_DefensiveStance",
+	Holy = "Interface\\Icons\\Spell_Holy_HolyBolt",
+	Retribution = "Interface\\Icons\\Spell_Holy_AuraOfLight",
+	Combat = "Interface\\Icons\\Ability_BackStab",
+	Assassination = "Interface\\Icons\\Ability_Rogue_Eviscerate",
+	Subtlety = "Interface\\Icons\\Ability_Stealth",
+	Beast = "Interface\\Icons\\Ability_Hunter_BeastTaming",
+	Marksmanship = "Interface\\Icons\\Ability_Hunter_AimedShot",
+	Survival = "Interface\\Icons\\Ability_Hunter_SwiftStrike",
+}
+
+local function SpecMark(spec)
+	local icon = spec and SPEC_ICON[spec]
+	if not icon then return "" end
+	return "|T" .. icon .. ":14|t "
+end
+
+local function GearVerdict(rows)
+	local yours, rank, skip
+	for i = 1, #rows do
+		local plain = PlainTip(rows[i].l)
+		if plain:find("not scoring", 1, true) or plain:find("Not for your class", 1, true) then
+			skip = plain
+		end
+		if plain:find("your selected spec", 1, true) then
+			yours = plain:match("^(%S+)")
+			rank = tonumber(plain:match("Rank #(%d+)"))
+		end
+	end
+	if skip then return "Skip. " .. skip end
+	if rank and rank <= 5 then return "Look at this. Rank #" .. rank .. " for " .. (yours or "your spec") .. "." end
+	if rank then return "Low priority. Rank #" .. rank .. " for " .. (yours or "your spec") .. "." end
+	return "No rank for your spec on this item."
+end
+
+local function DropRows(tip)
+	local id = ItemIdFromTooltip(tip)
+	local data = ForeverDrops and ForeverDrops.Data
+	if not id or not data or not data.SourcesForItem then return nil end
+	local ok, sources = pcall(data.SourcesForItem, id)
+	if not ok or type(sources) ~= "table" or #sources == 0 then return nil end
+	local out = {}
+	local n = math.min(#sources, 5)
+	for i = 1, n do
+		local s = sources[i]
+		local name = data.SourceName and data.SourceName(s.key, s.rec) or s.key
+		local chance = math.floor((tonumber(s.chance) or 0) * 1000 + 0.5) / 10
+		out[#out + 1] = { name = name, chance = chance, samples = s.samples or 0 }
+	end
+	return out
+end
+
+local function SeparateCompare()
+	local main = panels[GameTooltip]
+	local shop = panels[_G.ShoppingTooltip1]
+	if not main or not shop or not main:IsShown() or not shop:IsShown() then return end
+	local al, ar, at, ab = main:GetLeft(), main:GetRight(), main:GetTop(), main:GetBottom()
+	local bl, br, bt, bb = shop:GetLeft(), shop:GetRight(), shop:GetTop(), shop:GetBottom()
+	if not al or not bl then return end
+	if ar + 4 < bl or br + 4 < al or at < bb or bt < ab then return end
+	shop:ClearAllPoints()
+	shop:SetPoint("TOPLEFT", main, "TOPRIGHT", 8, 0)
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -618,7 +688,7 @@ local function PaintPanel(panel)
 	end
 	local rows = ReadTipLines(tip)
 	if #rows == 0 then return end
-	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l)
+	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(ItemIdFromTooltip(tip))
 	if panel.sig == sig and panel:IsShown() then
 		SetTipFace(tip, 0)
 		PlacePanel(panel, tip)
@@ -640,7 +710,7 @@ local function PaintPanel(panel)
 	panel.lines = panel.lines or {}
 	local used = 0
 	local y = -8
-	local width = 280
+	local width = 360
 	local function take()
 		used = used + 1
 		local line = panel.lines[used]
@@ -658,23 +728,92 @@ local function PaintPanel(panel)
 		local list = buckets[key]
 		if list and #list > 0 then
 			if key ~= "Item" then
-				y = y - 8
+				y = y - 10
 				local head = take()
 				head:ClearAllPoints()
 				head:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				head:SetText(key)
+				head:SetText(key == "Gear" and "Rank" or key)
 				head:SetTextColor(1, 0.82, 0)
+				y = y - 16
+			end
+			if key == "Gear" then
+				local verdict = take()
+				verdict:ClearAllPoints()
+				verdict:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+				verdict:SetWidth(340)
+				verdict:SetWordWrap(true)
+				verdict:SetText(GearVerdict(list))
+				verdict:SetTextColor(1, 0.92, 0.55)
+				y = y - 28
+				local cols = take()
+				cols:ClearAllPoints()
+				cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+				cols:SetText("Spec                         Rank    Meaning")
+				cols:SetTextColor(0.7, 0.68, 0.62)
+				y = y - 16
+			elseif key == "Source" then
+				local drops = DropRows(tip)
+				if drops then
+					local cols = take()
+					cols:ClearAllPoints()
+					cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+					cols:SetText("Where                         Chance    Loots")
+					cols:SetTextColor(0.7, 0.68, 0.62)
+					y = y - 16
+					for d = 1, #drops do
+						local line = take()
+						line:ClearAllPoints()
+						line:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+						line:SetText(drops[d].name)
+						line:SetTextColor(1, 1, 1)
+						local chance = take()
+						chance:ClearAllPoints()
+						chance:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -70, y)
+						chance:SetJustifyH("RIGHT")
+						chance:SetText(string.format("%.1f%%", drops[d].chance))
+						chance:SetTextColor(1, 0.82, 0)
+						local loots = take()
+						loots:ClearAllPoints()
+						loots:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
+						loots:SetJustifyH("RIGHT")
+						loots:SetText(tostring(drops[d].samples))
+						loots:SetTextColor(0.75, 0.75, 0.75)
+						y = y - 16
+					end
+				end
+			elseif key == "Disenchant" or key == "Worth" then
+				local cols = take()
+				cols:ClearAllPoints()
+				cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
+				cols:SetText(key == "Worth" and "Price                         Amount" or "Material                      Chance")
+				cols:SetTextColor(0.7, 0.68, 0.62)
 				y = y - 16
 			end
 			for i = 1, #list do
 				local row = list[i]
+				local plainRow = PlainTip(row.l)
+				if key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
+					-- The rank table already names the section.
+				elseif key == "Source" and plainRow:find("Forever Drops", 1, true) then
+					-- Chance table replaces the Forever Drops header.
+				else
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 				left:SetWidth(row.r ~= "" and 250 or 340)
 				left:SetWordWrap(true)
 				left:SetJustifyH("LEFT")
-				left:SetText(row.l)
+				local shown = row.l
+				if key == "Gear" then
+					local spec = plainRow:match("^(%S+)")
+					local rank = plainRow:match("Rank #(%d+)")
+					local level = plainRow:match("level (%d+)")
+					if rank and spec and spec ~= "Rank" then
+						local meaning = level and ("last ranked at level " .. level) or "for your level"
+						shown = SpecMark(spec) .. spec .. "    #" .. rank .. "    " .. meaning
+					end
+				end
+				left:SetText(shown)
 				left:SetTextColor(row.lr, row.lg, row.lb)
 				local rowH = 16
 				if left.GetStringHeight then
@@ -693,6 +832,7 @@ local function PaintPanel(panel)
 				local plain = PlainTip(row.l) .. PlainTip(row.r)
 				local need = 28 + #plain * 6
 				if need > width then width = math.min(need, 440) end
+				end
 			end
 		end
 	end
@@ -706,6 +846,7 @@ local function PaintPanel(panel)
 	PlacePanel(panel, tip)
 	panel:Show()
 	SetTipFace(tip, 0)
+	SeparateCompare()
 end
 
 local function PanelFor(tip)
