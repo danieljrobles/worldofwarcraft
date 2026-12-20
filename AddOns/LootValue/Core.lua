@@ -1194,10 +1194,18 @@ local function EnrichMinimapRows(rows)
 	return rows
 end
 
+local function OwnerStillHovered(tip)
+	if not tip or not tip.GetOwner then return false end
+	local ok, owner = pcall(tip.GetOwner, tip)
+	if not ok or not owner or IsSecret(owner) or not owner.IsMouseOver then return false end
+	local overOK, over = pcall(owner.IsMouseOver, owner)
+	return overOK and over and true or false
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
-		panel:Hide()
+		-- A shop rebuild hides the tip for a moment. The leave timer closes the panel.
 		return
 	end
 	-- Other addons and the minimap write their lines first. Format after that.
@@ -1430,7 +1438,12 @@ local function PanelFor(tip)
 	panel:SetScript("OnUpdate", function(self)
 		local tip = self.tip
 		if not tip or not tip:IsShown() then
-			-- OnHide waits out a rebuild. Hiding here made the tip blink.
+			-- Keep the panel through a shop rebuild. Close it once the hover is gone.
+			local compareHold = IsCompareTip(tip) and GameTooltip and GameTooltip:IsShown()
+			if not OwnerStillHovered(tip) and not compareHold then
+				self.hoverUI = nil
+				self:Hide()
+			end
 			return
 		end
 		-- Minimap_OnUpdate puts the native name back every frame. Hide it again
@@ -1502,12 +1515,15 @@ local function WatchTip(tip)
 					QueuePaint(self)
 					return
 				end
-				-- Compare tips hide for a moment while the game rebuilds them.
-				if IsCompareTip(self) and GameTooltip and GameTooltip:IsShown() then
+				-- Merchant and compare tips hide while the game rebuilds the same hover.
+				if OwnerStillHovered(self) or (IsCompareTip(self) and GameTooltip and GameTooltip:IsShown()) then
 					C_Timer.After(0.15, function()
 						if self:IsShown() then
 							if panel then panel.sig = nil end
 							QueuePaint(self)
+							return
+						end
+						if OwnerStillHovered(self) or (IsCompareTip(self) and GameTooltip and GameTooltip:IsShown()) then
 							return
 						end
 						if panel then
@@ -1536,6 +1552,15 @@ local function WatchSectionTips()
 	WatchTip(ItemRefTooltip)
 	WatchTip(_G.ShoppingTooltip1)
 	WatchTip(_G.ShoppingTooltip2)
+	if hooksecurefunc and GameTooltip then
+		local function keepShopTip(tip)
+			if tip ~= GameTooltip or not tip:IsShown() then return end
+			SetTipFace(tip, 0)
+			QueuePaint(tip)
+		end
+		if GameTooltip.SetMerchantItem then hooksecurefunc(GameTooltip, "SetMerchantItem", keepShopTip) end
+		if GameTooltip.SetBuybackItem then hooksecurefunc(GameTooltip, "SetBuybackItem", keepShopTip) end
+	end
 	if hooksecurefunc and Minimap_OnUpdate then
 		hooksecurefunc("Minimap_OnUpdate", function()
 			local panel = panels[GameTooltip]
