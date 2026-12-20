@@ -705,6 +705,12 @@ local function PlacePanel(panel, tip)
 	panel:SetPoint("TOPLEFT", tip, "TOPLEFT", 0, 0)
 end
 
+local function CursorOnMinimap()
+	if not Minimap or not Minimap.IsMouseOver then return false end
+	local ok, over = pcall(Minimap.IsMouseOver, Minimap)
+	return ok and over and true or false
+end
+
 local function LayoutTips()
 	local main = panels[GameTooltip]
 	if not main or not main:IsShown() then
@@ -839,12 +845,6 @@ local function DropRows(tip)
 		out[#out + 1] = { name = name, chance = chance, samples = s.samples or 0 }
 	end
 	return out
-end
-
-local function CursorOnMinimap()
-	if not Minimap or not Minimap.IsMouseOver then return false end
-	local ok, over = pcall(Minimap.IsMouseOver, Minimap)
-	return ok and over and true or false
 end
 
 local function TipSignature(tip, rows)
