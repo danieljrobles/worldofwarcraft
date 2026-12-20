@@ -589,7 +589,11 @@ end
 
 local function ReadTipLines(tip)
 	local rows = {}
-	local count = tip.NumLines and tip:NumLines() or 0
+	local count = 0
+	if tip.NumLines then
+		local ok, n = pcall(tip.NumLines, tip)
+		if ok and not IsSecret(n) and type(n) == "number" then count = n end
+	end
 	local name = tip.GetName and tip:GetName()
 	for i = 1, count do
 		local left = name and _G[name .. "TextLeft" .. i]
@@ -601,9 +605,9 @@ local function ReadTipLines(tip)
 		end
 		if IsSecret(l) or IsSecret(r) then
 			rows.secret = true
-			return rows
-		end
-		if (l and l ~= "") or (r and r ~= "") then
+			if IsSecret(r) then r = "" end
+			rows[#rows + 1] = { l = l, r = r or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true }
+		elseif (l and l ~= "") or (r and r ~= "") then
 			local lr, lg, lb = 1, 1, 1
 			local rr, rg, rb = 1, 1, 1
 			if left and left.GetTextColor then lr, lg, lb = left:GetTextColor() end
@@ -748,17 +752,28 @@ local function LayoutTips()
 	end
 	if (shopOn or shop2On) and tab == 0 then tab = 18 end
 
-	local left
-	if mouseOnRight then
-		left = cx - cursorGap - total
-	else
-		left = cx + cursorGap
-	end
-	if left < 8 then left = 8 end
-	if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
+	local owner = GameTooltip.GetOwner and GameTooltip:GetOwner()
+	local worldHover = (not owner) or owner == UIParent or owner == WorldFrame or owner == GameTooltipDefaultContainer
+	if CursorOnMinimap() then worldHover = false end
 
-	local top = math.min(screenH - 8 - tab, cy + 40)
-	if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+	local left
+	local top
+	if worldHover then
+		-- World units and objects stay off the fight, on the left edge.
+		left = 24
+		top = screenH - 160 - tab
+		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+	else
+		if mouseOnRight then
+			left = cx - cursorGap - total
+		else
+			left = cx + cursorGap
+		end
+		if left < 8 then left = 8 end
+		if left + total > screenW - 8 then left = math.max(8, screenW - 8 - total) end
+		top = math.min(screenH - 8 - tab, cy + 40)
+		if top - tall < 8 then top = math.min(screenH - 8 - tab, tall + 8) end
+	end
 
 	local x = left
 	for i = 1, #order do
@@ -835,8 +850,12 @@ end
 local function TipSignature(tip, rows)
 	local parts = { tostring(#rows), tostring(ItemIdFromTooltip(tip) or "") }
 	for i = 1, #rows do
-		parts[#parts + 1] = rows[i].l or ""
-		parts[#parts + 1] = rows[i].r or ""
+		if rows[i].secret or IsSecret(rows[i].l) or IsSecret(rows[i].r) then
+			parts[#parts + 1] = "secret"
+		else
+			parts[#parts + 1] = rows[i].l or ""
+			parts[#parts + 1] = rows[i].r or ""
+		end
 	end
 	return table.concat(parts, "\n")
 end
@@ -850,11 +869,6 @@ local function PaintPanel(panel)
 	-- Other addons and the minimap write their lines first. Format after that.
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
-	if rows.secret then
-		SetTipFace(tip, 1)
-		panel:Hide()
-		return
-	end
 	if #rows == 0 then return end
 	local sig = TipSignature(tip, rows)
 	if panel.sig == sig and panel:IsShown() then
@@ -868,8 +882,8 @@ local function PaintPanel(panel)
 	local buckets = {}
 	local current = "Item"
 	for i = 1, #rows do
-		local plain = PlainTip(rows[i].l)
-		if plain == "" then plain = PlainTip(rows[i].r) end
+				local plain = rows[i].secret and "" or PlainTip(rows[i].l)
+		if plain == "" and not rows[i].secret then plain = PlainTip(rows[i].r) end
 		current = SectionOf(plain, current)
 		buckets[current] = buckets[current] or {}
 		local list = buckets[current]
@@ -960,8 +974,8 @@ local function PaintPanel(panel)
 			end
 			for i = 1, #list do
 				local row = list[i]
-				local plainRow = PlainTip(row.l)
-				if key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
+				local plainRow = row.secret and "" or PlainTip(row.l)
+				if not row.secret and key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
 					-- The rank table already names the section.
 				elseif key == "Source" and plainRow:find("Forever Drops", 1, true) then
 					-- Chance table replaces the Forever Drops header.
@@ -969,7 +983,7 @@ local function PaintPanel(panel)
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				left:SetWidth(row.r ~= "" and 250 or 340)
+				left:SetWidth((not row.secret and row.r ~= "") and 250 or 340)
 				left:SetWordWrap(true)
 				left:SetJustifyH("LEFT")
 				local shown = row.l
@@ -988,7 +1002,7 @@ local function PaintPanel(panel)
 				if left.GetStringHeight then
 					rowH = math.max(16, (left:GetStringHeight() or 14) + 3)
 				end
-				if row.r ~= "" then
+				if not row.secret and row.r ~= "" then
 					local right = take()
 					right:ClearAllPoints()
 					right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
@@ -998,7 +1012,7 @@ local function PaintPanel(panel)
 					right:SetTextColor(row.rr, row.rg, row.rb)
 				end
 				y = y - rowH
-				local plain = PlainTip(row.l) .. PlainTip(row.r)
+				local plain = row.secret and "" or (PlainTip(row.l) .. PlainTip(row.r))
 				local need = 28 + #plain * 6
 				if need > width then width = math.min(need, 440) end
 				end
