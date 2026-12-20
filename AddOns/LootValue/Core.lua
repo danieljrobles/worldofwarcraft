@@ -711,6 +711,22 @@ local function CursorOnMinimap()
 	return ok and over and true or false
 end
 
+local function MouseOverUI()
+	if CursorOnMinimap() then return true end
+	local focus
+	if GetMouseFoci then
+		local ok, foci = pcall(GetMouseFoci)
+		if ok and type(foci) == "table" then focus = foci[1] end
+	end
+	if not focus and GetMouseFocus then
+		local ok, frame = pcall(GetMouseFocus)
+		if ok then focus = frame end
+	end
+	if not focus or focus == WorldFrame or focus == UIParent or focus == GameTooltip then return false end
+	if IsSecret(focus) then return false end
+	return true
+end
+
 local function LayoutTips()
 	local main = panels[GameTooltip]
 	if not main or not main:IsShown() then
@@ -758,9 +774,8 @@ local function LayoutTips()
 	end
 	if (shopOn or shop2On) and tab == 0 then tab = 18 end
 
-	local owner = GameTooltip.GetOwner and GameTooltip:GetOwner()
-	local worldHover = (not owner) or owner == UIParent or owner == WorldFrame or owner == GameTooltipDefaultContainer
-	if CursorOnMinimap() then worldHover = false end
+	-- Bags and action bars follow the cursor. World units and objects stay on the screen edge.
+	local worldHover = not MouseOverUI()
 
 	local left
 	local top
@@ -1000,7 +1015,10 @@ local function PaintPanel(panel)
 				left:SetTextColor(row.lr, row.lg, row.lb)
 				local rowH = 16
 				if left.GetStringHeight then
-					rowH = math.max(16, (left:GetStringHeight() or 14) + 3)
+					local ok, height = pcall(left.GetStringHeight, left)
+					if ok and not IsSecret(height) and type(height) == "number" then
+						rowH = math.max(16, height + 3)
+					end
 				end
 				if not row.secret and row.r ~= "" then
 					local right = take()
@@ -1026,10 +1044,12 @@ local function PaintPanel(panel)
 	panel:SetSize(width, -y + 10)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
+	panel:SetAlpha(0)
 	panel:Show()
 	SetTipFace(tip, 0)
 	SetEquipTab(panel, tip)
 	if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
+	panel:SetAlpha(1)
 end
 
 local QueuePaint
