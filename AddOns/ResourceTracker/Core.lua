@@ -276,6 +276,7 @@ local SKIN = {
 }
 local frame
 local icon
+local Build
 
 local function DB()
 	if type(RegionsDB) ~= "table" then RegionsDB = {} end
@@ -409,18 +410,21 @@ local function PlainNumber(n)
 end
 
 local function CountItem(itemID)
-	local bags = BagCount(itemID)
-	local api
 	if C_Item and C_Item.GetItemCount then
 		local ok, n = pcall(C_Item.GetItemCount, itemID, true, false, true)
-		if ok then api = PlainNumber(n) end
+		if ok then
+			n = PlainNumber(n)
+			if n then return n end
+		end
 	end
-	if api == nil and GetItemCount then
+	if GetItemCount then
 		local ok, n = pcall(GetItemCount, itemID, true)
-		if ok then api = PlainNumber(n) end
+		if ok then
+			n = PlainNumber(n)
+			if n then return n end
+		end
 	end
-	if api and api > bags then return api end
-	return bags
+	return BagCount(itemID)
 end
 
 -- Bag count can fall when you sell. Got only moves up. A gap longer than
@@ -626,9 +630,25 @@ local function PlaceIcon()
 	icon:Show()
 end
 
+local function TableOpen(f)
+	return f and f:IsShown() and (f:GetWidth() or 0) > 40 and (f:GetHeight() or 0) > 40
+end
+
+local function ToggleFromIcon()
+	local f = Build()
+	if TableOpen(f) then
+		f:Hide()
+		if f.panel then f.panel:Hide() end
+	else
+		f:Show()
+		pcall(f.Layout, f)
+		if f.Raise then f:Raise() end
+	end
+	DB().shown = TableOpen(f) and true or false
+end
+
 local function BuildIcon()
 	if icon then
-		PlaceIcon()
 		return icon
 	end
 	icon = CreateFrame("Button", "ResourceTrackerIcon", UIParent, "BackdropTemplate")
@@ -638,7 +658,6 @@ local function BuildIcon()
 	icon:SetClampedToScreen(true)
 	icon:SetMovable(true)
 	icon:EnableMouse(true)
-	icon:RegisterForDrag("LeftButton")
 	icon:RegisterForClicks("LeftButtonUp")
 	Chip(icon)
 	icon:SetBackdropBorderColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3], 1)
@@ -653,15 +672,32 @@ local function BuildIcon()
 	mark:SetText("R")
 	mark:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
 	icon.mark = mark
-	icon:SetScript("OnMouseDown", function(self)
+	icon:SetScript("OnMouseDown", function(self, button)
+		if button ~= "LeftButton" then return end
 		self.dragged = false
+		self.dragging = false
+		self.downX, self.downY = GetCursorPosition()
+		self:SetScript("OnUpdate", function(btn)
+			if not IsMouseButtonDown("LeftButton") then
+				btn:SetScript("OnUpdate", nil)
+				return
+			end
+			local x, y = GetCursorPosition()
+			local dx = (x or 0) - (btn.downX or 0)
+			local dy = (y or 0) - (btn.downY or 0)
+			if not btn.dragging and (dx * dx + dy * dy) >= 36 then
+				btn.dragging = true
+				btn.dragged = true
+				btn:StartMoving()
+			end
+		end)
 	end)
-	icon:SetScript("OnDragStart", function(self)
-		self.dragged = true
-		self:StartMoving()
-	end)
-	icon:SetScript("OnDragStop", function(self)
+	icon:SetScript("OnMouseUp", function(self, button)
+		if button ~= "LeftButton" then return end
+		self:SetScript("OnUpdate", nil)
+		if not self.dragging then return end
 		self:StopMovingOrSizing()
+		self.dragging = false
 		local point, _, relative, x, y = self:GetPoint(1)
 		local db = DB()
 		db.iconPoint, db.iconRelative, db.iconX, db.iconY = point, relative, x, y
@@ -671,15 +707,7 @@ local function BuildIcon()
 			self.dragged = false
 			return
 		end
-		local f = Build()
-		if f:IsShown() then
-			f:Hide()
-			if f.panel then f.panel:Hide() end
-		else
-			f:Show()
-			f:Layout()
-		end
-		DB().shown = f:IsShown() and true or false
+		ToggleFromIcon()
 	end)
 	icon:SetScript("OnEnter", function(self)
 		HoverChip(self, true)
@@ -698,7 +726,7 @@ local function BuildIcon()
 	return icon
 end
 
-local function Build()
+Build = function()
 	if frame then
 		BuildIcon()
 		return frame
@@ -1311,7 +1339,7 @@ events:SetScript("OnEvent", function(_, event)
 		BuildIcon()
 		return
 	end
-	frame:Layout()
+	if frame:IsShown() then frame:Layout() end
 end)
 
 local function ToggleTracker()
