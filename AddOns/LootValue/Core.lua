@@ -578,18 +578,50 @@ local function ReadTipLines(tip)
 	return rows
 end
 
+local function SetTipFace(tip, alpha)
+	if not tip then return end
+	if tip.SetAlpha then tip:SetAlpha(alpha) end
+	if tip.NineSlice and tip.NineSlice.SetAlpha then tip.NineSlice:SetAlpha(alpha) end
+	local name = tip.GetName and tip:GetName()
+	if not name then return end
+	for i = 1, 40 do
+		local left = _G[name .. "TextLeft" .. i]
+		local right = _G[name .. "TextRight" .. i]
+		if left and left.SetAlpha then left:SetAlpha(alpha) end
+		if right and right.SetAlpha then right:SetAlpha(alpha) end
+	end
+	if tip.GetRegions then
+		local regions = { tip:GetRegions() }
+		for i = 1, #regions do
+			if regions[i] and regions[i].SetAlpha then regions[i]:SetAlpha(alpha) end
+		end
+	end
+end
+
+local function PlacePanel(panel, tip)
+	panel:ClearAllPoints()
+	local left, top = tip:GetLeft(), tip:GetTop()
+	if left and top then
+		local scale = (tip:GetEffectiveScale() or 1) / (UIParent:GetEffectiveScale() or 1)
+		panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * scale, top * scale)
+	else
+		panel:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+	end
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
 		panel:Hide()
-		if tip and tip.SetAlpha then tip:SetAlpha(1) end
+		SetTipFace(tip, 1)
 		return
 	end
 	local rows = ReadTipLines(tip)
 	if #rows == 0 then return end
-	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l)
+	local sig = tostring(#rows) .. ":" .. tostring(rows[1].l) .. ":" .. tostring(rows[#rows].l) .. ":" .. tostring(tip:GetLeft()) .. ":" .. tostring(tip:GetTop())
 	if panel.sig == sig and panel:IsShown() then
-		tip:SetAlpha(0)
+		SetTipFace(tip, 0)
+		PlacePanel(panel, tip)
 		return
 	end
 	panel.sig = sig
@@ -639,38 +671,41 @@ local function PaintPanel(panel)
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				left:SetPoint("RIGHT", panel, "RIGHT", row.r ~= "" and -110 or -10, 0)
+				left:SetWidth(row.r ~= "" and 250 or 340)
+				left:SetWordWrap(true)
+				left:SetJustifyH("LEFT")
 				left:SetText(row.l)
 				left:SetTextColor(row.lr, row.lg, row.lb)
+				local rowH = 16
+				if left.GetStringHeight then
+					rowH = math.max(16, (left:GetStringHeight() or 14) + 3)
+				end
 				if row.r ~= "" then
 					local right = take()
 					right:ClearAllPoints()
 					right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
 					right:SetJustifyH("RIGHT")
+					right:SetWordWrap(false)
 					right:SetText(row.r)
 					right:SetTextColor(row.rr, row.rg, row.rb)
 				end
-				local plain = PlainTip(row.l)
-				local extra = math.max(0, math.floor(#plain / 42))
-				y = y - 14 - extra * 12
-				local need = 20 + #plain * 6
-				if need > width then width = math.min(need, 420) end
+				y = y - rowH
+				local plain = PlainTip(row.l) .. PlainTip(row.r)
+				local need = 28 + #plain * 6
+				if need > width then width = math.min(need, 440) end
 			end
 		end
 	end
 	for i = used + 1, #panel.lines do panel.lines[i]:Hide() end
 
+	local tipW = tip.GetWidth and tip:GetWidth() or 0
+	if tipW > width then width = tipW end
 	panel:SetSize(width, -y + 10)
-	panel:ClearAllPoints()
-	local point, rel, relPoint, x, yoff = tip:GetPoint(1)
-	if point then
-		panel:SetPoint(point, rel or UIParent, relPoint or point, x or 0, yoff or 0)
-	else
-		panel:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-	end
 	panel:SetFrameStrata("TOOLTIP")
+	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
+	PlacePanel(panel, tip)
 	panel:Show()
-	tip:SetAlpha(0)
+	SetTipFace(tip, 0)
 end
 
 local function PanelFor(tip)
@@ -710,7 +745,7 @@ local function WatchTip(tip)
 	tip:HookScript("OnHide", function(self)
 		local panel = panels[self]
 		if panel then panel:Hide() end
-		if self.SetAlpha then self:SetAlpha(1) end
+		SetTipFace(self, 1)
 	end)
 end
 
