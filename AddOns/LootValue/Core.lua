@@ -613,6 +613,37 @@ local function SectionOf(plain, current)
 	return "Item"
 end
 
+local function FontHeight(fs)
+	if not fs then return nil end
+	if fs.GetStringHeight then
+		local ok, h = pcall(fs.GetStringHeight, fs)
+		if ok and not IsSecret(h) and type(h) == "number" and h > 1 then return h end
+	end
+	if fs.GetHeight then
+		local ok, h = pcall(fs.GetHeight, fs)
+		if ok and not IsSecret(h) and type(h) == "number" and h > 1 then return h end
+	end
+	return nil
+end
+
+local function RememberHeights(tip)
+	if not tip or not tip.GetName then return end
+	local name = tip:GetName()
+	if not name then return end
+	local count = 0
+	if tip.NumLines then
+		local ok, n = pcall(tip.NumLines, tip)
+		if ok and not IsSecret(n) and type(n) == "number" then count = n end
+	end
+	local heights = tip.lvHeights or {}
+	for i = 1, count do
+		local h = FontHeight(_G[name .. "TextLeft" .. i])
+		-- A hidden line can report one line of height. Keep the taller measure from this hover.
+		if h and (not heights[i] or h > heights[i]) then heights[i] = h end
+	end
+	tip.lvHeights = heights
+end
+
 local function ReadTipLines(tip)
 	local rows = {}
 	local count = 0
@@ -633,7 +664,7 @@ local function ReadTipLines(tip)
 		if IsSecret(l) or IsSecret(r) then
 			rows.secret = true
 			if IsSecret(r) then r = "" end
-			rows[#rows + 1] = { l = l, r = r or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true }
+			rows[#rows + 1] = { l = l, r = r or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
 		elseif (l and l ~= "") or (r and r ~= "") then
 			local lr, lg, lb = 1, 1, 1
 			local rr, rg, rb = 1, 1, 1
@@ -649,7 +680,7 @@ local function ReadTipLines(tip)
 					rr, rg, rb = cr or 1, cg or 1, cb or 1
 				end
 			end
-			rows[#rows + 1] = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb }
+			rows[#rows + 1] = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
 		end
 	end
 	return rows
@@ -1310,13 +1341,16 @@ local function PaintPanel(panel)
 		return
 	end
 	local sig = TipSignature(tip, rows)
-	if panel.sig == sig and panel:IsShown() then
+	if panel.sig ~= sig then panel.laidOut = nil end
+	-- The first paint can measure a line before it has wrapped. Paint once more.
+	if panel.sig == sig and panel:IsShown() and panel.laidOut then
 		SetTipFace(tip, 0)
 		SetEquipTab(panel, tip)
 		if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
 		panel:SetAlpha(1)
 		return
 	end
+	if panel.sig == sig and panel:IsShown() then panel.laidOut = true end
 	panel.sig = sig
 
 	local buckets = {}
@@ -1334,6 +1368,14 @@ local function PaintPanel(panel)
 	local used = 0
 	local y = -8
 	local width = 360
+	local tipWide = 0
+	if tip.GetWidth then
+		local okWide, measuredWide = pcall(tip.GetWidth, tip)
+		if okWide and not IsSecret(measuredWide) and type(measuredWide) == "number" then tipWide = measuredWide end
+	end
+	local wrapFull = 400
+	if tipWide > 120 then wrapFull = math.max(320, math.min(560, tipWide - 28)) end
+	local wrapSide = math.max(220, wrapFull - 140)
 	local function take()
 		used = used + 1
 		local line = panel.lines[used]
@@ -1428,7 +1470,8 @@ local function PaintPanel(panel)
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				left:SetWidth((not row.secret and row.r ~= "") and 280 or 400)
+				local wrapW = (not row.secret and row.r ~= "") and wrapSide or wrapFull
+				left:SetWidth(wrapW)
 				left:SetWordWrap(true)
 				left:SetJustifyH("LEFT")
 				local shown = row.l
@@ -1444,21 +1487,37 @@ local function PaintPanel(panel)
 				left:SetText(shown)
 				left:SetTextColor(row.lr, row.lg, row.lb)
 				local rowH = 18
+				local known = false
 				if left.GetStringHeight then
 					local ok, height = pcall(left.GetStringHeight, left)
-					if ok and not IsSecret(height) and type(height) == "number" then
-						rowH = math.max(18, height + 4)
+					if ok and not IsSecret(height) and type(height) == "number" and height > 0 then
+						rowH = math.max(18, height + 6)
+						known = true
 					end
 				end
-				-- Measure the full line. A wrapped width hides the real height and the next row draws on top.
+				-- Measure the full line. Word wrap leaves a short last line, so the ratio alone is short.
 				if not row.secret and left.GetStringWidth then
-					local wrapW = left.GetWidth and left:GetWidth() or 400
 					left:SetWordWrap(false)
 					local okW, stringW = pcall(left.GetStringWidth, left)
 					left:SetWordWrap(true)
-					if okW and not IsSecret(stringW) and type(stringW) == "number" and not IsSecret(wrapW) and type(wrapW) == "number" and wrapW > 0 and stringW > wrapW + 2 then
-						rowH = math.max(rowH, math.ceil(stringW / wrapW) * 18)
+					if okW and not IsSecret(stringW) and type(stringW) == "number" then
+						known = true
+						if wrapW > 0 and stringW > wrapW + 2 then
+							local lines = math.ceil(stringW / math.max(40, wrapW - 16))
+							rowH = math.max(rowH, lines * 18 + 6)
+						end
 					end
+				end
+				if row.h then
+					known = true
+					if rowH < row.h + 4 then
+						-- Native height is the floor. Our line can wrap sooner than the game line.
+						rowH = row.h + (row.h > 24 and 18 or 6)
+					end
+				end
+				-- A line we cannot measure still has to clear the wrapped text under it.
+				if not known then
+					rowH = row.secret and 78 or 40
 				end
 				if not row.secret and row.r ~= "" then
 					local right = take()
@@ -1547,6 +1606,7 @@ local function PanelFor(tip)
 		-- Minimap_OnUpdate puts the native name back every frame. Hide it again
 		-- while this panel is the hover the player should see.
 		if tip == GameTooltip or IsCompareTip(tip) then
+			RememberHeights(tip)
 			SetTipFace(tip, 0)
 		end
 		QueuePaint(tip)
@@ -1579,14 +1639,18 @@ local function WatchTip(tip)
 	tip:HookScript("OnShow", function(self)
 		local panel = PanelFor(self)
 		panel.sig = nil
+		panel.laidOut = nil
 		panel.hoverUI = nil
 		-- Hide the native tip before the frame draws. The paint runs later.
+		self.lvHeights = nil
+		RememberHeights(self)
 		SetTipFace(self, 0)
 		QueuePaint(self)
 	end)
 	if hooksecurefunc then
 		hooksecurefunc(tip, "Show", function(self)
 			if self.lvSectionWatch and self:IsShown() then
+				RememberHeights(self)
 				SetTipFace(self, 0)
 				QueuePaint(self)
 			end
@@ -1598,6 +1662,7 @@ local function WatchTip(tip)
 			pcall(tip.HookScript, tip, "OnUpdate", function(self)
 				local panel = panels[self]
 				if panel and panel:IsShown() and self:IsShown() then
+					RememberHeights(self)
 					SetTipFace(self, 0)
 				end
 			end)
@@ -1653,6 +1718,7 @@ local function WatchSectionTips()
 	if hooksecurefunc and GameTooltip then
 		local function keepShopTip(tip)
 			if tip ~= GameTooltip or not tip:IsShown() then return end
+			RememberHeights(tip)
 			SetTipFace(tip, 0)
 			QueuePaint(tip)
 		end
