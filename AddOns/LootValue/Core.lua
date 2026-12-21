@@ -226,6 +226,11 @@ local function AuctionCopper(itemId)
 		local ok, price = pcall(api.GetAuctionPriceByItemID, "LootValue", itemId)
 		if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
 	end
+	-- The API can miss a price the scan database already has.
+	if Auctionator.Database and Auctionator.Database.GetPrice then
+		local ok, price = pcall(Auctionator.Database.GetPrice, Auctionator.Database, tostring(itemId))
+		if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
+	end
 	return 0
 end
 
@@ -461,7 +466,10 @@ end
 local function ItemIdFromTooltip(tt)
 	if not tt then return nil end
 	if tt.GetItem then
-		local ok, _name, link = pcall(tt.GetItem, tt)
+		local ok, _name, link, itemId = pcall(tt.GetItem, tt)
+		if ok and not IsSecret(itemId) and type(itemId) == "number" and itemId > 0 then
+			return itemId
+		end
 		-- A secret link cannot be matched. The tooltip data still has the item id.
 		if ok and not IsSecret(link) and type(link) == "string" then
 			local id = tonumber(link:match("item:(%d+)"))
@@ -1231,15 +1239,20 @@ local function PaintPanel(panel)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
 	if tip == GameTooltip or tip == ItemRefTooltip then
-		local hasAuction = false
-		for i = 1, #rows do
-			if not rows[i].secret and PlainTip(rows[i].l) == "Auction" then hasAuction = true end
-		end
 		local itemId = ItemIdFromTooltip(tip)
-		if itemId and not hasAuction then
-			rows[#rows + 1] = { l = "Worth", r = "", lr = 0.56, lg = 0.82, lb = 0.94, rr = 1, rg = 1, rb = 1 }
-			rows[#rows + 1] = { l = "Vendor", r = MoneyCol(VendorCopper(itemId)), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
-			rows[#rows + 1] = { l = "Auction", r = AuctionText(itemId), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+		if itemId then
+			-- Rebuild the price block from our own strings. A blank auction amount was dropping the value.
+			local kept = {}
+			for i = 1, #rows do
+				local plain = rows[i].secret and "" or PlainTip(rows[i].l)
+				if plain ~= "Worth" and plain ~= "Vendor" and plain ~= "Auction" then
+					kept[#kept + 1] = rows[i]
+				end
+			end
+			kept[#kept + 1] = { l = "Worth", r = "", lr = 0.56, lg = 0.82, lb = 0.94, rr = 1, rg = 1, rb = 1 }
+			kept[#kept + 1] = { l = "Vendor", r = MoneyCol(VendorCopper(itemId)), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+			kept[#kept + 1] = { l = "Auction", r = AuctionText(itemId), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+			rows = kept
 		end
 	end
 	if #rows == 0 then
