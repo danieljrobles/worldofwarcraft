@@ -644,6 +644,14 @@ local function RememberHeights(tip)
 	tip.lvHeights = heights
 end
 
+local function TipBlank(text)
+	if text == nil then return true end
+	local ok, empty = pcall(function()
+		return text == ""
+	end)
+	return ok and empty
+end
+
 local function ReadTipLines(tip)
 	local rows = {}
 	local count = 0
@@ -664,7 +672,10 @@ local function ReadTipLines(tip)
 		if IsSecret(l) or IsSecret(r) then
 			rows.secret = true
 			if IsSecret(r) then r = "" end
-			rows[#rows + 1] = { l = l, r = r or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
+			-- A blank aura line still arrives as a secret string. Keeping it opens a tall gap.
+			if not (TipBlank(l) and TipBlank(r)) then
+				rows[#rows + 1] = { l = l, r = r or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = true, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
+			end
 		elseif (l and l ~= "") or (r and r ~= "") then
 			local lr, lg, lb = 1, 1, 1
 			local rr, rg, rb = 1, 1, 1
@@ -1487,37 +1498,31 @@ local function PaintPanel(panel)
 				left:SetText(shown)
 				left:SetTextColor(row.lr, row.lg, row.lb)
 				local rowH = 18
-				local known = false
+				local measuredH
 				if left.GetStringHeight then
 					local ok, height = pcall(left.GetStringHeight, left)
 					if ok and not IsSecret(height) and type(height) == "number" and height > 0 then
-						rowH = math.max(18, height + 6)
-						known = true
+						measuredH = height
 					end
 				end
-				-- Measure the full line. Word wrap leaves a short last line, so the ratio alone is short.
-				if not row.secret and left.GetStringWidth then
+				local stringW
+				if left.GetStringWidth then
 					left:SetWordWrap(false)
-					local okW, stringW = pcall(left.GetStringWidth, left)
+					local okW, wide = pcall(left.GetStringWidth, left)
 					left:SetWordWrap(true)
-					if okW and not IsSecret(stringW) and type(stringW) == "number" then
-						known = true
-						if wrapW > 0 and stringW > wrapW + 2 then
-							local lines = math.ceil(stringW / math.max(40, wrapW - 16))
-							rowH = math.max(rowH, lines * 18 + 6)
-						end
-					end
+					if okW and not IsSecret(wide) and type(wide) == "number" then stringW = wide end
 				end
-				if row.h then
-					known = true
-					if rowH < row.h + 4 then
-						-- Native height is the floor. Our line can wrap sooner than the game line.
-						rowH = row.h + (row.h > 24 and 18 or 6)
-					end
-				end
-				-- A line we cannot measure still has to clear the wrapped text under it.
-				if not known then
-					rowH = row.secret and 78 or 40
+				-- A short line stays one row. Extra height is only for text that actually wraps.
+				if stringW and wrapW > 0 and stringW > wrapW + 2 then
+					local lines = math.ceil(stringW / math.max(40, wrapW - 16))
+					rowH = math.max(rowH, lines * 18 + 4)
+					if measuredH then rowH = math.max(rowH, measuredH + 4) end
+				elseif stringW then
+					rowH = 18
+				elseif measuredH and measuredH > 24 then
+					rowH = measuredH + 4
+				elseif row.h and row.h > 24 then
+					rowH = row.h + 4
 				end
 				if not row.secret and row.r ~= "" then
 					local right = take()
@@ -1552,19 +1557,30 @@ local function PaintPanel(panel)
 		local okW, measured = pcall(tip.GetWidth, tip)
 		if okW and not IsSecret(measured) and type(measured) == "number" then tipW = measured end
 	end
-	if tipW > width then width = tipW end
 	-- Right-hand values were drawing past the panel edge.
-	local needed = 360
+	local needed = 160
+	local missed = false
+	local hasRight = false
+	for i = 1, #rows do
+		if not rows[i].secret and not TipBlank(rows[i].r) then hasRight = true end
+	end
+	if hasRight then needed = 360 end
 	for i = 1, used do
 		local line = panel.lines[i]
 		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
+			if line.SetWordWrap then line:SetWordWrap(false) end
 			local okS, stringW = pcall(line.GetStringWidth, line)
+			if line.SetWordWrap then line:SetWordWrap(true) end
 			if okS and not IsSecret(stringW) and type(stringW) == "number" then
 				needed = math.max(needed, stringW + 28)
+			else
+				missed = true
 			end
 		end
 	end
-	if needed > width then width = math.min(needed, 620) end
+	-- Keep the game width only when a line could not be measured.
+	if missed and tipW > needed then needed = tipW end
+	width = math.min(needed, 620)
 	panel:SetSize(width, -y + 10)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
