@@ -733,16 +733,30 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 		[8] = "ffd100", -- Exalted
 	}
 
-	local function miniBar(pct)
+	local function miniBar(pct, color)
 		local filled = math.floor((pct / 10) + 0.5)
 		if filled < 0 then filled = 0 end
 		if filled > 10 then filled = 10 end
+		color = tostring(color or "aaaaaa")
+		local r = tonumber(color:sub(1, 2), 16) or 170
+		local g = tonumber(color:sub(3, 4), 16) or 170
+		local b = tonumber(color:sub(5, 6), 16) or 170
+		-- Chat fonts drop the block glyph and draw a cyan box, so the bar
+		-- is a tinted texture. Filled squares use the standing color; empty
+		-- squares keep that hue, darkened, so the track still reads as progress.
+		local on = string.format("|TInterface\\Buttons\\WHITE8X8:14:14:0:0:8:8:0:8:0:8:%d:%d:%d|t", r, g, b)
+		local off = string.format(
+			"|TInterface\\Buttons\\WHITE8X8:14:14:0:0:8:8:0:8:0:8:%d:%d:%d|t",
+			math.floor(r * 0.32 + 0.5),
+			math.floor(g * 0.32 + 0.5),
+			math.floor(b * 0.32 + 0.5)
+		)
 		local out = ""
 		for i = 1, 10 do
 			if i <= filled then
-				out = out .. "|cff55c88a█|r"
+				out = out .. on
 			else
-				out = out .. "|cff2a2a2a█|r"
+				out = out .. off
 			end
 		end
 		return out
@@ -769,7 +783,7 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 			ChatFit(label, 11),
 			ChatFit(curText, 6, true),
 			ChatFit(spanText, 6),
-			miniBar(pct),
+			miniBar(pct, color),
 			ChatFit(string.format("%.0f%%", pct), 4, true)
 		)
 	end
