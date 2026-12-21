@@ -987,6 +987,50 @@ local function LayoutTips()
 		if left < 8 then left = 8 end
 	end
 
+	-- HealKit's spell card sits beside the frame. This tip was covering it.
+	local card = _G.HealKitBindingCard
+	if card and card.IsShown and card:IsShown() then
+		local cardScale = card.GetEffectiveScale and card:GetEffectiveScale() or 1
+		local parentScale = UIParent:GetEffectiveScale() or 1
+		if parentScale == 0 then parentScale = 1 end
+		local function cardEdge(method)
+			if not card[method] then return nil end
+			local ok, value = pcall(card[method], card)
+			if not ok or IsSecret(value) or type(value) ~= "number" then return nil end
+			return value * cardScale / parentScale
+		end
+		local cardLeft, cardRight = cardEdge("GetLeft"), cardEdge("GetRight")
+		local cardTop, cardBottom = cardEdge("GetTop"), cardEdge("GetBottom")
+		if cardLeft and cardRight and cardTop and cardBottom then
+			local function hits(x, y)
+				return x < cardRight + gap and x + total > cardLeft - gap
+					and y > cardBottom - gap and y - tall < cardTop + gap
+			end
+			if hits(left, top) then
+				local choices = {
+					{ cardRight + gap, top },
+					{ cardLeft - gap - total, top },
+					{ left, cardTop + gap + tall },
+					{ left, cardBottom - gap },
+				}
+				for i = 1, #choices do
+					local x, y = choices[i][1], choices[i][2]
+					local onScreen = x >= 8 and x + total <= screenW - 8
+						and y <= screenH - 8 and y - tall >= floorY
+					if onScreen and not hits(x, y) then
+						left, top = x, y
+						break
+					end
+				end
+			end
+		end
+		-- The game tooltip sits on the card too, even after its text is hidden.
+		pcall(function()
+			GameTooltip:ClearAllPoints()
+			GameTooltip:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+		end)
+	end
+
 	local x = left
 	for i = 1, #order do
 		order[i]:ClearAllPoints()
