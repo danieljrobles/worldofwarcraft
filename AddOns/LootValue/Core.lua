@@ -217,31 +217,96 @@ local function VendorCopper(itemId)
 	return 0
 end
 
-local function AuctionCopper(itemId)
+local function TipItemName(tt)
+	if not tt or not tt.GetName then return nil end
+	local tipName = tt:GetName()
+	local line = tipName and _G[tipName .. "TextLeft1"]
+	if not line or not line.GetText then return nil end
+	local ok, text = pcall(line.GetText, line)
+	if not ok or IsSecret(text) or type(text) ~= "string" or text == "" then return nil end
+	local stripped = pcall(function()
+		text = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|A.-|a", "")
+	end)
+	if not stripped or text == "" then return nil end
+	return text
+end
+
+local function SuffixIndex(suffix)
+	if not suffix or suffix == "" then return nil end
+	local labels = Auctionator and Auctionator.Utilities and Auctionator.Utilities.SuffixesToLabel
+	if type(labels) == "table" and labels[suffix] then return labels[suffix] end
+	if Auctionator and Auctionator.Utilities and type(Auctionator.Utilities.SuffixLabels) == "table" then
+		for i, label in ipairs(Auctionator.Utilities.SuffixLabels) do
+			if label == suffix then return i end
+		end
+	end
+	return nil
+end
+
+local function PriceItemName(itemId, tt)
+	if tt and tt.lvItemLink and not IsSecret(tt.lvItemLink) and C_Item and C_Item.GetItemInfo then
+		local ok, itemName = pcall(C_Item.GetItemInfo, tt.lvItemLink)
+		if ok and not IsSecret(itemName) and type(itemName) == "string" and itemName ~= "" then return itemName end
+	end
+	return TipItemName(tt)
+end
+
+local function SuffixPriceKey(itemId, tt)
+	local name = PriceItemName(itemId, tt)
+	if not name then return nil end
+	local suffix
+	if C_Item and C_Item.GetItemNameByID then
+		local ok, base = pcall(C_Item.GetItemNameByID, itemId)
+		if ok and not IsSecret(base) and type(base) == "string" and base ~= "" and name ~= base and name:sub(1, #base) == base then
+			suffix = name:sub(#base + 2)
+		end
+	end
+	local index = SuffixIndex(suffix)
+	-- The base name can still be loading. Match the longest suffix on the shown name.
+	if not index and Auctionator and Auctionator.Utilities and type(Auctionator.Utilities.SuffixLabels) == "table" then
+		local best
+		for i, label in ipairs(Auctionator.Utilities.SuffixLabels) do
+			if type(label) == "string" and #label > 0 and name:sub(-#label - 1) == (" " .. label) then
+				if not best or #label > #best.label then best = { index = i, label = label } end
+			end
+		end
+		if best then index = best.index end
+	end
+	if not index then return nil end
+	return "gr:" .. itemId .. ":" .. index
+end
+
+local function PriceFromKey(key)
+	if not key or not (Auctionator and Auctionator.Database and Auctionator.Database.GetPrice) then return nil end
+	local ok, price = pcall(Auctionator.Database.GetPrice, Auctionator.Database, key)
+	if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
+	return nil
+end
+
+local function AuctionCopper(itemId, tt)
 	itemId = tonumber(itemId)
 	if not itemId then return 0 end
-	if not (Auctionator and Auctionator.API and Auctionator.API.v1) then return 0 end
-	local api = Auctionator.API.v1
-	if api.GetAuctionPriceByItemID then
-		local ok, price = pcall(api.GetAuctionPriceByItemID, "LootValue", itemId)
+	-- Random-suffix gear is stored as gr:item:suffix, which the item-id lookup misses.
+	local suffixKey = SuffixPriceKey(itemId, tt)
+	local suffixPrice = PriceFromKey(suffixKey)
+	if suffixPrice then return suffixPrice end
+	if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.GetAuctionPriceByItemID then
+		local ok, price = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "LootValue", itemId)
 		if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
 	end
-	-- The API can miss a price the scan database already has.
-	if Auctionator.Database and Auctionator.Database.GetPrice then
-		local ok, price = pcall(Auctionator.Database.GetPrice, Auctionator.Database, tostring(itemId))
-		if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
-	end
+	local basePrice = PriceFromKey(tostring(itemId))
+	if basePrice then return basePrice end
 	return 0
 end
 
-local function AuctionText(itemId)
-	local copper = AuctionCopper(itemId)
+local function AuctionText(itemId, tt)
+	local copper = AuctionCopper(itemId, tt)
 	if copper > 0 then return MoneyCol(copper) end
 	return "|cff9aa0a6No price|r"
 end
 
 local function PriceCols(itemId)
-	return MoneyCol(VendorCopper(itemId)) .. ColGap() .. MoneyCol(AuctionCopper(itemId))
+	return MoneyCol(VendorCopper(itemId)) .. ColGap() .. MoneyCol(AuctionCopper(itemId, GameTooltip))
 end
 
 local function HeaderRight()
@@ -422,7 +487,7 @@ local function AddItemPrices(tt, itemId)
 	)
 	tt:AddDoubleLine(
 		"Auction",
-		AuctionText(itemId),
+		AuctionText(itemId, tt),
 		0.84, 0.83, 0.79, 1, 1, 1
 	)
 	tt:Show()
@@ -463,26 +528,108 @@ local function AddUnitPrices(tt, unit)
 	if mouseOK and same then tt:Show() end
 end
 
+local function PublicItemId(value)
+	if value == nil or IsSecret(value) then return nil end
+	local id = tonumber(value)
+	if id and id > 0 then return id end
+	if type(value) == "string" then
+		id = tonumber(value:match("item:(%d+)"))
+		if id and id > 0 then return id end
+	end
+	return nil
+end
+
+local function RememberLink(tt, link)
+	if not tt or link == nil or IsSecret(link) or type(link) ~= "string" then return end
+	if link:find("item:", 1, true) then tt.lvItemLink = link end
+end
+
 local function ItemIdFromTooltip(tt)
 	if not tt then return nil end
+	local stored = PublicItemId(tt.lvItemId)
+	if stored and tt.lvItemLink then return stored end
 	if tt.GetItem then
 		local ok, _name, link, itemId = pcall(tt.GetItem, tt)
-		if ok and not IsSecret(itemId) and type(itemId) == "number" and itemId > 0 then
-			return itemId
-		end
-		-- A secret link cannot be matched. The tooltip data still has the item id.
-		if ok and not IsSecret(link) and type(link) == "string" then
-			local id = tonumber(link:match("item:(%d+)"))
+		if ok then
+			RememberLink(tt, link)
+			local id = PublicItemId(itemId) or PublicItemId(link)
 			if id then return id end
 		end
 	end
 	if tt.GetTooltipData then
 		local ok, data = pcall(tt.GetTooltipData, tt)
-		if ok and type(data) == "table" and not IsSecret(data) and not IsSecret(data.id) and type(data.id) == "number" then
-			return data.id
+		if ok and type(data) == "table" and not IsSecret(data) then
+			RememberLink(tt, data.hyperlink)
+			local id = PublicItemId(data.id) or PublicItemId(data.hyperlink)
+			if id then return id end
 		end
 	end
-	return nil
+	if TooltipUtil and TooltipUtil.GetDisplayedItem then
+		local ok, _name, link = pcall(TooltipUtil.GetDisplayedItem, tt)
+		if ok then
+			RememberLink(tt, link)
+			local id = PublicItemId(link)
+			if id then return id end
+		end
+	end
+	-- Bag and equipped hovers can hide GetItem. The tooltip call still names the slot.
+	local info = tt.processingInfo or tt.info
+	if type(info) == "table" and not IsSecret(info) and type(info.getterArgs) == "table" and not IsSecret(info.getterArgs) then
+		local getter = info.getterName
+		local args = info.getterArgs
+		if getter == "GetBagItem" or getter == "GetContainerItem" then
+			local bag, slot = args[1], args[2]
+			if not IsSecret(bag) and not IsSecret(slot) then
+				if ItemLocation and ItemLocation.CreateFromBagAndSlot and C_Item and C_Item.GetItemLink then
+					local okLoc, loc = pcall(ItemLocation.CreateFromBagAndSlot, ItemLocation, bag, slot)
+					if okLoc and loc then
+						local okLink, link = pcall(C_Item.GetItemLink, loc)
+						if okLink then
+							RememberLink(tt, link)
+							local id = PublicItemId(link)
+							if id then return id end
+						end
+					end
+				end
+				if C_Container and C_Container.GetContainerItemID then
+					local ok, id = pcall(C_Container.GetContainerItemID, bag, slot)
+					if ok then id = PublicItemId(id); if id then return id end end
+				end
+				if GetContainerItemID then
+					local ok, id = pcall(GetContainerItemID, bag, slot)
+					if ok then id = PublicItemId(id); if id then return id end end
+				end
+			end
+		elseif getter == "GetInventoryItem" then
+			local unit, slot = args[1], args[2]
+			if not IsSecret(unit) and not IsSecret(slot) then
+				if GetInventoryItemLink then
+					local ok, link = pcall(GetInventoryItemLink, unit, slot)
+					if ok then
+						RememberLink(tt, link)
+						local id = PublicItemId(link)
+						if id then return id end
+					end
+				end
+				if GetInventoryItemID then
+					local ok, id = pcall(GetInventoryItemID, unit, slot)
+					if ok then id = PublicItemId(id); if id then return id end end
+				end
+			end
+		elseif getter == "GetMerchantItem" and GetMerchantItemLink then
+			local ok, link = pcall(GetMerchantItemLink, args[1])
+			if ok then
+				RememberLink(tt, link)
+				local id = PublicItemId(link)
+				if id then return id end
+			end
+		else
+			RememberLink(tt, args[1])
+			local id = PublicItemId(args[1])
+			if id then return id end
+		end
+	end
+	return stored
 end
 
 local function OnItem(tt)
@@ -512,6 +659,8 @@ local function HookTooltip(tt)
 	tt:HookScript("OnTooltipCleared", function(self)
 		self.lvItemDone = nil
 		self.lvUnitDone = nil
+		self.lvItemId = nil
+		self.lvItemLink = nil
 	end)
 	if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall) then
 		if tt.HasScript and tt:HasScript("OnTooltipSetItem") then
@@ -532,7 +681,11 @@ local function Install()
 		if tipPostLast then return end
 		if not (TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType) then return end
 		tipPostLast = true
-		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt)
+		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
+			if type(data) == "table" and not IsSecret(data) then
+				tt.lvItemId = PublicItemId(data.id) or PublicItemId(data.hyperlink) or tt.lvItemId
+				RememberLink(tt, data.hyperlink)
+			end
 			if tt == GameTooltip or tt == ItemRefTooltip then OnItem(tt) end
 		end)
 		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tt)
@@ -1287,7 +1440,7 @@ local function AppendItemFacts(rows, itemId)
 	end
 	AddRow(rows, "Worth", "", 0.56, 0.82, 0.94)
 	AddRow(rows, "Vendor", MoneyCol(VendorCopper(itemId)), 0.84, 0.83, 0.79)
-	AddRow(rows, "Auction", MoneyCol(AuctionCopper(itemId)), 0.84, 0.83, 0.79)
+	AddRow(rows, "Auction", MoneyCol(AuctionCopper(itemId, GameTooltip)), 0.84, 0.83, 0.79)
 	return rows
 end
 
@@ -1337,7 +1490,7 @@ local function PaintPanel(panel)
 			end
 			kept[#kept + 1] = { l = "Worth", r = "", lr = 0.56, lg = 0.82, lb = 0.94, rr = 1, rg = 1, rb = 1 }
 			kept[#kept + 1] = { l = "Vendor", r = MoneyCol(VendorCopper(itemId)), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
-			kept[#kept + 1] = { l = "Auction", r = AuctionText(itemId), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+			kept[#kept + 1] = { l = "Auction", r = AuctionText(itemId, tip), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
 			rows = kept
 		end
 	end
