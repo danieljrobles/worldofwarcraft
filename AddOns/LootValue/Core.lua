@@ -181,6 +181,12 @@ local function ColGap()
 	return "  "
 end
 
+local function IsSecret(value)
+	if not issecretvalue then return false end
+	local ok, secret = pcall(issecretvalue, value)
+	return ok and secret and true or false
+end
+
 -- Must be defined before PriceCols/RowRight — Lua locals are not forward-visible.
 local function VendorCopper(itemId)
 	itemId = tonumber(itemId)
@@ -218,9 +224,15 @@ local function AuctionCopper(itemId)
 	local api = Auctionator.API.v1
 	if api.GetAuctionPriceByItemID then
 		local ok, price = pcall(api.GetAuctionPriceByItemID, "LootValue", itemId)
-		if ok and type(price) == "number" and price > 0 then return price end
+		if ok and not IsSecret(price) and type(price) == "number" and price > 0 then return price end
 	end
 	return 0
+end
+
+local function AuctionText(itemId)
+	local copper = AuctionCopper(itemId)
+	if copper > 0 then return MoneyCol(copper) end
+	return "|cff9aa0a6No price|r"
 end
 
 local function PriceCols(itemId)
@@ -405,7 +417,7 @@ local function AddItemPrices(tt, itemId)
 	)
 	tt:AddDoubleLine(
 		"Auction",
-		MoneyCol(AuctionCopper(itemId)),
+		AuctionText(itemId),
 		0.84, 0.83, 0.79, 1, 1, 1
 	)
 	tt:Show()
@@ -447,10 +459,22 @@ local function AddUnitPrices(tt, unit)
 end
 
 local function ItemIdFromTooltip(tt)
-	if not tt or not tt.GetItem then return nil end
-	local ok, _name, link = pcall(tt.GetItem, tt)
-	if not ok or type(link) ~= "string" then return nil end
-	return tonumber(link:match("item:(%d+)"))
+	if not tt then return nil end
+	if tt.GetItem then
+		local ok, _name, link = pcall(tt.GetItem, tt)
+		-- A secret link cannot be matched. The tooltip data still has the item id.
+		if ok and not IsSecret(link) and type(link) == "string" then
+			local id = tonumber(link:match("item:(%d+)"))
+			if id then return id end
+		end
+	end
+	if tt.GetTooltipData then
+		local ok, data = pcall(tt.GetTooltipData, tt)
+		if ok and type(data) == "table" and not IsSecret(data) and not IsSecret(data.id) and type(data.id) == "number" then
+			return data.id
+		end
+	end
+	return nil
 end
 
 local function OnItem(tt)
@@ -550,12 +574,6 @@ end
 
 local SECTION_ORDER = { "Item", "Source", "Details", "Disenchant", "Gear", "Uses", "Owned", "Compare", "Worth", "More" }
 local panels = {}
-
-local function IsSecret(value)
-	if not issecretvalue then return false end
-	local ok, secret = pcall(issecretvalue, value)
-	return ok and secret and true or false
-end
 
 local function PlainTip(text)
 	if text == nil or IsSecret(text) then return "" end
@@ -1212,6 +1230,18 @@ local function PaintPanel(panel)
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
+	if tip == GameTooltip or tip == ItemRefTooltip then
+		local hasAuction = false
+		for i = 1, #rows do
+			if not rows[i].secret and PlainTip(rows[i].l) == "Auction" then hasAuction = true end
+		end
+		local itemId = ItemIdFromTooltip(tip)
+		if itemId and not hasAuction then
+			rows[#rows + 1] = { l = "Worth", r = "", lr = 0.56, lg = 0.82, lb = 0.94, rr = 1, rg = 1, rb = 1 }
+			rows[#rows + 1] = { l = "Vendor", r = MoneyCol(VendorCopper(itemId)), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+			rows[#rows + 1] = { l = "Auction", r = AuctionText(itemId), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
+		end
+	end
 	if #rows == 0 then
 		-- One empty read while the hover is still up used to hide the panel and flash the native tip.
 		if panel:IsShown() and panel.sig then
@@ -1356,19 +1386,21 @@ local function PaintPanel(panel)
 				end
 				left:SetText(shown)
 				left:SetTextColor(row.lr, row.lg, row.lb)
-				local rowH = 16
+				local rowH = 18
 				if left.GetStringHeight then
 					local ok, height = pcall(left.GetStringHeight, left)
 					if ok and not IsSecret(height) and type(height) == "number" then
-						rowH = math.max(16, height + 3)
+						rowH = math.max(18, height + 4)
 					end
 				end
-				-- A wrapped line that reports one line of height draws the next row on top of it.
-				if rowH < 20 and not row.secret and left.GetStringWidth then
+				-- Measure the full line. A wrapped width hides the real height and the next row draws on top.
+				if not row.secret and left.GetStringWidth then
+					local wrapW = left.GetWidth and left:GetWidth() or 400
+					left:SetWordWrap(false)
 					local okW, stringW = pcall(left.GetStringWidth, left)
-					local wrapW = left.GetWidth and left:GetWidth() or 280
+					left:SetWordWrap(true)
 					if okW and not IsSecret(stringW) and type(stringW) == "number" and not IsSecret(wrapW) and type(wrapW) == "number" and wrapW > 0 and stringW > wrapW + 2 then
-						rowH = math.max(rowH, math.ceil(stringW / wrapW) * 16)
+						rowH = math.max(rowH, math.ceil(stringW / wrapW) * 18)
 					end
 				end
 				if not row.secret and row.r ~= "" then
@@ -1381,6 +1413,15 @@ local function PaintPanel(panel)
 					right:SetTextColor(row.rr, row.rg, row.rb)
 				end
 				y = y - rowH
+				local plainLeft = row.secret and "" or PlainTip(row.l)
+				local nextPlain = ""
+				if list[i + 1] and not list[i + 1].secret then nextPlain = PlainTip(list[i + 1].l) end
+				-- Keep the Use line, the fill list, and the lines after it apart.
+				if plainLeft:find("^Use:") or plainLeft:find("^Use ") then
+					y = y - 8
+				elseif plainLeft:find("^%d") and nextPlain ~= "" and not nextPlain:find("^%d") then
+					y = y - 8
+				end
 				local plain = row.secret and "" or (PlainTip(row.l) .. PlainTip(row.r))
 				local need = 28 + #plain * 6
 				if need > width then width = math.min(need, 440) end
