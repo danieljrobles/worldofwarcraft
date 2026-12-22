@@ -7025,6 +7025,23 @@ function COL.Table.LayoutLine(b, groupLine)
 	end
 end
 
+function COL.Table.LevelColor(level)
+	local player = PlayerLevel()
+	level = tonumber(level) or player
+	local gap = level - player
+	if gap >= 5 then return 1, 0.102, 0.102 end
+	if gap >= 3 then return 1, 0.502, 0.251 end
+	if gap >= -2 then return 1, 1, 0 end
+	local range = 6
+	if C_QuestLog and C_QuestLog.GetTrivialRange then
+		range = SafeNumber(C_QuestLog.GetTrivialRange()) or range
+	elseif GetQuestGreenRange then
+		range = SafeNumber(GetQuestGreenRange()) or range
+	end
+	if -gap <= range then return 0.251, 0.753, 0.251 end
+	return 0.753, 0.753, 0.753
+end
+
 function COL.Table.FillLine(b, row, index, stripe)
 	b.kind = "quest"
 	b.row = row
@@ -7055,12 +7072,7 @@ function COL.Table.FillLine(b, row, index, stripe)
 		b.name:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	end
 	b.cells.lv:SetText(tostring(row.level or "?"))
-	local lr, lg, lb = 0.45, 0.85, 0.5
-	if sev >= 3 then lr, lg, lb = 1, 0.4, 0.33
-	elseif sev >= 2 then lr, lg, lb = 1, 0.67, 0.33
-	elseif sev >= 1 then lr, lg, lb = 1, 0.85, 0.35
-	end
-	b.cells.lv:SetTextColor(lr, lg, lb)
+	b.cells.lv:SetTextColor(COL.Table.LevelColor(row.level))
 	local zone = row.zoneName
 	if type(zone) ~= "string" or zone == "" then
 		b.cells.area:SetText("—")
