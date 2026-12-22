@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Bag Color
+## Notes: Keeps bag icons in color when the locked flag cannot be read.
+## Author: Burro
+## Version: 1.0.0
+## OptionalDeps: Baganator
+
+Core.lua
