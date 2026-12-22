@@ -5604,80 +5604,133 @@ local function BuildDetailPanel()
 	whLabel:SetTextColor(COL.muted[1], COL.muted[2], COL.muted[3])
 	whLabel:SetText("Wowhead")
 
-	local urlBox = CreateFrame("EditBox", nil, d, "InputBoxTemplate")
+	local urlBox = CreateFrame("EditBox", nil, d, "BackdropTemplate")
 	urlBox:SetPoint("BOTTOMLEFT", 14, 78)
 	urlBox:SetPoint("BOTTOMRIGHT", -14, 78)
-	urlBox:SetHeight(20)
+	urlBox:SetHeight(22)
 	urlBox:SetAutoFocus(false)
+	urlBox:SetFontObject(GameFontHighlightSmall)
+	urlBox:SetTextInsets(6, 6, 0, 0)
+	urlBox:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		edgeSize = 1,
+	})
+	urlBox:SetBackdropColor(COL.chip[1], COL.chip[2], COL.chip[3], 1)
+	urlBox:SetBackdropBorderColor(COL.line[1], COL.line[2], COL.line[3], 1)
+	urlBox:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	urlBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	urlBox:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+	urlBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 	d.urlBox = urlBox
 
+	local function Tip(btn, title, line)
+		btn:SetScript("OnEnter", function(self)
+			COL.HoverMark(self, true)
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(title, 1, 1, 1)
+			GameTooltip:AddLine(line, 0.8, 0.8, 0.8, true)
+			GameTooltip:Show()
+		end)
+		btn:SetScript("OnLeave", function(self)
+			COL.HoverMark(self, false)
+			GameTooltip:Hide()
+		end)
+	end
+
+	local function PlaceRow(buttons, y)
+		local gap = 4
+		local width = ((d:GetWidth() or 380) - 28 - gap * (#buttons - 1)) / #buttons
+		for i = 1, #buttons do
+			local btn = buttons[i]
+			btn:ClearAllPoints()
+			btn:SetSize(width, 24)
+			if i == 1 then
+				btn:SetPoint("BOTTOMLEFT", 14, y)
+			else
+				btn:SetPoint("LEFT", buttons[i - 1], "RIGHT", gap, 0)
+			end
+		end
+	end
+
 	local mapBtn = COL.PanelButton(d)
-	mapBtn:SetSize(70, 22)
-	mapBtn:SetPoint("BOTTOMLEFT", 14, 42)
 	mapBtn:SetText("Map")
 	mapBtn:SetScript("OnClick", function()
+		d.abandonArmed = nil
+		if d.dropBtn then d.dropBtn:SetText("Abandon") end
 		if d.row then OpenObjectiveOnMap(d.row) end
 	end)
-	mapBtn:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip:SetText("Open map", 1, 1, 1)
-		GameTooltip:AddLine("Opens the zone map and pins the objective when Questie has a location.", 0.8, 0.8, 0.8, true)
-		GameTooltip:AddLine("If this step has no world pin (item to find, etc.), chat explains what to get instead.", COL.accent[1], COL.accent[2], COL.accent[3], true)
-		GameTooltip:Show()
-	end)
-	mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	Tip(mapBtn, "Map", "Opens the zone map and pins the objective. If this step has no pin, chat says what to get.")
 	d.mapBtn = mapBtn
 
 	local arrowBtn = COL.PanelButton(d)
-	arrowBtn:SetSize(88, 22)
-	arrowBtn:SetPoint("LEFT", mapBtn, "RIGHT", 4, 0)
 	arrowBtn:SetText("Set Arrow")
 	arrowBtn:SetScript("OnClick", function()
-		if d.row then SetArrow(d.row, false, true, true) end
+		d.abandonArmed = nil
+		if d.dropBtn then d.dropBtn:SetText("Abandon") end
+		if d.row then
+			SetArrow(d.row, false, true, true)
+			if COL.SyncDetailMarks then COL.SyncDetailMarks(d.row) end
+		end
 	end)
+	Tip(arrowBtn, "Set Arrow", "Points the TomTom arrow at this quest and keeps it there.")
 	d.arrowBtn = arrowBtn
 
+	local chatBtn = COL.PanelButton(d)
+	chatBtn:SetText("Link")
+	chatBtn:SetScript("OnClick", function()
+		d.abandonArmed = nil
+		if d.dropBtn then d.dropBtn:SetText("Abandon") end
+		local url = d.url
+		if not url then return end
+		d.urlBox:SetFocus()
+		d.urlBox:HighlightText()
+		Print("|cff71d5ff" .. url .. "|r")
+		Print("Wowhead page selected. Copy it with Ctrl+C.")
+	end)
+	Tip(chatBtn, "Link", "Selects the Wowhead address so you can copy it, and prints it in chat.")
+	d.chatBtn = chatBtn
+
 	local hardBtn = COL.PanelButton(d)
-	hardBtn:SetSize(58, 22)
-	hardBtn:SetPoint("BOTTOMLEFT", 14, 12)
 	hardBtn:SetText("Hard")
 	hardBtn:SetScript("OnClick", function()
+		d.abandonArmed = nil
+		if d.dropBtn then d.dropBtn:SetText("Abandon") end
 		if d.row then ApplyQuestMarkToggle(d.row, "hard") end
 	end)
+	Tip(hardBtn, "Hard", "Asks whether to abandon the quest or only hide it from the route. Unshelve puts it back.")
 	d.hardBtn = hardBtn
 
 	local skipBtn = COL.PanelButton(d)
-	skipBtn:SetSize(58, 22)
-	skipBtn:SetPoint("LEFT", hardBtn, "RIGHT", 4, 0)
 	skipBtn:SetText("Skip")
 	skipBtn:SetScript("OnClick", function()
+		d.abandonArmed = nil
+		if d.dropBtn then d.dropBtn:SetText("Abandon") end
 		if d.row then ApplyQuestMarkToggle(d.row, "skip") end
 	end)
+	Tip(skipBtn, "Skip", "Hides the quest from the route and leaves it in your log. Unskip puts it back.")
 	d.skipBtn = skipBtn
 
 	local dropBtn = COL.PanelButton(d)
-	dropBtn:SetSize(72, 22)
-	dropBtn:SetPoint("LEFT", skipBtn, "RIGHT", 4, 0)
 	dropBtn:SetText("Abandon")
 	dropBtn:SetScript("OnClick", function()
 		if not d.row then return end
-		ShowHardDialog(d.row)
-	end)
-	d.dropBtn = dropBtn
-
-	local chatBtn = COL.PanelButton(d)
-	chatBtn:SetSize(52, 22)
-	chatBtn:SetPoint("LEFT", dropBtn, "RIGHT", 4, 0)
-	chatBtn:SetText("Link")
-	chatBtn:SetScript("OnClick", function()
-		local url = d.url
-		if url then
-			Print("|cff71d5ff" .. url .. "|r")
-			Print("Wowhead page for this Forever quest (paste into a browser).")
+		if not d.abandonArmed then
+			d.abandonArmed = true
+			dropBtn:SetText("Confirm")
+			return
+		end
+		d.abandonArmed = nil
+		dropBtn:SetText("Abandon")
+		if AbandonQuestById(d.row.id, d.row.title) then
+			HideQuestDetails()
 		end
 	end)
+	Tip(dropBtn, "Abandon", "Removes the quest from your log. Click again to confirm.")
+	d.dropBtn = dropBtn
+
+	PlaceRow({ mapBtn, arrowBtn, chatBtn }, 42)
+	PlaceRow({ hardBtn, skipBtn, dropBtn }, 12)
 
 	detailUI = d
 	return d
@@ -5688,14 +5741,17 @@ function COL.SyncDetailMarks(row)
 	if not d then return end
 	local mark = row and row.mark
 	if d.hardBtn then
-		local unshelve = mark == "hard"
-		d.hardBtn:SetText(unshelve and "Unshelve" or "Hard")
-		d.hardBtn:SetWidth(unshelve and 78 or 58)
+		d.hardBtn:SetText(mark == "hard" and "Unshelve" or "Hard")
 	end
 	if d.skipBtn then
-		local unskip = mark == "skip"
-		d.skipBtn:SetText(unskip and "Unskip" or "Skip")
-		d.skipBtn:SetWidth(unskip and 64 or 58)
+		d.skipBtn:SetText(mark == "skip" and "Unskip" or "Skip")
+	end
+	if d.arrowBtn then
+		local pinned = arrowManual and row and row.id and lastArrowQuestId == row.id
+		d.arrowBtn:SetText(pinned and "Arrow set" or "Set Arrow")
+	end
+	if d.dropBtn and not d.abandonArmed then
+		d.dropBtn:SetText("Abandon")
 	end
 end
 
@@ -5964,6 +6020,7 @@ ShowQuestDetails = function(row, opts)
 		BuildUI()
 		local d = BuildDetailPanel()
 		d.row = row
+		d.abandonArmed = nil
 		d.stickyOpen = true
 		d.title:SetText(row.title or "Quest")
 
