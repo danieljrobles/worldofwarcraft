@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Gear Better
-## Notes: Debug window compares wearable loot, quest rewards, and vendor gear.
+## Notes: Marks the quest reward to select, and lists each comparison in the debug feed.
 ## Author: Burro
-## Version: 1.0.8
+## Version: 1.0.9
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB

@@ -11,6 +11,10 @@ local pending = false
 local upgrades = {}
 local lootLog = {}
 local lootSeq = 0
+local questPick
+local questMarkTries = 0
+local MarkQuestChoices
+local MoneyText
 
 local SLOT_OF = {
 	INVTYPE_HEAD = "HEAD",
@@ -851,22 +855,48 @@ local function LootJson()
 	local rows = {}
 	for i = 1, #lootLog do
 		local capture = lootLog[i].capture or { seq = lootLog[i].seq, ready = false }
-		local wearable = capture.compare and capture.compare.wearable
-		if not (db.hideUnwearable and wearable == false) then
-			if db.shortItems then
-				rows[#rows + 1] = {
-					seq = capture.seq,
-					time = capture.time,
-					source = capture.source or "loot",
-					item = ShortItem(capture),
-					compare = capture.compare,
-				}
-			else
-				rows[#rows + 1] = capture
-			end
+		local compare = capture.compare
+		local loading = compare and compare.why == "loading"
+		local wearable = compare and compare.wearable
+		local source = capture.source or lootLog[i].source
+		local questRow = source == "quest reward" or source == "quest offer"
+		if questRow or not (db.hideUnwearable and wearable == false and not loading) then
+			rows[#rows + 1] = capture
 		end
 	end
-	return JsonValue(rows, "")
+	if not db.shortItems then return JsonValue(rows, "") end
+	local lines = {}
+	for i = 1, #rows do
+		local capture = rows[i]
+		local compare = capture.compare or {}
+		local info = capture.itemInfo or {}
+		local worn = compare.worn and compare.worn.name or (compare.wearable and "empty slot" or "-")
+		local verdict = "skip"
+		if compare.why == "loading" then
+			verdict = "loading"
+		elseif compare.wearable and compare.better then
+			verdict = string.format("BETTER %+.1f", compare.delta or 0)
+		elseif compare.wearable then
+			verdict = string.format("worse %+.1f", compare.delta or 0)
+		elseif compare.why then
+			verdict = compare.why
+		end
+		lines[#lines + 1] = string.format(
+			"%s  %s  %s  %s  vs %s  sell %s",
+			capture.source or "loot",
+			info.name or capture.link or "?",
+			compare.slot or capture.slot or "-",
+			verdict,
+			worn,
+			MoneyText(info.sellPrice)
+		)
+	end
+	if questPick then
+		lines[#lines + 1] = ""
+		lines[#lines + 1] = "Select this: " .. questPick
+	end
+	if #lines == 0 then return "No wearable rows." end
+	return table.concat(lines, "\n")
 end
 
 local function BuildPanel()
@@ -994,7 +1024,7 @@ local function BuildPanel()
 				bits[#bits + 1] = counts[source] .. " " .. source
 			end
 		end
-		self.sub:SetText((#bits > 0 and table.concat(bits, " · ") or "Feed is empty.") .. ". Comparison is in compare.")
+		self.sub:SetText((#bits > 0 and table.concat(bits, " · ") or "Feed is empty.") .. (db.shortItems and ". One line per item." or ". Comparison is in compare."))
 		if #lootLog > 0 and (text == "[]" or text == "") then
 			self.sub:SetText(table.concat(bits, " · ") .. ". Wearable filter hid every row. Click Wearable to show all.")
 		end
@@ -1066,6 +1096,7 @@ local function NoteLoot(msg, ...)
 end
 
 local lastOfferKey
+local lastOfferLinks = {}
 
 local function NoteOffer(source, link, extra)
 	if type(link) ~= "string" or link == "" or IsSecret(link) then return end
@@ -1094,13 +1125,22 @@ end
 
 local function RecordOffers(source, links, extra)
 	if not db or not db.debug then return end
-	local key = source .. ":" .. table.concat(links, ",")
-	if key == lastOfferKey or #links == 0 then return end
-	lastOfferKey = key
-	for i = 1, #links do
-		NoteOffer(source, links[i], extra)
+	if #links == 0 then return end
+	local key = source .. ":" .. tostring(extra and extra.quest or "")
+	if key ~= lastOfferKey then
+		lastOfferKey = key
+		lastOfferLinks = {}
 	end
-	ShowDebug()
+	local added = false
+	for i = 1, #links do
+		local link = links[i]
+		if link and not lastOfferLinks[link] then
+			lastOfferLinks[link] = true
+			NoteOffer(source, link, extra)
+			added = true
+		end
+	end
+	if added then ShowDebug() end
 end
 
 local function QuestOfferLinks()
@@ -1133,9 +1173,180 @@ local function MerchantLinks()
 	return links
 end
 
+function MoneyText(copper)
+	copper = Num(copper)
+	if not copper then return "-" end
+	local gold = math.floor(copper / 10000)
+	local silver = math.floor((copper % 10000) / 100)
+	local rest = copper % 100
+	if gold > 0 then return string.format("%dg %ds %dc", gold, silver, rest) end
+	if silver > 0 then return string.format("%ds %dc", silver, rest) end
+	return tostring(rest) .. "c"
+end
+
+local function EachQuestButton(fn)
+	local seen = {}
+	local function add(btn)
+		if btn and not seen[btn] then
+			seen[btn] = true
+			fn(btn)
+		end
+	end
+	local rewards = _G.QuestInfoRewardsFrame
+	if rewards then
+		if rewards.RewardButtons then
+			for _, btn in ipairs(rewards.RewardButtons) do add(btn) end
+		end
+		for i = 1, 10 do
+			add(rewards["QuestInfoItem" .. i])
+			add(rewards["Item" .. i])
+			add(_G["QuestInfoRewardsFrameQuestInfoItem" .. i])
+		end
+	end
+	for i = 1, 10 do
+		add(_G["QuestInfoItem" .. i])
+		add(_G["QuestRewardItem" .. i])
+	end
+end
+
+local function ClearQuestMarks()
+	EachQuestButton(function(btn)
+		if btn.gearBetterPick then btn.gearBetterPick:Hide() end
+	end)
+end
+
+local function ButtonItemId(btn)
+	local link = Plain(rawget(btn, "link"))
+	if not link and btn.GetItem then
+		local ok, _, itemLink = pcall(btn.GetItem, btn)
+		if ok then link = Plain(itemLink) end
+	end
+	if type(link) == "string" then return tonumber(link:match("item:(%d+)")) end
+	return nil
+end
+
+local function SellPrice(link)
+	local info = FullItemInfo(link)
+	if not info then return nil end
+	return info.sellPrice
+end
+
+function MarkQuestChoices()
+	questPick = nil
+	ClearQuestMarks()
+	if not GetQuestItemLink or not GetNumQuestChoices then return end
+	local count = Num(GetNumQuestChoices()) or 0
+	if count <= 0 then return end
+
+	local classFile, _, level = PlayerBits()
+	local choices = {}
+	local loading = false
+	local winners = {}
+	for i = 1, count do
+		local ok, link = pcall(GetQuestItemLink, "choice", i)
+		link = ok and Plain(link) or nil
+		if type(link) == "string" then
+			local wearable, why = CanUse(link, classFile, level)
+			local compare = wearable and BuildCompare(link) or { wearable = false, why = why }
+			local price = SellPrice(link)
+			if why == "loading" or price == nil then loading = true end
+			choices[i] = {
+				index = i,
+				id = tonumber(link:match("item:(%d+)")),
+				link = link,
+				name = ItemInfo(link) or link,
+				wearable = wearable and true or false,
+				better = compare.better and true or false,
+				price = price,
+			}
+			if choices[i].wearable and choices[i].better then
+				winners[i] = choices[i]
+			end
+		else
+			loading = true
+		end
+	end
+
+	local picks = {}
+	local reason
+	for i = 1, count do
+		if winners[i] then
+			picks[#picks + 1] = winners[i]
+			reason = "upgrade"
+		end
+	end
+	if #picks == 0 and (not loading or questMarkTries >= 10) then
+		local best
+		for i = 1, count do
+			local choice = choices[i]
+			if choice and choice.price ~= nil and (not best or choice.price > best.price) then
+				best = choice
+			end
+		end
+		if best then
+			picks[1] = best
+			reason = "best value"
+		end
+	end
+	if #picks > 0 then
+		local names = {}
+		for i = 1, #picks do names[#names + 1] = picks[i].name or "?" end
+		questPick = table.concat(names, ", ") .. " · " .. reason
+	end
+
+	local pickIds = {}
+	for i = 1, #picks do
+		if picks[i].id then pickIds[picks[i].id] = true end
+	end
+
+	local shownIndex = 0
+	EachQuestButton(function(btn)
+		if not (btn.IsShown and btn:IsShown()) then return end
+		shownIndex = shownIndex + 1
+		if not btn.gearBetterPick then
+			local tag = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+			tag:SetPoint("BOTTOM", btn, "TOP", 0, 1)
+			tag:SetText("Select this")
+			btn.gearBetterPick = tag
+		end
+		local kind = rawget(btn, "type")
+		local index = Num(rawget(btn, "index"))
+		if not index and btn.GetID then index = Num(btn:GetID()) end
+		local id = ButtonItemId(btn)
+		local show = false
+		if kind ~= "reward" then
+			if id and pickIds[id] then
+				show = true
+			elseif kind == "choice" and index and winners[index] then
+				show = true
+			elseif kind == "choice" and index and picks[1] and picks[1].index == index and reason == "best value" then
+				show = true
+			elseif (not kind or kind == "choice") and choices[shownIndex] then
+				local choice = choices[shownIndex]
+				if choice and ((choice.wearable and choice.better) or (reason == "best value" and picks[1] and picks[1].index == choice.index)) then
+					show = true
+				end
+			end
+		end
+		btn.gearBetterPick:SetShown(show)
+	end)
+
+	if loading and questMarkTries < 10 and C_Timer and C_Timer.After then
+		questMarkTries = questMarkTries + 1
+		C_Timer.After(0.3, function()
+			if QuestFrame and QuestFrame:IsShown() then MarkQuestChoices() end
+		end)
+	elseif not loading then
+		questMarkTries = 0
+	end
+	if panel and panel:IsShown() and panel.Refresh then panel:Refresh() end
+end
+
 local function CaptureQuestOffers(kind)
 	local title = GetTitleText and Plain(GetTitleText()) or nil
+	questMarkTries = 0
 	RecordOffers(kind, QuestOfferLinks(), { quest = title })
+	MarkQuestChoices()
 end
 
 local function CaptureMerchant()
@@ -1150,6 +1361,7 @@ local function RefreshLootRows()
 			lootLog[i].capture.error = tostring(err)
 		end
 	end
+	if MarkQuestChoices and QuestFrame and QuestFrame:IsShown() then MarkQuestChoices() end
 	if panel and panel:IsShown() then panel:Refresh() end
 end
 
@@ -1211,6 +1423,7 @@ events:RegisterEvent("CHAT_MSG_LOOT")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:RegisterEvent("QUEST_DETAIL")
 events:RegisterEvent("QUEST_COMPLETE")
+events:RegisterEvent("QUEST_FINISHED")
 events:RegisterEvent("MERCHANT_SHOW")
 events:RegisterEvent("MERCHANT_UPDATE")
 events:SetScript("OnEvent", function(_, event, arg1, ...)
@@ -1222,6 +1435,15 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		EnsureDB()
 		LoadGearQuestStats()
 		HookTips()
+		if QuestInfo_Display and hooksecurefunc then
+			pcall(hooksecurefunc, "QuestInfo_Display", function()
+				if C_Timer and C_Timer.After then
+					C_Timer.After(0, MarkQuestChoices)
+				else
+					MarkQuestChoices()
+				end
+			end)
+		end
 		if db.debug then
 			ShowDebug()
 			Print("debug · loot window · /gb")
@@ -1240,9 +1462,16 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		local kind = event == "QUEST_COMPLETE" and "quest reward" or "quest offer"
 		if C_Timer and C_Timer.After then
 			C_Timer.After(0, function() CaptureQuestOffers(kind) end)
+			C_Timer.After(0.25, function() CaptureQuestOffers(kind) end)
+			C_Timer.After(0.6, function() CaptureQuestOffers(kind) end)
 		else
 			CaptureQuestOffers(kind)
 		end
+		return
+	end
+	if event == "QUEST_FINISHED" then
+		questPick = nil
+		ClearQuestMarks()
 		return
 	end
 	if event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
@@ -1255,6 +1484,10 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	end
 	if db and db.debug and (event == "GET_ITEM_INFO_RECEIVED" or event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED") then
 		RefreshLootRows()
+		return
+	end
+	if event == "GET_ITEM_INFO_RECEIVED" and MarkQuestChoices and QuestFrame and QuestFrame:IsShown() then
+		MarkQuestChoices()
 		return
 	end
 	if event == "PLAYER_LOGIN" then return end
