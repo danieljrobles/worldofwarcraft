@@ -9,6 +9,8 @@ local panel
 local scanTip
 local pending = false
 local upgrades = {}
+local lootLog = {}
+local lootSeq = 0
 
 local SLOT_OF = {
 	INVTYPE_HEAD = "HEAD",
@@ -133,6 +135,7 @@ local function EnsureDB()
 	db = GearBetterDB
 	charDb = GearBetterCharDB
 	db.chars = db.chars or {}
+	if db.debug == nil then db.debug = true end
 	if charDb.build == "" then charDb.build = nil end
 end
 
@@ -477,6 +480,7 @@ local function Refresh()
 end
 
 local function QueueRefresh()
+	if db and db.debug then return end
 	if pending then return end
 	pending = true
 	C_Timer.After(0.2, function()
@@ -542,6 +546,7 @@ function GearBetterMarkBags()
 end
 
 local function AddTip(tt, link)
+	if db and db.debug then return end
 	if not tt or not link or tt.gearBetterLink == link then return end
 	local classFile, _, level = PlayerBits()
 	local weights = GearBetterWeights.For(classFile, CurrentBuild(), level)
@@ -578,11 +583,25 @@ local function HookTips()
 	GameTooltip:HookScript("OnTooltipCleared", function(self) self.gearBetterLink = nil end)
 end
 
+local function FillLootRow(entry)
+	local name, link, quality, ilvl, reqLevel, subclass, equipLoc = ItemInfo(entry.link)
+	entry.name = name
+	entry.quality = quality
+	entry.ilvl = ilvl
+	entry.reqLevel = reqLevel
+	entry.subclass = subclass
+	entry.equipLoc = equipLoc
+	entry.slot = SLOT_OF[equipLoc or ""]
+	entry.ready = name ~= nil
+	if link then entry.link = link end
+	if not name then RequestItem(entry.id) end
+end
+
 local function BuildPanel()
 	if panel then return panel end
 	local f = CreateFrame("Frame", "GearBetterPanel", UIParent, "BackdropTemplate")
-	f:SetSize(340, 280)
-	f:SetPoint("CENTER", 280, 40)
+	f:SetSize(520, 360)
+	f:SetPoint("CENTER", 220, 20)
 	f:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -599,41 +618,97 @@ local function BuildPanel()
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	title:SetPoint("TOPLEFT", 12, -10)
-	title:SetText("Gear Better")
+	title:SetText("Gear Better  debug")
 	f.title = title
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", 12, -28)
+	sub:SetText("Looted items. Upgrade checks are paused.")
 	f.sub = sub
 
 	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 	close:SetPoint("TOPRIGHT", 2, 2)
 
+	local clear = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	clear:SetSize(64, 20)
+	clear:SetPoint("TOPRIGHT", -28, -8)
+	clear:SetText("Clear")
+	clear:SetScript("OnClick", function()
+		lootLog = {}
+		lootSeq = 0
+		f:Refresh()
+	end)
+
 	f.rows = {}
-	for i = 1, 8 do
+	for i = 1, 12 do
 		local row = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row:SetPoint("TOPLEFT", 12, -48 - (i - 1) * 26)
-		row:SetWidth(316)
+		row:SetPoint("TOPLEFT", 12, -52 - (i - 1) * 24)
+		row:SetWidth(496)
 		row:SetJustifyH("LEFT")
 		f.rows[i] = row
 	end
 
 	function f:Refresh()
-		local classFile, raceFile, level = PlayerBits()
-		local build = CurrentBuild()
-		self.sub:SetText(string.format("%s  %s  level %d  %s", classFile or "?", raceFile or "?", level, GearBetterWeights.Label(build)))
-		for i = 1, 8 do
-			local entry = upgrades[i]
+		self.sub:SetText(string.format("Looted items: %d. Upgrade checks are paused.", #lootLog))
+		local first = math.max(1, #lootLog - 11)
+		for i = 1, 12 do
+			local entry = lootLog[first + i - 1]
 			if entry then
-				self.rows[i]:SetText(string.format("%s  %s  +%.1f", entry.cmp.slot, entry.cmp.item.name or "?", entry.cmp.delta))
+				local state = entry.ready and "ready" or "waiting"
+				local slot = entry.slot or entry.equipLoc or "-"
+				self.rows[i]:SetText(string.format(
+					"%d  %s  id %s  %s  %s  ilvl %s  req %s  x%s",
+					entry.seq,
+					entry.link or entry.name or "?",
+					tostring(entry.id or "?"),
+					state,
+					tostring(slot),
+					tostring(entry.ilvl or "-"),
+					tostring(entry.reqLevel or "-"),
+					tostring(entry.qty or 1)
+				))
 			else
-				self.rows[i]:SetText(i == 1 and "No bag upgrades for this build." or "")
+				self.rows[i]:SetText(i == 1 and #lootLog == 0 and "Loot something to fill this window." or "")
 			end
 		end
 	end
 
 	panel = f
 	return f
+end
+
+local function ShowDebug()
+	local f = BuildPanel()
+	f:Show()
+	f:Refresh()
+end
+
+local function NoteLoot(msg)
+	if type(msg) ~= "string" then return end
+	local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+	if not plain:find("You receive", 1, true) then return end
+	local link = msg:match("(|c%x+|Hitem:.-|h.-|h|r)") or msg:match("(|Hitem:.-|h.-|h)")
+	if not link then return end
+	local qty = tonumber(plain:match("x(%d+)")) or 1
+	lootSeq = lootSeq + 1
+	local entry = {
+		seq = lootSeq,
+		link = link,
+		id = tonumber(link:match("item:(%d+)")),
+		qty = qty,
+		raw = plain,
+	}
+	FillLootRow(entry)
+	lootLog[#lootLog + 1] = entry
+	if #lootLog > 40 then table.remove(lootLog, 1) end
+	ShowDebug()
+end
+
+local function RefreshLootRows()
+	for i = 1, #lootLog do
+		if not lootLog[i].ready then FillLootRow(lootLog[i]) end
+	end
+	if panel and panel:IsShown() then panel:Refresh() end
 end
 
 local function SetBuild(build)
@@ -655,6 +730,10 @@ local function SetBuild(build)
 end
 
 local function OnLoot(msg)
+	if db and db.debug then
+		NoteLoot(msg)
+		return
+	end
 	if type(msg) ~= "string" then return end
 	local link = msg:match("(|c%x+|Hitem:.-|h.-|h|r)") or msg:match("(|Hitem:.-|h.-|h)")
 	if not link then return end
@@ -675,7 +754,7 @@ SlashCmdList.GEARBETTER = function(msg)
 		return
 	end
 	local f = BuildPanel()
-	Refresh()
+	if not (db and db.debug) then Refresh() end
 	if f:IsShown() then f:Hide() else f:Show(); f:Refresh() end
 end
 
@@ -697,13 +776,22 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		EnsureDB()
 		LoadGearQuestStats()
 		HookTips()
-		Refresh()
-		Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
+		if db.debug then
+			ShowDebug()
+			Print("debug · loot window · /gb")
+		else
+			Refresh()
+			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
+		end
 		return
 	end
 	if event == "CHAT_MSG_LOOT" then
 		OnLoot(arg1)
 		QueueRefresh()
+		return
+	end
+	if event == "GET_ITEM_INFO_RECEIVED" and db and db.debug then
+		RefreshLootRows()
 		return
 	end
 	if event == "PLAYER_LOGIN" then return end
