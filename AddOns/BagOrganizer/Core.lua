@@ -140,6 +140,7 @@ local function Classify(entry)
 	local typ = info.itemType or ""
 	local sub = info.subType or ""
 	local tip = TipText(entry.link)
+	entry.tip = tip
 	local quality = entry.quality or info.quality
 	if entry.itemID == 6948 or TextHas(name, "hearthstone") then
 		entry.bucket = "hearth"
@@ -240,8 +241,11 @@ local function QuestLog()
 						title = title,
 						index = i,
 						complete = Plain(info.isComplete) == true,
+						region = quests.region,
 					}
 				end
+			elseif infoOk and type(info) == "table" and Plain(info.isHeader) and type(Plain(info.title)) == "string" then
+				quests.region = Plain(info.title)
 			end
 		end
 		if #quests > 0 then return quests end
@@ -254,12 +258,15 @@ local function QuestLog()
 		local titleOk, title, _, _, isHeader, _, complete, _, questID = pcall(GetQuestLogTitle, i)
 		title = titleOk and Plain(title) or nil
 		questID = Plain(questID)
-		if type(title) == "string" and title ~= "" and not Plain(isHeader) and questID then
+		if type(title) == "string" and title ~= "" and Plain(isHeader) then
+			quests.region = title
+		elseif type(title) == "string" and title ~= "" and not Plain(isHeader) and questID then
 			quests[#quests + 1] = {
 				id = questID,
 				title = title,
 				index = i,
 				complete = Plain(complete) == 1 or Plain(complete) == true,
+				region = quests.region,
 			}
 		end
 	end
@@ -308,20 +315,68 @@ local function QuestNeeds(quest)
 	return ids, names
 end
 
+local function QuestDone(questID)
+	questID = tonumber(questID)
+	if not questID then return false end
+	local fn = (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted) or IsQuestFlaggedCompleted
+	if type(fn) ~= "function" then return false end
+	local ok, done = pcall(fn, questID)
+	done = ok and Plain(done)
+	return done == true or done == 1
+end
+
+local function StartQuestId(itemID)
+	itemID = tonumber(itemID)
+	if not itemID or not QuestieDB or type(QuestieDB.QueryItemSingle) ~= "function" then return nil end
+	local ok, questID = pcall(QuestieDB.QueryItemSingle, itemID, "startQuest")
+	questID = ok and tonumber(Plain(questID)) or nil
+	if questID and questID > 0 then return questID end
+end
+
+local function QuestRegion(questID, fallback)
+	if type(fallback) == "string" and fallback ~= "" then return fallback end
+	questID = tonumber(questID)
+	if questID and QuestieDB and type(QuestieDB.QueryQuestSingle) == "function" then
+		local ok, zone = pcall(QuestieDB.QueryQuestSingle, questID, "zoneOrSort")
+		zone = ok and tonumber(Plain(zone)) or nil
+		if zone and zone > 0 and C_Map and C_Map.GetAreaInfo then
+			local nameOk, name = pcall(C_Map.GetAreaInfo, zone)
+			name = nameOk and Plain(name) or nil
+			if type(name) == "string" and name ~= "" then return name end
+		end
+	end
+	return "Quest"
+end
+
+local function ZoneBucket(region)
+	local key = tostring(region or "Quest"):lower():gsub("[^%w]+", "_")
+	return "questzone:" .. key, region or "Quest"
+end
+
 AssignQuests = function()
 	local quests = QuestLog()
-	local needs = {}
+	local needs, inLog = {}, {}
 	for i = 1, #quests do
 		local ids, names = QuestNeeds(quests[i])
 		needs[i] = { ids = ids, names = names }
+		inLog[quests[i].id] = quests[i]
 	end
 	for s = 1, #scan do
 		local entry = scan[s]
-		if entry.bucket == "quest" then
+		local startID = StartQuestId(entry.itemID)
+		local begins = TextHas(entry.tip, "begins a quest") or TextHas(entry.tip, "starts a quest")
+		if startID or begins then
+			if startID and QuestDone(startID) and not inLog[startID] then
+				entry.bucket = "questdone"
+			else
+				entry.bucket = "queststart"
+			end
+		else
+			local matched
 			local itemName = type(entry.name) == "string" and entry.name:lower() or ""
 			for i = 1, #quests do
 				local hit = entry.itemID and needs[i].ids[entry.itemID]
-				if not hit and itemName ~= "" then
+				if not hit and itemName ~= "" and entry.bucket == "quest" then
 					for n = 1, #needs[i].names do
 						if needs[i].names[n]:find(itemName, 1, true) then
 							hit = true
@@ -330,12 +385,16 @@ AssignQuests = function()
 					end
 				end
 				if hit then
-					entry.bucket = "quest:" .. tostring(quests[i].id)
-					entry.questTitle = quests[i].title
-					entry.questOrder = i
-					entry.questComplete = quests[i].complete
+					matched = quests[i]
 					break
 				end
+			end
+			if matched then
+				local bucket, region = ZoneBucket(QuestRegion(matched.id, matched.region))
+				entry.bucket = bucket
+				entry.questRegion = region
+			elseif entry.bucket == "quest" then
+				entry.bucket = "quest"
 			end
 		end
 	end
@@ -349,7 +408,9 @@ local CATEGORY = {
 	food = { key = "bo_food", name = "Food", search = "#food", priority = 3, section = "Use" },
 	drink = { key = "bo_drink", name = "Drink", search = "drink|water", priority = 3, section = "Use" },
 	camping = { key = "bo_camping", name = "Camping", search = "tent|campfire|torch|bedroll", priority = 3, section = "Use" },
-	quest = { key = "bo_quest", name = "Other quest items", search = "#quest", priority = 4, section = "Quests" },
+	queststart = { key = "bo_quest_start", name = "Starts a quest", search = "", priority = 7, section = "Quests" },
+	quest = { key = "bo_quest", name = "Quest", search = "#quest", priority = 4, section = "Quests" },
+	questdone = { key = "bo_quest_done", name = "Done", search = "", priority = 5, section = "Quests" },
 	trinket = { key = "bo_trinket", name = "Trinkets", search = "trinket", priority = 3, section = "Equipment" },
 	herb = { key = "bo_herb", name = "Herbs", search = "#herb", priority = 3, section = "Crafting" },
 	ore = { key = "bo_ore", name = "Ore", search = "ore", priority = 3, section = "Crafting" },
@@ -406,29 +467,31 @@ local function BuildPlan()
 			if present.trade then cats[#cats + 1] = { key = "default_tradegoods", name = "Trade Goods", builtin = true } end
 		elseif sectionName == "Quests" then
 			cats = {}
-			local seen = {}
-			local ordered = {}
-			for i = 1, #scan do
-				local entry = scan[i]
-				if entry.questOrder and not seen[entry.bucket] then
-					seen[entry.bucket] = true
-					ordered[#ordered + 1] = entry
+			if present.queststart then cats[#cats + 1] = CATEGORY.queststart end
+			local regions = {}
+			for bucket in pairs(present) do
+				if type(bucket) == "string" and bucket:sub(1, 10) == "questzone:" then
+					regions[#regions + 1] = bucket
 				end
 			end
-			table.sort(ordered, function(a, b) return (a.questOrder or 99) < (b.questOrder or 99) end)
-			for i = 1, #ordered do
-				local entry = ordered[i]
-				local label = entry.questTitle or "Quest"
-				if entry.questComplete then label = label .. "  done" end
+			table.sort(regions, function(a, b)
+				local left = (items[a] and items[a][1] and items[a][1].questRegion) or a
+				local right = (items[b] and items[b][1] and items[b][1].questRegion) or b
+				return left < right
+			end)
+			for i = 1, #regions do
+				local bucket = regions[i]
+				local region = items[bucket][1].questRegion or "Quest"
 				cats[#cats + 1] = {
-					key = "bo_" .. entry.bucket:gsub(":", "_"),
-					name = label,
+					key = "bo_" .. bucket:gsub(":", "_"),
+					name = region,
 					search = "",
 					priority = 6,
-					bucket = entry.bucket,
+					bucket = bucket,
 				}
 			end
 			if present.quest then cats[#cats + 1] = CATEGORY.quest end
+			if present.questdone then cats[#cats + 1] = CATEGORY.questdone end
 		end
 		if #cats > 0 then
 			plan.sections[#plan.sections + 1] = { name = sectionName, cats = cats }
@@ -499,7 +562,7 @@ local function Signature()
 	end
 	for i = 1, #scan do
 		local entry = scan[i]
-		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" or (type(entry.bucket) == "string" and entry.bucket:sub(1, 6) == "quest:") then
+		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or (type(entry.bucket) == "string" and entry.bucket:sub(1, 5) == "quest") then
 			bits[#bits + 1] = tostring(entry.itemID) .. tostring(entry.bucket)
 		end
 	end
@@ -574,7 +637,7 @@ local function Apply()
 				end
 			end
 			local rows = bucket and plan.items[bucket] or {}
-			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "quest" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 6) == "quest:")) then
+			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 5) == "quest")) then
 				for i = 1, #rows do
 					if rows[i].itemID then
 						mods[cat.key].addedItems["i:" .. tostring(rows[i].itemID)] = true
