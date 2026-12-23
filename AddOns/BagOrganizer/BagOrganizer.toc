@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Bag Organizer
-## Notes: Files bag items into the Baganator sections and categories already set up.
+## Notes: Builds bag sections and categories from the items you are carrying.
 ## Author: Burro
-## Version: 1.0.1
+## Version: 1.0.2
 ## Dependencies: BurroSkin
 ## OptionalDeps: GearBetter, QuestRoute, LootValue, ResourceTracker, Baganator, Peddler
 ## SavedVariables: BagOrganizerDB

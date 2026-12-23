@@ -1,42 +1,18 @@
 --[[
-  Bag Organizer. Files bag items into the Baganator sections and categories already set up.
-  Baganator keeps drawing the bags.
+  Bag Organizer. Builds Baganator sections and categories from the bags,
+  then keeps items filed there. Baganator keeps drawing the bags.
 ]]
 
 local ADDON = ...
 BagOrganizerDB = BagOrganizerDB or {}
 
-local DEFAULT_LABEL = {
-	default_hearthstone = "Hearthstone",
-	default_consumable = "Consumable",
-	default_questitem = "Quest",
-	default_auto_equipment_sets = "Equipment Sets",
-	default_weapon = "Weapon",
-	default_armor = "Armor",
-	default_tradegoods = "Trade Goods",
-	default_reagent = "Reagent",
-	default_recipe = "Recipe",
-	default_spell_reagent = "Spell Reagent",
-	default_projectile = "Projectile",
-	default_container = "Bag",
-	default_quiver = "Quiver",
-	default_key = "Key",
-	default_miscellaneous = "Miscellaneous",
-	default_junk = "Junk",
-	default_other = "Other",
-	default_special_empty = "Empty",
-}
-
-local UNGORO = {
-	[11018] = true, [11184] = true, [11185] = true, [11186] = true, [11188] = true,
-	[11315] = true, [11316] = true, [11478] = true, [11479] = true,
-	[11829] = true, [11830] = true, [11831] = true, [11834] = true,
-}
-
 local db
 local frame
 local scan = {}
-local categories = {}
+local plan = {}
+local applying = false
+local queued = false
+local scanTip
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff8fd0f0Bag Organizer|r  " .. tostring(msg))
@@ -61,6 +37,7 @@ local function EnsureDB()
 	db.x = db.x or 280
 	db.y = db.y or 40
 	if db.shown == nil then db.shown = true end
+	if db.auto == nil then db.auto = true end
 end
 
 local function Profile()
@@ -69,27 +46,61 @@ local function Profile()
 	return BAGANATOR_CONFIG.Profiles[name] or BAGANATOR_CONFIG.Profiles.DEFAULT
 end
 
+local function Copy(value)
+	if type(value) ~= "table" then return value end
+	local out = {}
+	for key, child in pairs(value) do out[key] = Copy(child) end
+	return out
+end
+
+local function TextHas(text, bit)
+	return type(text) == "string" and text:lower():find(bit, 1, true) ~= nil
+end
+
+local function TipText(link)
+	if not link then return "" end
+	if not scanTip then
+		scanTip = CreateFrame("GameTooltip", "BagOrganizerScanTip", nil, "GameTooltipTemplate")
+	end
+	scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+	local ok = pcall(scanTip.SetHyperlink, scanTip, link)
+	if not ok then
+		scanTip:Hide()
+		return ""
+	end
+	local bits = {}
+	for i = 1, scanTip:NumLines() do
+		local line = _G["BagOrganizerScanTipTextLeft" .. i]
+		local text = line and Plain(line:GetText())
+		if type(text) == "string" then bits[#bits + 1] = text end
+	end
+	scanTip:Hide()
+	return table.concat(bits, "\n")
+end
+
 local function ItemInfo(link, itemID)
 	local key = link or itemID
-	if not key or not GetItemInfo then return nil end
-	local ok, name, _, quality, _, _, itemType, subType, stack, equipLoc, _, sell = pcall(GetItemInfo, key)
+	if not key then return nil end
+	local getter = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	if not getter then return nil end
+	local ok, name, _, quality, _, _, itemType, subType, stack, equipLoc, _, sell, classID = pcall(getter, key)
 	if not ok then return nil end
 	name = Plain(name)
-	quality = Plain(quality)
-	itemType = Plain(itemType)
-	subType = Plain(subType)
-	stack = Plain(stack)
-	equipLoc = Plain(equipLoc)
-	sell = Plain(sell)
-	if type(name) ~= "string" then return nil end
+	if type(name) ~= "string" then
+		if itemID and C_Item and C_Item.RequestLoadItemDataByID then
+			pcall(C_Item.RequestLoadItemDataByID, itemID)
+		end
+		return nil
+	end
 	return {
 		name = name,
-		quality = type(quality) == "number" and quality or nil,
-		itemType = type(itemType) == "string" and itemType or nil,
-		subType = type(subType) == "string" and subType or nil,
-		stack = type(stack) == "number" and stack or 1,
-		equipLoc = type(equipLoc) == "string" and equipLoc or nil,
-		sell = type(sell) == "number" and sell or 0,
+		quality = Plain(quality),
+		itemType = Plain(itemType),
+		subType = Plain(subType),
+		stack = Plain(stack) or 1,
+		equipLoc = Plain(equipLoc),
+		sell = Plain(sell) or 0,
+		classID = Plain(classID),
 	}
 end
 
@@ -107,169 +118,92 @@ local function SlotInfo(bag, slot)
 		link = link,
 		count = Plain(info.stackCount) or 1,
 		quality = Plain(info.quality),
-		locked = info.isLocked == true,
 		hasNoValue = info.hasNoValue == true,
 	}
 end
 
-local function LoadCategories()
-	categories = {}
-	local profile = Profile()
-	if not profile then return categories end
-	local custom = profile.custom_categories or {}
-	local mods = profile.category_modifications or {}
-	local sections = profile.category_sections or {}
-	local section
-	for _, source in ipairs(profile.category_display_order or {}) do
-		if source == "__end" then
-			section = nil
-		elseif type(source) == "string" and source:sub(1, 1) == "_" then
-			local id = source:sub(2)
-			section = sections[id] and sections[id].name or id
-		elseif source ~= "----" then
-			local label = DEFAULT_LABEL[source]
-			local search = ""
-			if custom[source] then
-				label = custom[source].name or source
-				search = custom[source].search or ""
-			end
-			if label then
-				categories[#categories + 1] = {
-					key = source,
-					label = label,
-					section = section,
-					search = search,
-					custom = custom[source] ~= nil,
-					added = mods[source] and mods[source].addedItems or nil,
-				}
-			end
-		end
-	end
-	return categories
-end
-
-local function AddedCategory(itemID)
-	if not itemID then return nil end
-	local key = "i:" .. tostring(itemID)
-	local fallback
-	for i = 1, #categories do
-		local cat = categories[i]
-		if cat.added and cat.added[key] then
-			if cat.custom then return cat end
-			fallback = fallback or cat
-		end
-	end
-	return fallback
-end
-
-local function TextHas(text, bit)
-	return type(text) == "string" and text:lower():find(bit, 1, true) ~= nil
-end
-
-local function MatchesSearch(search, info)
-	if type(search) ~= "string" or search == "" or not info then return false end
-	local bit = search:lower():gsub("^#", "")
-	if bit == "" then return false end
-	return TextHas(info.subType, bit) or TextHas(info.itemType, bit) or TextHas(info.name, bit)
-end
-
-local function MatchesCustom(cat, info, entry)
-	if not cat or not cat.custom or not info then return false end
-	if MatchesSearch(cat.search, info) then return true end
-	local name = (cat.label or ""):lower()
-	local item = (info.name or ""):lower()
-	local sub = info.subType or ""
-	local typ = info.itemType or ""
-	if name:find("ungoro", 1, true) then
-		return UNGORO[entry.itemID] == true or TextHas(item, "ungoro")
-	end
-	if name == "camping" then
-		return TextHas(item, "camp") or TextHas(item, "tent") or TextHas(item, "bedroll") or TextHas(item, "torch")
-	end
-	if name == "meals" or name == "meal" then
-		return sub == "Food & Drink" or TextHas(sub, "food")
-	end
-	if name == "healing" then
-		return sub == "Potion" and (TextHas(item, "heal") or TextHas(item, "health") or TextHas(item, "rejuv"))
-	end
-	if name == "dps" then
-		return (sub == "Potion" or sub == "Elixir" or sub == "Flask") and not TextHas(item, "heal") and not TextHas(item, "mana") and not TextHas(item, "health")
-	end
-	if name == "pots" or name == "potions" then
-		return sub == "Potion" or sub == "Elixir"
-	end
-	if name == "herbs" or name == "herb" then
-		return sub == "Herb"
-	end
-	if name == "mining" then
-		return sub == "Metal & Stone" or TextHas(item, "ore")
-	end
-	if name == "cooking" then
-		return sub == "Cooking" or sub == "Meat"
-	end
-	if name == "fishing" or name == "fish" then
-		return TextHas(item, "fish") or sub == "Fishing"
-	end
-	if name == "quest" or name:find("crusade", 1, true) then
-		return typ == "Quest"
-	end
-	if name == "trinket" or name == "trinkets" then
-		return info.equipLoc == "INVTYPE_TRINKET"
-	end
-	if name == "scroll" or name == "scrolls" then
-		return TextHas(item, "scroll")
-	end
-	if name == "blacksmith" then
-		return sub == "Metal & Stone" or TextHas(item, "bar")
-	end
-	return false
-end
-
-local function DefaultCategory(info, entry)
-	if not info then return nil end
-	local typ = info.itemType or ""
-	local want
-	if entry.itemID == 6948 then want = "default_hearthstone"
-	elseif typ == "Quest" then want = "default_questitem"
-	elseif typ == "Weapon" then want = "default_weapon"
-	elseif typ == "Armor" then want = "default_armor"
-	elseif typ == "Consumable" then want = "default_consumable"
-	elseif typ == "Trade Goods" or typ == "Tradeskill" then want = "default_tradegoods"
-	elseif typ == "Recipe" then want = "default_recipe"
-	elseif typ == "Reagent" then want = "default_reagent"
-	elseif typ == "Container" then want = "default_container"
-	elseif typ == "Projectile" or typ == "Quiver" then want = "default_projectile"
-	elseif typ == "Key" then want = "default_key"
-	elseif (entry.quality or info.quality) == 0 then want = "default_junk"
-	else want = "default_miscellaneous"
-	end
-	for i = 1, #categories do
-		if categories[i].key == want then return categories[i] end
-	end
+local function IsUpgrade(link)
+	if type(GearBetterIsUpgrade) ~= "function" or type(link) ~= "string" then return false end
+	local ok, better = pcall(GearBetterIsUpgrade, link)
+	return ok and better == true
 end
 
 local function Classify(entry)
 	local info = ItemInfo(entry.link, entry.itemID)
-	entry.name = (info and info.name) or entry.link or ("item " .. tostring(entry.itemID or "?"))
 	entry.info = info
-	local placed = AddedCategory(entry.itemID)
-	if placed then
-		entry.category = placed
+	entry.name = (info and info.name) or entry.link or ("item " .. tostring(entry.itemID or "?"))
+	if not info then
+		entry.bucket = "loading"
 		return entry
 	end
-	for i = 1, #categories do
-		if MatchesCustom(categories[i], info, entry) then
-			entry.category = categories[i]
-			entry.file = true
-			return entry
+	local name = info.name or ""
+	local typ = info.itemType or ""
+	local sub = info.subType or ""
+	local tip = TipText(entry.link)
+	local quality = entry.quality or info.quality
+	if entry.itemID == 6948 or TextHas(name, "hearthstone") then
+		entry.bucket = "hearth"
+	elseif IsUpgrade(entry.link) then
+		entry.bucket = "upgrade"
+	elseif typ == "Quest" or TextHas(tip, "Quest Item") then
+		entry.bucket = "quest"
+	elseif typ == "Weapon" then
+		entry.bucket = "weapon"
+	elseif info.equipLoc == "INVTYPE_TRINKET" then
+		entry.bucket = "trinket"
+	elseif typ == "Armor" then
+		entry.bucket = "armor"
+	elseif sub == "Bandage" or TextHas(name, "bandage") then
+		entry.bucket = "bandage"
+	elseif TextHas(name, "mana potion") or (TextHas(tip, "Restores") and TextHas(tip, "mana") and not TextHas(tip, "health")) then
+		entry.bucket = "mana"
+	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
+		entry.bucket = "healing"
+	elseif sub == "Food & Drink" or sub == "Food" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
+		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(tip, "mana") and not TextHas(tip, "health") then
+			entry.bucket = "drink"
+		else
+			entry.bucket = "food"
 		end
+	elseif TextHas(name, "tent") or TextHas(name, "campfire") or TextHas(name, "torch") or TextHas(name, "bedroll") then
+		entry.bucket = "camping"
+	elseif sub == "Herb" then
+		entry.bucket = "herb"
+	elseif sub == "Metal & Stone" and TextHas(name, "bar") then
+		entry.bucket = "bar"
+	elseif sub == "Metal & Stone" or TextHas(name, "ore") then
+		entry.bucket = "ore"
+	elseif sub == "Cloth" and typ == "Trade Goods" then
+		entry.bucket = "cloth"
+	elseif sub == "Leather" and typ == "Trade Goods" then
+		entry.bucket = "leather"
+	elseif sub == "Enchanting" then
+		entry.bucket = "enchanting"
+	elseif sub == "Cooking" or sub == "Meat" then
+		entry.bucket = "cooking"
+	elseif TextHas(name, "fish") or sub == "Fish" then
+		entry.bucket = "fish"
+	elseif typ == "Recipe" then
+		entry.bucket = "recipe"
+	elseif typ == "Trade Goods" or typ == "Tradeskill" then
+		entry.bucket = "trade"
+	elseif typ == "Container" then
+		entry.bucket = "bag"
+	elseif typ == "Projectile" or typ == "Quiver" then
+		entry.bucket = "projectile"
+	elseif typ == "Key" then
+		entry.bucket = "key"
+	elseif quality == 0 or entry.hasNoValue then
+		entry.bucket = "junk"
+	elseif typ == "Consumable" then
+		entry.bucket = "consumable"
+	else
+		entry.bucket = "other"
 	end
-	entry.category = DefaultCategory(info, entry)
 	return entry
 end
 
 local function ScanBags()
-	LoadCategories()
 	scan = {}
 	local last = NUM_BAG_SLOTS or 4
 	for bag = 0, last do
@@ -286,40 +220,155 @@ local function ScanBags()
 	return scan
 end
 
-local function FeedText()
-	if #categories == 0 then return "Baganator categories are not loaded yet." end
-	if #scan == 0 then return "Bags are empty." end
-	local lines = {}
-	local lastSection, lastLabel
-	for c = 1, #categories do
-		local cat = categories[c]
-		local rows = {}
-		for i = 1, #scan do
-			if scan[i].category and scan[i].category.key == cat.key then
-				rows[#rows + 1] = scan[i]
+local CATEGORY = {
+	upgrade = { key = "bo_upgrade", name = "Upgrades", search = "", priority = 6, section = "Use" },
+	healing = { key = "bo_healing", name = "Healing", search = "healing potion|healthstone", priority = 4, section = "Use" },
+	mana = { key = "bo_mana", name = "Mana", search = "mana potion", priority = 4, section = "Use" },
+	bandage = { key = "bo_bandage", name = "Bandages", search = "bandage", priority = 4, section = "Use" },
+	food = { key = "bo_food", name = "Food", search = "#food", priority = 3, section = "Use" },
+	drink = { key = "bo_drink", name = "Drink", search = "drink|water", priority = 3, section = "Use" },
+	camping = { key = "bo_camping", name = "Camping", search = "tent|campfire|torch|bedroll", priority = 3, section = "Use" },
+	quest = { key = "bo_quest", name = "Quest", search = "#quest", priority = 5, section = "Quests" },
+	trinket = { key = "bo_trinket", name = "Trinkets", search = "trinket", priority = 3, section = "Equipment" },
+	herb = { key = "bo_herb", name = "Herbs", search = "#herb", priority = 3, section = "Crafting" },
+	ore = { key = "bo_ore", name = "Ore", search = "ore", priority = 3, section = "Crafting" },
+	bar = { key = "bo_bar", name = "Bars", search = "bar&!ore", priority = 3, section = "Crafting" },
+	cloth = { key = "bo_cloth", name = "Cloth", search = "#cloth&!#armor", priority = 3, section = "Crafting" },
+	leather = { key = "bo_leather", name = "Leather", search = "#leather&!#armor", priority = 3, section = "Crafting" },
+	enchanting = { key = "bo_enchanting", name = "Enchanting", search = "#enchanting", priority = 3, section = "Crafting" },
+	cooking = { key = "bo_cooking", name = "Cooking", search = "#cooking|#meat", priority = 3, section = "Crafting" },
+	fish = { key = "bo_fish", name = "Fish", search = "#fish", priority = 3, section = "Crafting" },
+}
+
+local SECTION_ORDER = { "Use", "Quests", "Equipment", "Crafting" }
+
+local DEFAULT_IN = {
+	hearth = "default_hearthstone",
+	weapon = "default_weapon",
+	armor = "default_armor",
+	recipe = "default_recipe",
+	trade = "default_tradegoods",
+	consumable = "default_consumable",
+	bag = "default_container",
+	projectile = "default_projectile",
+	key = "default_key",
+	junk = "default_junk",
+	other = "default_other",
+}
+
+local function BuildPlan()
+	ScanBags()
+	local present = {}
+	local items = {}
+	for i = 1, #scan do
+		local entry = scan[i]
+		local bucket = entry.bucket or "other"
+		present[bucket] = true
+		items[bucket] = items[bucket] or {}
+		items[bucket][#items[bucket] + 1] = entry
+	end
+	plan = { sections = {}, present = present, items = items }
+	for s = 1, #SECTION_ORDER do
+		local sectionName = SECTION_ORDER[s]
+		local cats = {}
+		for bucket, spec in pairs(CATEGORY) do
+			if spec.section == sectionName and present[bucket] then
+				cats[#cats + 1] = spec
 			end
 		end
-		if #rows > 0 then
-			if cat.section and cat.section ~= lastSection then
-				if #lines > 0 then lines[#lines + 1] = "" end
-				lines[#lines + 1] = cat.section
-				lastSection = cat.section
-				lastLabel = nil
+		table.sort(cats, function(a, b) return a.name < b.name end)
+		if sectionName == "Equipment" then
+			if present.weapon then cats[#cats + 1] = { key = "default_weapon", name = "Weapon", builtin = true } end
+			if present.armor then cats[#cats + 1] = { key = "default_armor", name = "Armor", builtin = true } end
+		elseif sectionName == "Crafting" then
+			if present.recipe then cats[#cats + 1] = { key = "default_recipe", name = "Recipe", builtin = true } end
+			if present.trade then cats[#cats + 1] = { key = "default_tradegoods", name = "Trade Goods", builtin = true } end
+		elseif sectionName == "Quests" and present.quest then
+			cats = { CATEGORY.quest }
+		end
+		if #cats > 0 then
+			plan.sections[#plan.sections + 1] = { name = sectionName, cats = cats }
+		end
+	end
+	return plan
+end
+
+local function FeedText()
+	if #scan == 0 then return "Bags are empty." end
+	local lines = {}
+	for s = 1, #plan.sections do
+		local section = plan.sections[s]
+		if #lines > 0 then lines[#lines + 1] = "" end
+		lines[#lines + 1] = section.name
+		for c = 1, #section.cats do
+			local cat = section.cats[c]
+			lines[#lines + 1] = "  " .. cat.name
+			local bucket
+			for key, spec in pairs(CATEGORY) do
+				if spec.key == cat.key then bucket = key end
 			end
-			if cat.label ~= lastLabel then
-				lines[#lines + 1] = cat.label
-				lastLabel = cat.label
-			end
+			if cat.key == "default_weapon" then bucket = "weapon" end
+			if cat.key == "default_armor" then bucket = "armor" end
+			if cat.key == "default_recipe" then bucket = "recipe" end
+			if cat.key == "default_tradegoods" then bucket = "trade" end
+			local rows = bucket and plan.items[bucket] or {}
 			for i = 1, #rows do
 				local entry = rows[i]
 				local count = entry.count and entry.count > 1 and ("  x" .. entry.count) or ""
-				local mark = entry.file and "  +" or ""
-				lines[#lines + 1] = "  " .. entry.name .. count .. mark
+				lines[#lines + 1] = "    " .. entry.name .. count
 			end
 		end
 	end
-	if #lines == 0 then return "No bag items matched a category." end
+	local tail = {
+		{ "hearth", "Hearthstone" },
+		{ "bag", "Bag" },
+		{ "projectile", "Projectile" },
+		{ "key", "Key" },
+		{ "consumable", "Consumable" },
+		{ "junk", "Junk" },
+		{ "other", "Other" },
+		{ "loading", "Loading" },
+	}
+	for i = 1, #tail do
+		local rows = plan.items[tail[i][1]]
+		if rows and #rows > 0 then
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = tail[i][2]
+			for r = 1, #rows do
+				lines[#lines + 1] = "  " .. rows[r].name
+			end
+		end
+	end
 	return table.concat(lines, "\n")
+end
+
+local function Signature()
+	local bits = {}
+	for s = 1, #plan.sections do
+		bits[#bits + 1] = plan.sections[s].name
+		for c = 1, #plan.sections[s].cats do
+			bits[#bits + 1] = plan.sections[s].cats[c].key
+		end
+	end
+	for i = 1, #scan do
+		local entry = scan[i]
+		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" then
+			bits[#bits + 1] = tostring(entry.itemID) .. entry.bucket
+		end
+	end
+	table.sort(bits)
+	return table.concat(bits, "|")
+end
+
+local function Backup(profile)
+	if db.backup then return end
+	db.backup = {
+		custom_categories = Copy(profile.custom_categories),
+		category_sections = Copy(profile.category_sections),
+		category_display_order = Copy(profile.category_display_order),
+		category_modifications = Copy(profile.category_modifications),
+		category_hidden = Copy(profile.category_hidden),
+	}
 end
 
 local function RefreshBags()
@@ -329,31 +378,99 @@ local function RefreshBags()
 	end
 end
 
-local function Organize()
+local function Apply()
 	local profile = Profile()
 	if not profile then
-		Print("Baganator categories are not loaded")
+		Print("Baganator is not loaded")
 		return
 	end
-	ScanBags()
-	profile.category_modifications = profile.category_modifications or {}
-	local filed = 0
-	for i = 1, #scan do
-		local entry = scan[i]
-		if entry.file and entry.category and entry.itemID then
-			local key = entry.category.key
-			profile.category_modifications[key] = profile.category_modifications[key] or {}
-			profile.category_modifications[key].addedItems = profile.category_modifications[key].addedItems or {}
-			local itemKey = "i:" .. tostring(entry.itemID)
-			if not profile.category_modifications[key].addedItems[itemKey] then
-				profile.category_modifications[key].addedItems[itemKey] = true
-				filed = filed + 1
+	EnsureDB()
+	BuildPlan()
+	Backup(profile)
+	local custom, sections, mods, order = {}, {}, {}, {}
+	local sectionId = {}
+	for s = 1, #plan.sections do
+		local id = "bo" .. s
+		sectionId[plan.sections[s].name] = id
+		sections[id] = { name = plan.sections[s].name }
+	end
+	if plan.present.hearth then order[#order + 1] = "default_hearthstone" end
+	for s = 1, #plan.sections do
+		local section = plan.sections[s]
+		order[#order + 1] = "_" .. sectionId[section.name]
+		for c = 1, #section.cats do
+			local cat = section.cats[c]
+			order[#order + 1] = cat.key
+			if not cat.builtin then
+				custom[cat.key] = { name = cat.name, search = cat.search or "" }
+				mods[cat.key] = { priority = cat.priority or 3, addedItems = {} }
 			end
 		end
+		order[#order + 1] = "__end"
 	end
+	if plan.present.consumable then order[#order + 1] = "default_consumable" end
+	if plan.present.bag then order[#order + 1] = "default_container" end
+	if plan.present.projectile then order[#order + 1] = "default_projectile" end
+	if plan.present.key then order[#order + 1] = "default_key" end
+	order[#order + 1] = "default_junk"
+	order[#order + 1] = "default_other"
+	order[#order + 1] = "default_special_empty"
+
+	for i = 1, #scan do
+		local entry = scan[i]
+		local spec = CATEGORY[entry.bucket or ""]
+		if spec and entry.itemID and mods[spec.key] and (spec.search == "" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" or entry.bucket == "upgrade") then
+			mods[spec.key].addedItems["i:" .. tostring(entry.itemID)] = true
+		end
+	end
+
+	applying = true
+	profile.custom_categories = custom
+	profile.category_sections = sections
+	profile.category_display_order = order
+	profile.category_modifications = mods
+	profile.category_hidden = {}
+	db.applied = Signature()
 	RefreshBags()
+	applying = false
 	if frame and frame.Refresh then frame:Refresh() end
-	Print(filed > 0 and ("filed " .. filed .. " into your categories") or "categories already hold these items")
+	Print("built " .. tostring(#plan.sections) .. " sections from these bags")
+end
+
+local function Restore()
+	local profile = Profile()
+	if not profile or not db or not db.backup then
+		Print("no saved category layout")
+		return
+	end
+	applying = true
+	profile.custom_categories = Copy(db.backup.custom_categories) or {}
+	profile.category_sections = Copy(db.backup.category_sections) or {}
+	profile.category_display_order = Copy(db.backup.category_display_order) or {}
+	profile.category_modifications = Copy(db.backup.category_modifications) or {}
+	profile.category_hidden = Copy(db.backup.category_hidden) or {}
+	db.applied = nil
+	db.auto = false
+	RefreshBags()
+	applying = false
+	Print("restored the previous categories")
+end
+
+local function QueueApply()
+	EnsureDB()
+	if not db.auto or applying or queued then return end
+	queued = true
+	local function run()
+		queued = false
+		if not db.auto then return end
+		BuildPlan()
+		if db.applied and db.applied == Signature() then
+			if frame and frame:IsShown() then frame:Refresh() end
+			return
+		end
+		Apply()
+	end
+	if C_Timer and C_Timer.After then C_Timer.After(0.4, run) else run() end
 end
 
 local function Build()
@@ -399,8 +516,11 @@ local function Build()
 	local organize = BurroSkin.Button(f)
 	organize:SetSize(78, 20)
 	organize:SetPoint("RIGHT", close, "LEFT", -6, 0)
-	organize:SetText("File")
-	organize:SetScript("OnClick", Organize)
+	organize:SetText("Apply")
+	organize:SetScript("OnClick", function()
+		db.auto = true
+		Apply()
+	end)
 
 	local scroll = CreateFrame("ScrollFrame", "BagOrganizerScroll", f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", 12, -52)
@@ -438,8 +558,8 @@ local function Build()
 	})
 
 	function f:Refresh()
-		ScanBags()
-		self.sub:SetText(#categories .. " categories from your bag setup")
+		BuildPlan()
+		self.sub:SetText(#plan.sections .. " sections made from these bags")
 		local text = FeedText()
 		self.body:SetText(text)
 		local lines = 1
@@ -459,11 +579,22 @@ SLASH_BAGORGANIZER2 = "/bagorganizer"
 SlashCmdList.BAGORGANIZER = function(msg)
 	msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
 	EnsureDB()
-	local f = Build()
-	if msg == "go" or msg == "file" or msg == "sort" then
-		Organize()
+	if msg == "restore" then
+		Restore()
 		return
 	end
+	if msg == "apply" or msg == "go" or msg == "file" or msg == "sort" then
+		db.auto = true
+		Apply()
+		return
+	end
+	if msg == "auto" then
+		db.auto = not db.auto
+		Print(db.auto and "auto categories on" or "auto categories off")
+		if db.auto then QueueApply() end
+		return
+	end
+	local f = Build()
 	if f:IsShown() then
 		db.shown = false
 		f:Hide()
@@ -478,6 +609,7 @@ local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("BAG_UPDATE")
+events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" and arg1 == ADDON then
 		EnsureDB()
@@ -487,9 +619,10 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		EnsureDB()
 		Build()
 		Print("ready  ·  /organize")
+		QueueApply()
 		return
 	end
-	if event == "BAG_UPDATE" and frame and frame:IsShown() then
-		frame:Refresh()
+	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" then
+		QueueApply()
 	end
 end)
