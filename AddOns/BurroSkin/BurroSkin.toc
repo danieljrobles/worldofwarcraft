@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: Burro Skin
+## Notes: Shared window chrome for Burro addons.
+## Author: Burro
+## Version: 1.0.0
+
+Core.lua

@@ -2,7 +2,8 @@
 ## Title: Gear Better
 ## Notes: Marks the quest reward to select with a green outline and check.
 ## Author: Burro
-## Version: 1.0.10
+## Version: 1.0.11
+## Dependencies: BurroSkin
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB

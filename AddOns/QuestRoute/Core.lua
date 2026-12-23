@@ -3044,15 +3044,14 @@ local COL = {
 	questLeft = 34,
 	pad = 6,
 	gap = 4,
-	-- Bagsmith's modern skin: warm charcoal, gold accent, quiet chips.
-	bg = { 0.10, 0.095, 0.08, 0.985 },
-	edge = { 0.36, 0.33, 0.28, 1 },
-	text = { 0.84, 0.83, 0.79 },
-	muted = { 0.56, 0.55, 0.51 },
-	heading = { 0.93, 0.91, 0.88 },
-	accent = { 0.98, 0.78, 0.46 },
-	line = { 0.23, 0.22, 0.20, 1 },
-	chip = { 0.15, 0.145, 0.13, 1 },
+	bg = BurroSkin.bg,
+	edge = BurroSkin.edge,
+	text = BurroSkin.text,
+	muted = BurroSkin.muted,
+	heading = BurroSkin.heading,
+	accent = BurroSkin.accent,
+	line = BurroSkin.line,
+	chip = BurroSkin.chip,
 }
 
 -- Not new chunk locals: Core.lua is at the 200-local cap.

@@ -911,13 +911,7 @@ local function BuildPanel()
 	else
 		f:SetPoint("CENTER", 220, 20)
 	end
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
-	f:SetBackdropColor(0.06, 0.07, 0.08, 0.94)
-	f:SetBackdropBorderColor(0.25, 0.45, 0.55, 1)
+	BurroSkin.Paint(f)
 	f:SetMovable(true)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
@@ -936,19 +930,22 @@ local function BuildPanel()
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	title:SetPoint("TOPLEFT", 12, -10)
 	title:SetText("Gear Better  debug")
+	BurroSkin.Ink(title, "heading")
 	f.title = title
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", 12, -28)
 	sub:SetText("Feed is empty.")
+	BurroSkin.Ink(sub, "muted")
 	f.sub = sub
 
-	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = BurroSkin.Mark(f, "x")
+	close:SetPoint("TOPRIGHT", -8, -8)
+	close:SetScript("OnClick", function() f:Hide() end)
 
-	local clear = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local clear = BurroSkin.Button(f)
 	clear:SetSize(64, 20)
-	clear:SetPoint("TOPRIGHT", -28, -8)
+	clear:SetPoint("RIGHT", close, "LEFT", -6, 0)
 	clear:SetText("Clear")
 	clear:SetScript("OnClick", function()
 		lootLog = {}
@@ -956,7 +953,7 @@ local function BuildPanel()
 		f:Refresh()
 	end)
 
-	local copy = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local copy = BurroSkin.Button(f)
 	copy:SetSize(64, 20)
 	copy:SetPoint("RIGHT", clear, "LEFT", -6, 0)
 	copy:SetText("Copy")
@@ -966,7 +963,7 @@ local function BuildPanel()
 		Print("JSON selected. Ctrl+C copies it.")
 	end)
 
-	local filter = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local filter = BurroSkin.Button(f)
 	filter:SetSize(78, 20)
 	filter:SetPoint("RIGHT", copy, "LEFT", -6, 0)
 	f.filter = filter
@@ -976,7 +973,7 @@ local function BuildPanel()
 		f:Refresh()
 	end)
 
-	local short = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local short = BurroSkin.Button(f)
 	short:SetSize(64, 20)
 	short:SetPoint("RIGHT", filter, "LEFT", -6, 0)
 	f.short = short

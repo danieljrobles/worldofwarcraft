@@ -2,7 +2,8 @@
 ## Title: Loot Value
 ## Notes: Creature drops with vend and AH. Item tips get one Worth block. Login trims repeated tooltip lines from other addons.
 ## Author: Burro
-## Version: 1.0.38
+## Version: 1.0.39
+## Dependencies: BurroSkin
 ## OptionalDeps: Questie, QuestieDB, Auctionator, ForeverDrops, AllTheThings, ItemTree, ForeverPlus, Syndicator
 ## SavedVariables: LootValueDB
 

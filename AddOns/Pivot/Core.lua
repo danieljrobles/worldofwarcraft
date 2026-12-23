@@ -11,15 +11,15 @@ local ui
 local hooked
 
 local INK = {
-	bg = { 0.10, 0.095, 0.08, 0.97 },
-	edge = { 0.36, 0.33, 0.28, 1 },
-	text = { 0.84, 0.83, 0.79 },
-	muted = { 0.56, 0.55, 0.51 },
-	heading = { 0.93, 0.91, 0.88 },
-	accent = { 0.98, 0.78, 0.46 },
-	line = { 0.23, 0.22, 0.20, 1 },
-	chip = { 0.15, 0.145, 0.13, 1 },
-	green = { 0.45, 0.9, 0.5 },
+	bg = BurroSkin.bg,
+	edge = BurroSkin.edge,
+	text = BurroSkin.text,
+	muted = BurroSkin.muted,
+	heading = BurroSkin.heading,
+	accent = BurroSkin.accent,
+	line = BurroSkin.line,
+	chip = BurroSkin.chip,
+	green = BurroSkin.green,
 }
 
 local function EnsureDB()

@@ -941,14 +941,7 @@ local function SetEquipTab(panel, tip)
 	local tab = panel.equipTab
 	if not tab then
 		tab = CreateFrame("Frame", nil, panel, "BackdropTemplate")
-		tab:SetBackdrop({
-			bgFile = "Interface\\Buttons\\WHITE8X8",
-			edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-			edgeSize = 12,
-			insets = { left = 3, right = 3, top = 3, bottom = 3 },
-		})
-		tab:SetBackdropColor(0.05, 0.05, 0.07, 0.96)
-		tab:SetBackdropBorderColor(0.55, 0.52, 0.45, 1)
+		BurroSkin.Paint(tab, 0.96)
 		tab:SetPoint("BOTTOMLEFT", panel, "TOPLEFT", 10, -4)
 		tab:EnableMouse(false)
 		local label = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1751,14 +1744,7 @@ local function PanelFor(tip)
 	if panel then return panel end
 	panel = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
 	panel.tip = tip
-	panel:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 14,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	panel:SetBackdropColor(0.05, 0.05, 0.07, 0.96)
-	panel:SetBackdropBorderColor(0.55, 0.52, 0.45, 1)
+	BurroSkin.Paint(panel, 0.96)
 	panel:EnableMouse(false)
 	panel:Hide()
 	panel:SetScript("OnUpdate", function(self)

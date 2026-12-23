@@ -3,6 +3,7 @@
 ## Notes: Sortable table over All The Things. Exploration areas first. More catalogs use the same window.
 ## Author: Burro
 ## Version: 1.0.10
+## Dependencies: BurroSkin
 ## OptionalDeps: AllTheThings, TomTom
 ## SavedVariables: PivotDB
 

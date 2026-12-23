@@ -13,8 +13,8 @@ local ROW_H = 40
 local PLOT_H = 18
 local LABEL_PAD = 3 -- gap between plot and name/value under it
 local PAD = 8
-local DEFAULT_BG = { r = 0.05, g = 0.08, b = 0.07, a = 0.92 }
-local EDGE = { r = 0.45, g = 0.78, b = 0.62, a = 0.95 }
+local DEFAULT_BG = { r = BurroSkin.bg[1], g = BurroSkin.bg[2], b = BurroSkin.bg[3], a = BurroSkin.bg[4] }
+local EDGE = { r = BurroSkin.edge[1], g = BurroSkin.edge[2], b = BurroSkin.edge[3], a = 0.95 }
 
 local db
 local ui
@@ -662,11 +662,7 @@ local function Build()
 	local f = CreateFrame("Frame", "SparklinesFrame", UIParent, "BackdropTemplate")
 	f:SetSize(280, 22 + ROW_H + 6)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
+	BurroSkin.Paint(f)
 	f:SetFrameStrata("MEDIUM")
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
@@ -685,9 +681,8 @@ local function Build()
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	grip:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	grip:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
-	PaintRound(grip, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
+	BurroSkin.Chip(grip)
+	PaintRound(grip, BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 1, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1, 4)
 	grip:EnableMouse(true)
 	grip:SetMovable(true)
 	grip:RegisterForDrag("LeftButton")
@@ -695,7 +690,7 @@ local function Build()
 		local t = grip:CreateTexture(nil, "OVERLAY")
 		t:SetSize(w, h)
 		t:SetPoint("CENTER", x, y)
-		t:SetColorTexture(0.72, 0.93, 0.82, 1)
+		t:SetColorTexture(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3], 1)
 	end
 	Arrow(5, 1, 0, 0)
 	Arrow(1, 5, 0, 0)
@@ -713,14 +708,14 @@ local function Build()
 	end)
 	grip:SetScript("OnDragStop", function() StopDrag(f) end)
 	grip:SetScript("OnEnter", function(self)
-		EdgeColor(self, 0.55, 0.85, 1, 1)
+		EdgeColor(self, BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Move", 1, 1, 1)
 		GameTooltip:AddLine("Drag Sparklines. /sparklines lock keeps it still.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	grip:SetScript("OnLeave", function(self)
-		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+		EdgeColor(self, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 		GameTooltip:Hide()
 	end)
 	f.grip = grip
@@ -728,7 +723,7 @@ local function Build()
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	title:SetPoint("LEFT", grip, "RIGHT", 4, 0)
 	title:SetText("Sparklines")
-	title:SetTextColor(0.55, 0.85, 1)
+	title:SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
 
 	local close = CreateFrame("Button", nil, f, "BackdropTemplate")
 	close:SetSize(14, 14)
@@ -738,27 +733,26 @@ local function Build()
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	close:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	close:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
-	PaintRound(close, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
+	BurroSkin.Chip(close)
+	PaintRound(close, BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 1, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1, 4)
 	local xlab = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	xlab:SetPoint("CENTER", 0, 0)
 	xlab:SetText("x")
-	xlab:SetTextColor(0.72, 0.93, 0.82)
+	xlab:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	close:SetScript("OnClick", function()
 		EnsureDB()
 		db.shown = false
 		f:Hide()
 	end)
 	close:SetScript("OnEnter", function(self)
-		EdgeColor(self, 0.55, 0.85, 1, 1)
+		EdgeColor(self, BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Hide", 1, 1, 1)
 		GameTooltip:AddLine("/sparklines shows it again.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	close:SetScript("OnLeave", function(self)
-		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+		EdgeColor(self, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 		GameTooltip:Hide()
 	end)
 
@@ -770,24 +764,23 @@ local function Build()
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
 		edgeSize = 1,
 	})
-	optsBtn:SetBackdropColor(0.08, 0.20, 0.16, 0.96)
-	optsBtn:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
-	PaintRound(optsBtn, 0.08, 0.20, 0.16, 0.96, EDGE.r, EDGE.g, EDGE.b, EDGE.a, 4)
+	BurroSkin.Chip(optsBtn)
+	PaintRound(optsBtn, BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 1, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1, 4)
 	local gear = optsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	gear:SetPoint("CENTER", 0.5, 0)
 	-- UTF-8 gear (⚙), same idea as Quest Route's cog.
 	gear:SetText("\226\154\153")
-	gear:SetTextColor(0.72, 0.93, 0.82)
+	gear:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	optsBtn:SetScript("OnClick", ToggleOpts)
 	optsBtn:SetScript("OnEnter", function(self)
-		EdgeColor(self, 0.55, 0.85, 1, 1)
+		EdgeColor(self, BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Options", 1, 1, 1)
 		GameTooltip:AddLine("Background, lock, and chart controls.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	optsBtn:SetScript("OnLeave", function(self)
-		EdgeColor(self, EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+		EdgeColor(self, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn
@@ -802,15 +795,15 @@ local function Build()
 		edgeSize = 1,
 		insets = { left = 1, right = 1, top = 1, bottom = 1 },
 	})
-	panel:SetBackdropColor(0.04, 0.07, 0.06, 0.97)
-	panel:SetBackdropBorderColor(EDGE.r, EDGE.g, EDGE.b, EDGE.a)
+	panel:SetBackdropColor(BurroSkin.bg[1], BurroSkin.bg[2], BurroSkin.bg[3], 0.97)
+	panel:SetBackdropBorderColor(BurroSkin.edge[1], BurroSkin.edge[2], BurroSkin.edge[3], 1)
 	panel:SetFrameStrata("HIGH")
 	panel:EnableMouse(true)
 	panel:Hide()
 	local optTitle = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	optTitle:SetPoint("TOPLEFT", 8, -7)
 	optTitle:SetText("Options")
-	optTitle:SetTextColor(0.55, 0.85, 1)
+	optTitle:SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
 
 	local function OptRow(y, labelText, onClick)
 		local row = CreateFrame("Button", nil, panel, "BackdropTemplate")
@@ -822,19 +815,19 @@ local function Build()
 			edgeFile = "Interface\\Buttons\\WHITE8X8",
 			edgeSize = 1,
 		})
-		row:SetBackdropColor(0.08, 0.16, 0.13, 0.9)
-		row:SetBackdropBorderColor(0.28, 0.48, 0.40, 0.85)
+		row:SetBackdropColor(BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 0.9)
+		row:SetBackdropBorderColor(BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 0.85)
 		local lab = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 		lab:SetPoint("LEFT", 6, 0)
 		lab:SetText(labelText)
-		lab:SetTextColor(0.85, 0.95, 0.9)
+		lab:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 		row.label = lab
 		row:SetScript("OnClick", onClick)
 		row:SetScript("OnEnter", function(self)
-			self:SetBackdropBorderColor(0.55, 0.85, 1, 1)
+			self:SetBackdropBorderColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
 		end)
 		row:SetScript("OnLeave", function(self)
-			self:SetBackdropBorderColor(0.28, 0.48, 0.40, 0.85)
+			self:SetBackdropBorderColor(BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 0.85)
 		end)
 		return row
 	end

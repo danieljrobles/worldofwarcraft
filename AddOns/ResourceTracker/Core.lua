@@ -264,16 +264,7 @@ local CLOTH = {
 local ROW_H = 22
 local GAP = 6
 local PAD = 8
-local SKIN = {
-	bg = { 0.10, 0.095, 0.08, 0.985 },
-	edge = { 0.36, 0.33, 0.28, 1 },
-	text = { 0.84, 0.83, 0.79 },
-	muted = { 0.56, 0.55, 0.51 },
-	heading = { 0.93, 0.91, 0.88 },
-	accent = { 0.98, 0.78, 0.46 },
-	line = { 0.23, 0.22, 0.20, 1 },
-	chip = { 0.15, 0.145, 0.13, 1 },
-}
+local SKIN = BurroSkin
 local frame
 local icon
 local Build

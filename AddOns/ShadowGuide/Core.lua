@@ -346,36 +346,29 @@ local function BuildDingToast()
 	local f = CreateFrame("Frame", "ShadowGuideDingToast", UIParent, "BackdropTemplate")
 	f:SetSize(340, 110)
 	f:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 120)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	f:SetBackdropColor(0.06, 0.03, 0.10, 0.97)
-	f:SetBackdropBorderColor(0.85, 0.7, 0.25, 1)
+	BurroSkin.Paint(f, 0.97)
 	f:SetFrameStrata("FULLSCREEN_DIALOG")
 	f:SetFrameLevel(500)
 	f:SetClampedToScreen(true)
 	f:EnableMouse(true)
 	f:Hide()
 
-	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = BurroSkin.Mark(f, "x")
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetScript("OnClick", HideDingToast)
 
 	local eyebrow = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	eyebrow:SetPoint("TOPLEFT", 14, -12)
 	eyebrow:SetPoint("RIGHT", -28, 0)
 	eyebrow:SetJustifyH("LEFT")
-	eyebrow:SetTextColor(1, 0.85, 0.35)
+	BurroSkin.Ink(eyebrow, "accent")
 	f.eyebrow = eyebrow
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOPLEFT", eyebrow, "BOTTOMLEFT", 0, -4)
 	title:SetPoint("RIGHT", -14, 0)
 	title:SetJustifyH("LEFT")
-	title:SetTextColor(0.9, 0.75, 1)
+	BurroSkin.Ink(title, "heading")
 	f.title = title
 
 	local why = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -385,7 +378,7 @@ local function BuildDingToast()
 	why:SetWordWrap(true)
 	f.why = why
 
-	local openBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local openBtn = BurroSkin.Button(f)
 	openBtn:SetSize(110, 22)
 	openBtn:SetPoint("BOTTOMLEFT", 12, 10)
 	openBtn:SetText("Open Guide")
@@ -399,7 +392,7 @@ local function BuildDingToast()
 	end)
 	f.openBtn = openBtn
 
-	local okBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	local okBtn = BurroSkin.Button(f)
 	okBtn:SetSize(70, 22)
 	okBtn:SetPoint("LEFT", openBtn, "RIGHT", 6, 0)
 	okBtn:SetText("Got it")
@@ -681,8 +674,8 @@ local function BuildTalentPanel(parent)
 		edgeSize = 10,
 		insets = { left = 2, right = 2, top = 2, bottom = 2 },
 	})
-	hero:SetBackdropColor(0.16, 0.09, 0.26, 0.98)
-	hero:SetBackdropBorderColor(0.75, 0.5, 1, 0.95)
+	hero:SetBackdropColor(BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 0.98)
+	hero:SetBackdropBorderColor(BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 	hero:RegisterForClicks("LeftButtonUp")
 	hero:SetScript("OnClick", function()
 		if ToggleTalentFrame then ToggleTalentFrame() end
@@ -691,16 +684,16 @@ local function BuildTalentPanel(parent)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText("Open Talents to spend this point", 1, 1, 1)
 		GameTooltip:Show()
-		self:SetBackdropBorderColor(0.95, 0.75, 1, 1)
+		self:SetBackdropBorderColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
 	end)
 	hero:SetScript("OnLeave", function(self)
 		GameTooltip:Hide()
-		self:SetBackdropBorderColor(0.75, 0.5, 1, 0.95)
+		self:SetBackdropBorderColor(BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 	end)
 
 	local badge = hero:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 	badge:SetPoint("TOPLEFT", 12, -8)
-	badge:SetTextColor(0.85, 0.7, 1)
+	BurroSkin.Ink(badge, "accent")
 	hero.badge = badge
 
 	local iconBorder = hero:CreateTexture(nil, "ARTWORK")
@@ -776,8 +769,8 @@ local function BuildTalentPanel(parent)
 		edgeSize = 8,
 		insets = { left = 2, right = 2, top = 2, bottom = 2 },
 	})
-	list:SetBackdropColor(0.04, 0.03, 0.07, 0.9)
-	list:SetBackdropBorderColor(0.35, 0.25, 0.5, 0.6)
+	list:SetBackdropColor(BurroSkin.bg[1], BurroSkin.bg[2], BurroSkin.bg[3], 0.9)
+	list:SetBackdropBorderColor(BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
 
 	local scroll = CreateFrame("ScrollFrame", nil, list)
 	scroll:SetPoint("TOPLEFT", 4, -4)
@@ -886,11 +879,11 @@ local function UpdateTabHilite()
 	if not main or not main.tabs then return end
 	for i, btn in ipairs(main.tabs) do
 		if i == page then
-			btn:GetFontString():SetTextColor(1, 0.95, 1)
-			btn.bg:SetColorTexture(0.48, 0.30, 0.78, 0.95)
+			btn:GetFontString():SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
+			btn.bg:SetColorTexture(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 0.35)
 		else
-			btn:GetFontString():SetTextColor(0.65, 0.6, 0.75)
-			btn.bg:SetColorTexture(0.10, 0.07, 0.15, 0.95)
+			btn:GetFontString():SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+			btn.bg:SetColorTexture(BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 0.95)
 		end
 	end
 end
@@ -952,14 +945,7 @@ BuildMain = function()
 	local f = CreateFrame("Frame", "ShadowGuideFrame", UIParent, "BackdropTemplate")
 	f:SetSize(440, 420)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	f:SetBackdropColor(0.05, 0.03, 0.09, 0.97)
-	f:SetBackdropBorderColor(0.55, 0.35, 0.85, 0.95)
+	BurroSkin.Paint(f, 0.97)
 	f:EnableMouse(true)
 	f:SetMovable(true)
 	f:RegisterForDrag("LeftButton")
@@ -975,7 +961,7 @@ BuildMain = function()
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
 	title:SetPoint("TOPLEFT", 14, -10)
-	title:SetTextColor(0.85, 0.65, 1)
+	BurroSkin.Ink(title, "heading")
 	f.title = title
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -984,8 +970,8 @@ BuildMain = function()
 	sub:SetJustifyH("LEFT")
 	f.sub = sub
 
-	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", 2, 2)
+	local close = BurroSkin.Mark(f, "x")
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetScript("OnClick", function() ShowMain(false) end)
 
 	local tabs = {}
@@ -998,7 +984,7 @@ BuildMain = function()
 		tabX = tabX + 82
 		local bg = btn:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
-		bg:SetColorTexture(0.10, 0.07, 0.15, 0.95)
+		bg:SetColorTexture(BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 0.95)
 		btn.bg = bg
 		local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 		fs:SetPoint("CENTER")
@@ -1009,7 +995,7 @@ BuildMain = function()
 			RefreshPage()
 		end)
 		btn:SetScript("OnEnter", function(self)
-			if page ~= i then self.bg:SetColorTexture(0.22, 0.14, 0.35, 0.95) end
+			if page ~= i then self.bg:SetColorTexture(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 0.28) end
 		end)
 		btn:SetScript("OnLeave", function(self)
 			UpdateTabHilite()
