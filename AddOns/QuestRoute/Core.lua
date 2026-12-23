@@ -5717,6 +5717,7 @@ local function BuildDetailPanel()
 	title:SetJustifyH("LEFT")
 	title:SetTextColor(COL.heading[1], COL.heading[2], COL.heading[3])
 	d.title = title
+	BurroSkin.FitHeader(d, { title = title, close = close, titleX = 14, titleY = -12, titleMin = 140 })
 
 	local sub = d:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
@@ -6274,6 +6275,7 @@ BuildSettings = function(parent)
 	if search.Instructions then search.Instructions:SetText("Search") end
 	title:SetPoint("RIGHT", search, "LEFT", -12, 0)
 	title:SetJustifyH("LEFT")
+	BurroSkin.FitHeader(s, { title = title, close = close, keep = { search }, titleX = 16, titleY = -12, titleMin = 90 })
 	search:SetScript("OnEscapePressed", function(box)
 		box:SetText("")
 		box:ClearFocus()
@@ -8027,6 +8029,15 @@ BuildUI = function()
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn
+	BurroSkin.FitHeader(f, {
+		title = title,
+		close = close,
+		options = optsBtn,
+		keep = { minBtn },
+		titleX = 14,
+		titleY = -10,
+		titleMin = 110,
+	})
 	combatFocus.BuildRank(f)
 
 	local refresh = COL.PanelButton(f)

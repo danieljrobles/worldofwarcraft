@@ -10,6 +10,7 @@ Every addon window uses BurroSkin chrome. Tooltip panels stay tooltips.
 - Close is `BurroSkin.Mark` with `x`, 22 by 22, at `TOPRIGHT`, `-8`, `-8`.
 - Options, when the window has them, is the same mark with the gear, immediately left of close, gap 6.
 - Other header buttons use `BurroSkin.Button` on that same top row, left of options or close, gap 6.
+- The title keeps its own space. When the window is too narrow for the title and those buttons, `BurroSkin.FitHeader` hides the buttons and puts them in a `...` menu left of options or close. Close and options stay visible.
 - Each window resizes from a bottom-right grip made by `BurroSkin.Resize`. Save the size. Right-click restores the usual size.
 - Do not invent a second close, gear, or grip style.
 
@@ -18,5 +19,6 @@ local close = BurroSkin.Mark(frame, "x")
 close:SetPoint("TOPRIGHT", -8, -8)
 local opts = BurroSkin.Mark(frame, "\226\154\153")
 opts:SetPoint("RIGHT", close, "LEFT", -6, 0)
+BurroSkin.FitHeader(frame, { title = title, close = close, options = opts, buttons = { action } })
 BurroSkin.Resize(frame, { minW = 280, minH = 160, resetW = 640, resetH = 480 })
 ```

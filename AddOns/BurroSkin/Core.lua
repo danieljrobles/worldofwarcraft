@@ -97,6 +97,140 @@ function S.Button(parent)
 	return button
 end
 
+function S.FitHeader(frame, spec)
+	if not frame or frame.burroHeader then return frame and frame.burroHeader end
+	spec = spec or {}
+	local buttons = spec.buttons or {}
+	local keep = spec.keep or {}
+	local anchor = spec.options or spec.close
+	if not anchor then return end
+
+	local more = S.Mark(frame, "...")
+	more:Hide()
+	local menu = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+	S.Paint(menu)
+	menu:SetFrameStrata("FULLSCREEN_DIALOG")
+	menu:EnableMouse(true)
+	menu:Hide()
+	local rows = {}
+
+	local function HideMenu()
+		menu:Hide()
+	end
+
+	local function OpenMenu()
+		local n = 0
+		for i = 1, #buttons do
+			local src = buttons[i]
+			if src then
+				n = n + 1
+				local row = rows[n]
+				if not row then
+					row = S.Button(menu)
+					rows[n] = row
+				end
+				row:SetSize(128, 20)
+				row:ClearAllPoints()
+				row:SetPoint("TOPLEFT", 6, -6 - (n - 1) * 24)
+				row:SetText((src.GetText and src:GetText()) or "")
+				row:SetScript("OnClick", function()
+					HideMenu()
+					local click = src:GetScript("OnClick")
+					if click then click(src, "LeftButton") end
+				end)
+				row:Show()
+			end
+		end
+		for i = n + 1, #rows do rows[i]:Hide() end
+		menu:SetSize(140, 12 + math.max(1, n) * 24)
+		menu:ClearAllPoints()
+		menu:SetPoint("TOPRIGHT", more, "BOTTOMRIGHT", 0, -4)
+		menu:Show()
+	end
+
+	more:SetScript("OnClick", function()
+		if menu:IsShown() then HideMenu() else OpenMenu() end
+	end)
+
+	local function Layout()
+		local width = frame:GetWidth() or 0
+		local right = 8 + 22
+		if spec.options then right = right + 28 end
+		for i = 1, #keep do
+			if keep[i] then right = right + (keep[i]:GetWidth() or 22) + 6 end
+		end
+		local buttonsW = 0
+		for i = 1, #buttons do
+			local button = buttons[i]
+			if button then buttonsW = buttonsW + (button:GetWidth() or 64) + 6 end
+		end
+		local titleMin = spec.titleMin or 120
+		local compact = #buttons > 0 and width < (12 + titleMin + right + buttonsW + 8)
+		if compact then
+			for i = 1, #buttons do
+				if buttons[i] then buttons[i]:Hide() end
+			end
+			local prev = anchor
+			for i = #keep, 1, -1 do
+				local held = keep[i]
+				if held then
+					held:ClearAllPoints()
+					held:SetPoint("RIGHT", prev, "LEFT", -6, 0)
+					prev = held
+				end
+			end
+			more:ClearAllPoints()
+			more:SetPoint("RIGHT", prev, "LEFT", -6, 0)
+			more:Show()
+		else
+			HideMenu()
+			more:Hide()
+			local prev = anchor
+			for i = #keep, 1, -1 do
+				local held = keep[i]
+				if held then
+					held:ClearAllPoints()
+					held:SetPoint("RIGHT", prev, "LEFT", -6, 0)
+					prev = held
+				end
+			end
+			for i = #buttons, 1, -1 do
+				local button = buttons[i]
+				if button then
+					button:Show()
+					button:ClearAllPoints()
+					button:SetPoint("RIGHT", prev, "LEFT", -6, 0)
+					prev = button
+				end
+			end
+		end
+		local edge = anchor
+		if compact and #buttons > 0 then
+			edge = more
+		elseif #buttons > 0 and buttons[1] then
+			edge = buttons[1]
+		elseif #keep > 0 and keep[1] then
+			edge = keep[1]
+		end
+		if spec.title then
+			if not spec.keepTitlePoint then
+				spec.title:ClearAllPoints()
+				spec.title:SetPoint("TOPLEFT", frame, "TOPLEFT", spec.titleX or 12, spec.titleY or -10)
+			end
+			spec.title:SetPoint("RIGHT", edge, "LEFT", -8, 0)
+			spec.title:SetJustifyH("LEFT")
+			if spec.title.SetWordWrap then spec.title:SetWordWrap(false) end
+		end
+	end
+
+	frame:HookScript("OnSizeChanged", Layout)
+	frame:HookScript("OnShow", Layout)
+	frame:HookScript("OnHide", HideMenu)
+	Layout()
+	frame.burroHeader = { more = more, menu = menu, layout = Layout }
+	return frame.burroHeader
+end
+
 function S.Resize(frame, spec)
 	if not frame then return end
 	if frame.burroGrip then return frame.burroGrip end

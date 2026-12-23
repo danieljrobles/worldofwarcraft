@@ -746,6 +746,13 @@ Build = function()
 
 	frame.gearBtn = MakeButton(frame, "\226\154\153", "Columns")
 	frame.gearBtn:SetPoint("RIGHT", frame.closeBtn, "LEFT", -6, 0)
+	BurroSkin.FitHeader(frame, {
+		title = frame.title,
+		close = frame.closeBtn,
+		options = frame.gearBtn,
+		titleY = -8,
+		titleMin = 120,
+	})
 
 	frame.viewChips = {}
 	frame.subChips = {}

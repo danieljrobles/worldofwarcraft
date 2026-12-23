@@ -2,7 +2,7 @@
 ## Title: Shadow Guide
 ## Notes: Forever Shadow Priest leveling — ding toast, talent path, rotation/mana tips.
 ## Author: Burro
-## Version: 1.5.4
+## Version: 1.5.5
 ## Dependencies: BurroSkin
 ## OptionalDeps: ForeCast
 ## SavedVariables: ShadowGuideDB

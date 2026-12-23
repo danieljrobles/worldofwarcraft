@@ -203,6 +203,8 @@ local function Classify(entry)
 	return entry
 end
 
+local AssignQuests
+
 local function ScanBags()
 	scan = {}
 	local last = NUM_BAG_SLOTS or 4
@@ -217,7 +219,126 @@ local function ScanBags()
 			if entry then scan[#scan + 1] = Classify(entry) end
 		end
 	end
+	AssignQuests()
 	return scan
+end
+
+local function QuestLog()
+	local quests = {}
+	if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+		local ok, count = pcall(C_QuestLog.GetNumQuestLogEntries)
+		count = ok and Plain(count) or 0
+		if type(count) ~= "number" then count = 0 end
+		for i = 1, count do
+			local infoOk, info = pcall(C_QuestLog.GetInfo, i)
+			if infoOk and type(info) == "table" and not Plain(info.isHeader) then
+				local questID = Plain(info.questID)
+				local title = Plain(info.title)
+				if questID and type(title) == "string" and title ~= "" then
+					quests[#quests + 1] = {
+						id = questID,
+						title = title,
+						index = i,
+						complete = Plain(info.isComplete) == true,
+					}
+				end
+			end
+		end
+		if #quests > 0 then return quests end
+	end
+	if not GetNumQuestLogEntries or not GetQuestLogTitle then return quests end
+	local ok, count = pcall(GetNumQuestLogEntries)
+	count = ok and Plain(count) or 0
+	if type(count) ~= "number" then count = 0 end
+	for i = 1, count do
+		local titleOk, title, _, _, isHeader, _, complete, _, questID = pcall(GetQuestLogTitle, i)
+		title = titleOk and Plain(title) or nil
+		questID = Plain(questID)
+		if type(title) == "string" and title ~= "" and not Plain(isHeader) and questID then
+			quests[#quests + 1] = {
+				id = questID,
+				title = title,
+				index = i,
+				complete = Plain(complete) == 1 or Plain(complete) == true,
+			}
+		end
+	end
+	return quests
+end
+
+local function AddQuestItem(ids, names, itemID, text)
+	itemID = tonumber(Plain(itemID))
+	if itemID then ids[itemID] = true end
+	text = Plain(text)
+	if type(text) == "string" and text ~= "" then names[#names + 1] = text:lower() end
+end
+
+local function QuestNeeds(quest)
+	local ids, names = {}, {}
+	if GetQuestLogSpecialItemInfo and quest.index then
+		local ok, link = pcall(GetQuestLogSpecialItemInfo, quest.index)
+		link = ok and Plain(link) or nil
+		if type(link) == "string" then AddQuestItem(ids, names, link:match("item:(%d+)"), nil) end
+	end
+	if C_QuestLog and C_QuestLog.GetQuestLogSpecialItemInfo then
+		local ok, link = pcall(C_QuestLog.GetQuestLogSpecialItemInfo, quest.id)
+		link = ok and Plain(link) or nil
+		if type(link) == "string" then AddQuestItem(ids, names, link:match("item:(%d+)"), nil) end
+	end
+	if C_QuestLog and C_QuestLog.GetQuestObjectives then
+		local ok, objs = pcall(C_QuestLog.GetQuestObjectives, quest.id)
+		if ok and type(objs) == "table" then
+			for i = 1, #objs do
+				local obj = objs[i]
+				if type(obj) == "table" then
+					AddQuestItem(ids, names, obj.itemID or obj.itemId, obj.text)
+				end
+			end
+		end
+	end
+	if GetNumQuestLeaderBoards and GetQuestLogLeaderBoard and quest.index then
+		local ok, n = pcall(GetNumQuestLeaderBoards, quest.index)
+		n = ok and Plain(n) or 0
+		if type(n) ~= "number" then n = 0 end
+		for i = 1, n do
+			local lineOk, text = pcall(GetQuestLogLeaderBoard, i, quest.index)
+			if lineOk then AddQuestItem(ids, names, nil, text) end
+		end
+	end
+	return ids, names
+end
+
+AssignQuests = function()
+	local quests = QuestLog()
+	local needs = {}
+	for i = 1, #quests do
+		local ids, names = QuestNeeds(quests[i])
+		needs[i] = { ids = ids, names = names }
+	end
+	for s = 1, #scan do
+		local entry = scan[s]
+		if entry.bucket == "quest" then
+			local itemName = type(entry.name) == "string" and entry.name:lower() or ""
+			for i = 1, #quests do
+				local hit = entry.itemID and needs[i].ids[entry.itemID]
+				if not hit and itemName ~= "" then
+					for n = 1, #needs[i].names do
+						if needs[i].names[n]:find(itemName, 1, true) then
+							hit = true
+							break
+						end
+					end
+				end
+				if hit then
+					entry.bucket = "quest:" .. tostring(quests[i].id)
+					entry.questTitle = quests[i].title
+					entry.questOrder = i
+					entry.questComplete = quests[i].complete
+					break
+				end
+			end
+		end
+	end
 end
 
 local CATEGORY = {
@@ -228,7 +349,7 @@ local CATEGORY = {
 	food = { key = "bo_food", name = "Food", search = "#food", priority = 3, section = "Use" },
 	drink = { key = "bo_drink", name = "Drink", search = "drink|water", priority = 3, section = "Use" },
 	camping = { key = "bo_camping", name = "Camping", search = "tent|campfire|torch|bedroll", priority = 3, section = "Use" },
-	quest = { key = "bo_quest", name = "Quest", search = "#quest", priority = 5, section = "Quests" },
+	quest = { key = "bo_quest", name = "Other quest items", search = "#quest", priority = 4, section = "Quests" },
 	trinket = { key = "bo_trinket", name = "Trinkets", search = "trinket", priority = 3, section = "Equipment" },
 	herb = { key = "bo_herb", name = "Herbs", search = "#herb", priority = 3, section = "Crafting" },
 	ore = { key = "bo_ore", name = "Ore", search = "ore", priority = 3, section = "Crafting" },
@@ -283,8 +404,31 @@ local function BuildPlan()
 		elseif sectionName == "Crafting" then
 			if present.recipe then cats[#cats + 1] = { key = "default_recipe", name = "Recipe", builtin = true } end
 			if present.trade then cats[#cats + 1] = { key = "default_tradegoods", name = "Trade Goods", builtin = true } end
-		elseif sectionName == "Quests" and present.quest then
-			cats = { CATEGORY.quest }
+		elseif sectionName == "Quests" then
+			cats = {}
+			local seen = {}
+			local ordered = {}
+			for i = 1, #scan do
+				local entry = scan[i]
+				if entry.questOrder and not seen[entry.bucket] then
+					seen[entry.bucket] = true
+					ordered[#ordered + 1] = entry
+				end
+			end
+			table.sort(ordered, function(a, b) return (a.questOrder or 99) < (b.questOrder or 99) end)
+			for i = 1, #ordered do
+				local entry = ordered[i]
+				local label = entry.questTitle or "Quest"
+				if entry.questComplete then label = label .. "  done" end
+				cats[#cats + 1] = {
+					key = "bo_" .. entry.bucket:gsub(":", "_"),
+					name = label,
+					search = "",
+					priority = 6,
+					bucket = entry.bucket,
+				}
+			end
+			if present.quest then cats[#cats + 1] = CATEGORY.quest end
 		end
 		if #cats > 0 then
 			plan.sections[#plan.sections + 1] = { name = sectionName, cats = cats }
@@ -303,15 +447,18 @@ local function FeedText()
 		for c = 1, #section.cats do
 			local cat = section.cats[c]
 			lines[#lines + 1] = "  " .. cat.name
-			local bucket
-			for key, spec in pairs(CATEGORY) do
-				if spec.key == cat.key then bucket = key end
+			local bucket = cat.bucket
+			if not bucket then
+				for key, spec in pairs(CATEGORY) do
+					if spec.key == cat.key then bucket = key end
+				end
 			end
 			if cat.key == "default_weapon" then bucket = "weapon" end
 			if cat.key == "default_armor" then bucket = "armor" end
 			if cat.key == "default_recipe" then bucket = "recipe" end
 			if cat.key == "default_tradegoods" then bucket = "trade" end
 			local rows = bucket and plan.items[bucket] or {}
+			table.sort(rows, function(a, b) return (a.name or "") < (b.name or "") end)
 			for i = 1, #rows do
 				local entry = rows[i]
 				local count = entry.count and entry.count > 1 and ("  x" .. entry.count) or ""
@@ -352,8 +499,8 @@ local function Signature()
 	end
 	for i = 1, #scan do
 		local entry = scan[i]
-		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" then
-			bits[#bits + 1] = tostring(entry.itemID) .. entry.bucket
+		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" or (type(entry.bucket) == "string" and entry.bucket:sub(1, 6) == "quest:") then
+			bits[#bits + 1] = tostring(entry.itemID) .. tostring(entry.bucket)
 		end
 	end
 	table.sort(bits)
@@ -404,6 +551,7 @@ local function Apply()
 			if not cat.builtin then
 				custom[cat.key] = { name = cat.name, search = cat.search or "" }
 				mods[cat.key] = { priority = cat.priority or 3, addedItems = {} }
+				cat.modKey = cat.key
 			end
 		end
 		order[#order + 1] = "__end"
@@ -416,11 +564,23 @@ local function Apply()
 	order[#order + 1] = "default_other"
 	order[#order + 1] = "default_special_empty"
 
-	for i = 1, #scan do
-		local entry = scan[i]
-		local spec = CATEGORY[entry.bucket or ""]
-		if spec and entry.itemID and mods[spec.key] and (spec.search == "" or entry.bucket == "healing" or entry.bucket == "mana" or entry.bucket == "quest" or entry.bucket == "upgrade") then
-			mods[spec.key].addedItems["i:" .. tostring(entry.itemID)] = true
+	for s = 1, #plan.sections do
+		for c = 1, #plan.sections[s].cats do
+			local cat = plan.sections[s].cats[c]
+			local bucket = cat.bucket
+			if not bucket then
+				for key, spec in pairs(CATEGORY) do
+					if spec.key == cat.key then bucket = key end
+				end
+			end
+			local rows = bucket and plan.items[bucket] or {}
+			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "quest" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 6) == "quest:")) then
+				for i = 1, #rows do
+					if rows[i].itemID then
+						mods[cat.key].addedItems["i:" .. tostring(rows[i].itemID)] = true
+					end
+				end
+			end
 		end
 	end
 
@@ -521,6 +681,12 @@ local function Build()
 		db.auto = true
 		Apply()
 	end)
+	BurroSkin.FitHeader(f, {
+		title = title,
+		close = close,
+		buttons = { organize },
+		titleMin = 110,
+	})
 
 	local scroll = CreateFrame("ScrollFrame", "BagOrganizerScroll", f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", 12, -52)
@@ -610,6 +776,10 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("BAG_UPDATE")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+events:RegisterEvent("QUEST_LOG_UPDATE")
+pcall(events.RegisterEvent, events, "QUEST_ACCEPTED")
+pcall(events.RegisterEvent, events, "QUEST_REMOVED")
+pcall(events.RegisterEvent, events, "QUEST_TURNED_IN")
 events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" and arg1 == ADDON then
 		EnsureDB()
@@ -622,7 +792,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		QueueApply()
 		return
 	end
-	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" then
+	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" then
 		QueueApply()
 	end
 end)

@@ -973,6 +973,7 @@ BuildMain = function()
 	local close = BurroSkin.Mark(f, "x")
 	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetScript("OnClick", function() ShowMain(false) end)
+	BurroSkin.FitHeader(f, { title = title, close = close, titleX = 14, titleY = -10, titleMin = 120 })
 
 	local tabs = {}
 	local tabLabels = { "Now", "Rot", "Mana", "Talent", "Train" }

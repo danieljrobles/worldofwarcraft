@@ -790,6 +790,13 @@ local function Build()
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn
+	BurroSkin.FitHeader(f, {
+		title = title,
+		close = close,
+		options = optsBtn,
+		titleMin = 70,
+		keepTitlePoint = true,
+	})
 	BurroSkin.Resize(f, {
 		minW = 220,
 		minH = 70,

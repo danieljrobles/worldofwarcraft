@@ -1334,6 +1334,12 @@ local function BuildPanel()
 		db.shortItems = not db.shortItems
 		f:Refresh()
 	end)
+	BurroSkin.FitHeader(f, {
+		title = title,
+		close = close,
+		buttons = { short, filter, copy, clear },
+		titleMin = 130,
+	})
 
 	local scroll = CreateFrame("ScrollFrame", "GearBetterDebugScroll", f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", 12, -52)

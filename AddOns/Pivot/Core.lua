@@ -593,6 +593,9 @@ local function Build()
 	closeLab:SetText("x")
 	closeLab:SetTextColor(INK.text[1], INK.text[2], INK.text[3])
 	close:SetScript("OnClick", function() f:Hide() end)
+	if BurroSkin.FitHeader then
+		BurroSkin.FitHeader(f, { title = title, close = close, titleX = 14, titleY = -10, titleMin = 80 })
+	end
 
 	local bar = CreateFrame("Frame", nil, f)
 	bar:SetPoint("TOPLEFT", 10, -46)
