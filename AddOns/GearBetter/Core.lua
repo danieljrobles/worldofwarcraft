@@ -499,38 +499,70 @@ local function QueueRefresh()
 	end)
 end
 
+local function LinkIsUpgrade(link)
+	link = Plain(link)
+	if type(link) ~= "string" then return false end
+	local id = tonumber(link:match("item:(%d+)"))
+	for i = 1, #upgrades do
+		if upgrades[i].link == link then return true end
+		local other = upgrades[i].link
+		local otherId = other and tonumber(other:match("item:(%d+)"))
+		if id and otherId and id == otherId then return true end
+	end
+	return false
+end
+
+local function BagBadge(button)
+	if button.gearBetterBag then return button.gearBetterBag end
+	if button.gearBetterPick then button.gearBetterPick:Hide() end
+	local badge = CreateFrame("Frame", nil, button)
+	badge:SetSize(16, 16)
+	badge:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
+	badge:EnableMouse(false)
+	if button.GetFrameLevel then
+		badge:SetFrameLevel(button:GetFrameLevel() + 20)
+	end
+	local back = badge:CreateTexture(nil, "OVERLAY")
+	back:SetAllPoints()
+	back:SetColorTexture(0, 0, 0, 0.9)
+	local check = badge:CreateTexture(nil, "OVERLAY")
+	check:SetPoint("CENTER")
+	check:SetSize(14, 14)
+	check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+	badge:Hide()
+	button.gearBetterBag = badge
+	return badge
+end
+
+local function MarkBagButton(button, link)
+	if not button then return end
+	local better = LinkIsUpgrade(link)
+	if better then BagBadge(button) end
+	if button.gearBetterBag then
+		button.gearBetterBag:SetShown(better)
+	end
+end
+
 function GearBetterMarkBags()
-	local function mark(button, bag, slot)
-		if not button then return end
-		local link = bag and slot and C_Container.GetContainerItemLink(bag, slot)
-		local better = false
-		if link then
-			for i = 1, #upgrades do
-				if upgrades[i].bag == bag and upgrades[i].slot == slot then
-					better = true
-					break
-				end
-			end
+	local function buttonLink(button, bag, slot)
+		local link = button and button.BGR and Plain(button.BGR.itemLink)
+		if not link and bag and slot and C_Container and C_Container.GetContainerItemLink then
+			link = Plain(C_Container.GetContainerItemLink(bag, slot))
 		end
-		if better and PickMark then
-			PickMark(button)
-		end
-		if button.gearBetterPick then
-			button.gearBetterPick:SetShown(better)
-		end
+		return link
 	end
 
 	local function bagSlot(frame)
 		if not frame or not frame.GetID then return end
-		local slot = frame:GetID()
+		local slot = Num(frame:GetID())
 		local bag
-		if frame.GetBagID then
-			local ok, id = pcall(frame.GetBagID, frame)
-			if ok then bag = id end
-		end
-		if type(bag) ~= "number" and frame.GetParent then
+		if frame.GetParent then
 			local parent = frame:GetParent()
-			if parent and parent.GetID then bag = parent:GetID() end
+			if parent and parent.GetID then bag = Num(parent:GetID()) end
+		end
+		if type(bag) ~= "number" and frame.GetBagID then
+			local ok, id = pcall(frame.GetBagID, frame)
+			if ok then bag = Num(id) end
 		end
 		if type(bag) == "number" and type(slot) == "number" and slot > 0 and bag >= 0 then
 			return bag, slot
@@ -538,10 +570,10 @@ function GearBetterMarkBags()
 	end
 
 	local function walk(frame, depth)
-		if not frame or depth > 10 or not frame.GetChildren then return end
-		local bag, slot = bagSlot(frame)
-		if bag and slot and (frame.icon or frame.Icon or frame.GetBagID) then
-			mark(frame, bag, slot)
+		if not frame or depth > 12 or not frame.GetChildren then return end
+		if frame.BGR or frame.icon or frame.Icon then
+			local bag, slot = bagSlot(frame)
+			MarkBagButton(frame, buttonLink(frame, bag, slot))
 		end
 		local kids = { frame:GetChildren() }
 		for i = 1, #kids do walk(kids[i], depth + 1) end
@@ -555,12 +587,33 @@ function GearBetterMarkBags()
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
 		if frame and frame:IsShown() then
-			local bag = frame.GetID and frame:GetID()
+			local bag = frame.GetID and Num(frame:GetID())
 			local size = frame.size or 0
 			for slot = 1, size do
-				mark(_G[frame:GetName() .. "Item" .. slot], bag, slot)
+				local button = _G[frame:GetName() .. "Item" .. slot]
+				MarkBagButton(button, buttonLink(button, bag, slot))
 			end
 		end
+	end
+end
+
+local function RegisterBaganatorUpgrade()
+	if not Baganator or not Baganator.API or not Baganator.API.RegisterUpgradePlugin then return end
+	if GearBetterBaganatorUpgrade then return end
+	GearBetterBaganatorUpgrade = true
+	Baganator.API.RegisterUpgradePlugin("Gear Better", "gear_better", function(itemLink)
+		return LinkIsUpgrade(itemLink)
+	end)
+	local mixin = _G.BaganatorClassicLiveContainerItemButtonMixin or _G.BaganatorRetailLiveContainerItemButtonMixin
+	if mixin and mixin.SetItemDetails and hooksecurefunc then
+		hooksecurefunc(mixin, "SetItemDetails", function(button)
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0, function()
+					local link = button and button.BGR and button.BGR.itemLink
+					MarkBagButton(button, link)
+				end)
+			end
+		end)
 	end
 end
 
@@ -1500,6 +1553,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 			end)
 		end
 		Refresh()
+		RegisterBaganatorUpgrade()
 		WatchBagFrames()
 		GearBetterMarkBags()
 		if db.debug then
