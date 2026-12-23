@@ -1391,9 +1391,10 @@ local function BuildPanel()
 	return f
 end
 
-local function ShowDebug()
-	local f = BuildPanel()
+local function ShowDebug(force)
 	EnsureDB()
+	if not force and (not panel or not panel:IsShown()) then return end
+	local f = BuildPanel()
 	local pos = db.panel
 	if pos and pos.point and pos.x and pos.y then
 		f:ClearAllPoints()
@@ -1908,7 +1909,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "PLAYER_LOGIN" then
 		EnsureDB()
 		if db.debug then
-			ShowDebug()
+			ShowDebug(true)
 			Print("debug · loot window · /gb")
 		else
 			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
