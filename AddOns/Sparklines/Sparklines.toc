@@ -2,7 +2,7 @@
 ## Title: Sparklines
 ## Notes: Small rolling charts. DPS, damage taken, self-healing, gold gained, XP gained, and speed.
 ## Author: Burro
-## Version: 1.1.19
+## Version: 1.1.20
 ## Dependencies: BurroSkin
 ## SavedVariables: SparklinesDB
 

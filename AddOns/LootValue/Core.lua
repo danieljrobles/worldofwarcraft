@@ -946,6 +946,7 @@ local function SetEquipTab(panel, tip)
 		tab:EnableMouse(false)
 		local label = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 		label:SetPoint("CENTER", tab, "CENTER", 0, 1)
+		BurroSkin.Ink(label, "heading")
 		tab.text = label
 		panel.equipTab = tab
 	end
@@ -1559,7 +1560,7 @@ local function PaintPanel(panel)
 				head:ClearAllPoints()
 				head:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 				head:SetText(key == "Gear" and "Rank" or key)
-				head:SetTextColor(1, 0.82, 0)
+				head:SetTextColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3])
 				y = y - 16
 			end
 			if key == "Gear" then
@@ -1569,13 +1570,13 @@ local function PaintPanel(panel)
 				verdict:SetWidth(340)
 				verdict:SetWordWrap(true)
 				verdict:SetText(GearVerdict(list))
-				verdict:SetTextColor(1, 0.92, 0.55)
+				verdict:SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
 				y = y - 28
 				local cols = take()
 				cols:ClearAllPoints()
 				cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 				cols:SetText("Spec                         Rank    Meaning")
-				cols:SetTextColor(0.7, 0.68, 0.62)
+				cols:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 				y = y - 16
 			elseif key == "Source" then
 				local drops = DropRows(tip)
@@ -1584,26 +1585,26 @@ local function PaintPanel(panel)
 					cols:ClearAllPoints()
 					cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 					cols:SetText("Where                         Chance    Loots")
-					cols:SetTextColor(0.7, 0.68, 0.62)
+					cols:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 					y = y - 16
 					for d = 1, #drops do
 						local line = take()
 						line:ClearAllPoints()
 						line:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 						line:SetText(drops[d].name)
-						line:SetTextColor(1, 1, 1)
+						line:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 						local chance = take()
 						chance:ClearAllPoints()
 						chance:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -70, y)
 						chance:SetJustifyH("RIGHT")
 						chance:SetText(string.format("%.1f%%", drops[d].chance))
-						chance:SetTextColor(1, 0.82, 0)
+						chance:SetTextColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3])
 						local loots = take()
 						loots:ClearAllPoints()
 						loots:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
 						loots:SetJustifyH("RIGHT")
 						loots:SetText(tostring(drops[d].samples))
-						loots:SetTextColor(0.75, 0.75, 0.75)
+						loots:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 						y = y - 16
 					end
 				end
@@ -1612,7 +1613,7 @@ local function PaintPanel(panel)
 				cols:ClearAllPoints()
 				cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
 				cols:SetText(key == "Worth" and "Price                         Amount" or "Material                      Chance")
-				cols:SetTextColor(0.7, 0.68, 0.62)
+				cols:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 				y = y - 16
 			end
 			for i = 1, #list do

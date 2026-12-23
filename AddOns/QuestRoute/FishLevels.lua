@@ -260,11 +260,12 @@ local function EnsureBanner(parent)
 	banner:SetFrameLevel((parent.GetFrameLevel and parent:GetFrameLevel() or 1) + 50)
 	local bg = banner:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
-	bg:SetColorTexture(0.05, 0.08, 0.12, 0.85)
+	bg:SetColorTexture(BurroSkin.bg[1], BurroSkin.bg[2], BurroSkin.bg[3], 0.92)
 	banner.bg = bg
 	local fs = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	fs:SetPoint("RIGHT", -6, 0)
 	fs:SetJustifyH("RIGHT")
+	BurroSkin.Ink(fs, "text")
 	banner.fs = fs
 	banner:Hide()
 	return banner

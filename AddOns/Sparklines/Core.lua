@@ -35,6 +35,10 @@ local function EnsureDB()
 	if type(bg.g) ~= "number" then bg.g = DEFAULT_BG.g end
 	if type(bg.b) ~= "number" then bg.b = DEFAULT_BG.b end
 	if type(bg.a) ~= "number" then bg.a = DEFAULT_BG.a end
+	-- Old default was a dark teal. Saved copies of that color hid the shared skin.
+	if math.abs(bg.r - 0.051) < 0.003 and math.abs(bg.g - 0.078) < 0.003 and math.abs(bg.b - 0.071) < 0.003 then
+		bg.r, bg.g, bg.b, bg.a = DEFAULT_BG.r, DEFAULT_BG.g, DEFAULT_BG.b, DEFAULT_BG.a
+	end
 end
 
 local function Secret(v)
