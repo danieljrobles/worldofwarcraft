@@ -753,10 +753,10 @@ local function BuildCompare(link)
 	local wearable, why = CanUse(link, classFile, level)
 	local compare = {
 		wearable = wearable and true or false,
-		why = wearable and nil or why,
 		build = build,
 		level = level,
 	}
+	if not wearable then compare.why = why end
 	if not wearable then return compare end
 	local weights = GearBetterWeights.For(classFile, build, level)
 	local cmp = CompareLink(link, weights, classFile, level)
