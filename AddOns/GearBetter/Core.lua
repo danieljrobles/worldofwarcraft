@@ -16,6 +16,8 @@ local questMarkTries = 0
 local MarkQuestChoices
 local MoneyText
 local PickMark
+local NoteBagStep
+local BackpackShown
 
 local SLOT_OF = {
 	INVTYPE_HEAD = "HEAD",
@@ -482,7 +484,10 @@ local function Refresh()
 	upgrades = {}
 	if not weights then return end
 	local bestBySlot = {}
+	local misses = {}
+	local bagCount = 0
 	for _, entry in ipairs(BagSlots()) do
+		bagCount = bagCount + 1
 		local ok, cmp = pcall(CompareLink, entry.link, weights, classFile, level)
 		if ok and cmp and cmp.better then
 			entry.cmp = cmp
@@ -491,10 +496,18 @@ local function Refresh()
 			if not prev or cmp.delta > prev.cmp.delta then
 				bestBySlot[cmp.slot] = entry
 			end
+		elseif ok and cmp and cmp.usable and (cmp.delta or 0) > 0 then
+			misses[#misses + 1] = {
+				link = entry.link,
+				name = cmp.item and cmp.item.name,
+				slot = cmp.slot,
+				delta = cmp.delta,
+			}
 		end
 	end
 	table.sort(upgrades, function(a, b) return a.cmp.delta > b.cmp.delta end)
 	GearBetterBest = bestBySlot
+	GearBetterScan = { bags = bagCount, upgrades = #upgrades, best = bestBySlot, misses = misses }
 	if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
 		pcall(Baganator.API.RequestItemButtonsRefresh)
 	end
@@ -506,8 +519,20 @@ local function QueueRefresh()
 	pending = true
 	C_Timer.After(0.2, function()
 		pending = false
-		pcall(Refresh)
-		pcall(GearBetterMarkBags)
+		local ok, err = pcall(Refresh)
+		local markOk, markErr = pcall(GearBetterMarkBags)
+		if not GearBetterLogRefresh or not NoteBagStep then return end
+		GearBetterLogRefresh = nil
+		if ok then
+			NoteBagStep("refresh", string.format("bags %d  upgrades %d", (GearBetterScan and GearBetterScan.bags) or 0, (GearBetterScan and GearBetterScan.upgrades) or 0))
+		else
+			NoteBagStep("refresh error", tostring(err))
+		end
+		if markOk then
+			NoteBagStep("mark bags", string.format("buttons %d  marked %d", (GearBetterMarkInfo and GearBetterMarkInfo.buttons) or 0, (GearBetterMarkInfo and GearBetterMarkInfo.marked) or 0))
+		else
+			NoteBagStep("mark error", tostring(markErr))
+		end
 	end)
 end
 
@@ -595,10 +620,12 @@ local function MarkBagButton(button, link, itemId)
 	if button.gearBetterBag then
 		button.gearBetterBag:SetShown(better and true or false)
 	end
+	return better and true or false
 end
 
 function GearBetterMarkBags()
 	if not GearBetterBest then pcall(Refresh) end
+	local buttons, marked = 0, 0
 	local function buttonLink(button, bag, slot)
 		local link = button and button.BGR and Plain(button.BGR.itemLink)
 		if not link and bag and slot and C_Container and C_Container.GetContainerItemLink then
@@ -629,7 +656,10 @@ function GearBetterMarkBags()
 		if frame.BGR or frame.icon or frame.Icon then
 			local bag, slot = bagSlot(frame)
 			local itemId = frame.BGR and Num(frame.BGR.itemID)
-			MarkBagButton(frame, buttonLink(frame, bag, slot), itemId)
+			buttons = buttons + 1
+			if MarkBagButton(frame, buttonLink(frame, bag, slot), itemId) then
+				marked = marked + 1
+			end
 		end
 		local ok, kids = pcall(function() return { frame:GetChildren() } end)
 		if ok and kids then
@@ -650,10 +680,14 @@ function GearBetterMarkBags()
 			local size = frame.size or 0
 			for slot = 1, size do
 				local button = _G[frame:GetName() .. "Item" .. slot]
-				MarkBagButton(button, buttonLink(button, bag, slot))
+				buttons = buttons + 1
+				if MarkBagButton(button, buttonLink(button, bag, slot)) then
+					marked = marked + 1
+				end
 			end
 		end
 	end
+	GearBetterMarkInfo = { buttons = buttons, marked = marked }
 end
 
 local function RegisterBaganatorUpgrade()
@@ -709,17 +743,65 @@ local function RegisterBaganatorUpgrade()
 	end
 end
 
+local function ScanText()
+	local scan = GearBetterScan or {}
+	return string.format("bags %d  upgrades %d", scan.bags or 0, scan.upgrades or 0)
+end
+
+local function MarkText()
+	local info = GearBetterMarkInfo or {}
+	return string.format("buttons %d  marked %d", info.buttons or 0, info.marked or 0)
+end
+
+local function LogScan()
+	if not NoteBagStep then return end
+	NoteBagStep("refresh", ScanText())
+	local best = GearBetterBest or {}
+	for slot, entry in pairs(best) do
+		local cmp = entry.cmp or {}
+		local name = cmp.item and cmp.item.name or entry.link or "?"
+		NoteBagStep("best " .. tostring(slot), string.format("%s  %+.2f", name, cmp.delta or 0))
+	end
+	local misses = GearBetterScan and GearBetterScan.misses or {}
+	for i = 1, #misses do
+		local miss = misses[i]
+		NoteBagStep("below cutoff " .. tostring(miss.slot or "-"), string.format("%s  %+.2f", miss.name or miss.link or "?", miss.delta or 0))
+	end
+end
+
 local function MarkOpenBags()
 	WatchBagFrames()
-	pcall(Refresh)
-	pcall(GearBetterMarkBags)
+	if not BackpackShown() then
+		if NoteBagStep then NoteBagStep("bag closed", "mark skipped") end
+		return
+	end
+	if NoteBagStep then NoteBagStep("bag opened", "refresh, then mark") end
+	local ok, err = pcall(Refresh)
+	if NoteBagStep then
+		if ok then LogScan() else NoteBagStep("refresh error", tostring(err)) end
+	end
+	local markOk, markErr = pcall(GearBetterMarkBags)
+	if NoteBagStep then
+		if markOk then NoteBagStep("mark bags", MarkText()) else NoteBagStep("mark error", tostring(markErr)) end
+	end
 	if C_Timer and C_Timer.After then
 		C_Timer.After(0.2, function()
-			pcall(Refresh)
-			pcall(GearBetterMarkBags)
+			local refreshOk, refreshErr = pcall(Refresh)
+			local againOk, againErr = pcall(GearBetterMarkBags)
+			if not NoteBagStep then return end
+			if refreshOk then NoteBagStep("refresh 0.2s", ScanText()) else NoteBagStep("refresh error", tostring(refreshErr)) end
+			if againOk then NoteBagStep("mark bags 0.2s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
 		end)
-		C_Timer.After(0.5, GearBetterMarkBags)
-		C_Timer.After(1, GearBetterMarkBags)
+		C_Timer.After(0.5, function()
+			local againOk, againErr = pcall(GearBetterMarkBags)
+			if not NoteBagStep then return end
+			if againOk then NoteBagStep("mark bags 0.5s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
+		end)
+		C_Timer.After(1, function()
+			local againOk, againErr = pcall(GearBetterMarkBags)
+			if not NoteBagStep then return end
+			if againOk then NoteBagStep("mark bags 1.0s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
+		end)
 	end
 end
 
@@ -739,7 +821,7 @@ function WatchBagFrames()
 	end
 end
 
-local function BackpackShown()
+BackpackShown = function()
 	for name, frame in pairs(_G) do
 		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
 			local ok, shown = pcall(frame.IsShown, frame)
@@ -1074,7 +1156,7 @@ local function LootJson()
 		local loading = compare and compare.why == "loading"
 		local wearable = compare and compare.wearable
 		local source = capture.source or lootLog[i].source
-		local questRow = source == "quest reward" or source == "quest offer"
+		local questRow = source == "quest reward" or source == "quest offer" or source == "bag"
 		if questRow or not (db.hideUnwearable and wearable == false and not loading) then
 			rows[#rows + 1] = capture
 		end
@@ -1083,6 +1165,9 @@ local function LootJson()
 	local lines = {}
 	for i = 1, #rows do
 		local capture = rows[i]
+		if capture.source == "bag" then
+			lines[#lines + 1] = string.format("%s  %s  %s", capture.time or "", capture.step or "bag", capture.detail or "")
+		else
 		local compare = capture.compare or {}
 		local info = capture.itemInfo or {}
 		local worn = compare.worn and compare.worn.name or (compare.wearable and "empty slot" or "-")
@@ -1105,6 +1190,7 @@ local function LootJson()
 			worn,
 			MoneyText(info.sellPrice)
 		)
+		end
 	end
 	if questPick then
 		lines[#lines + 1] = ""
@@ -1226,7 +1312,7 @@ local function BuildPanel()
 		self.short:SetText(db.shortItems and "Short" or "Full")
 		local text
 		if #lootLog == 0 then
-			text = "Feed is empty.\nLoot, a quest reward, or a vendor fills this."
+			text = "Feed is empty.\nOpen bags, loot, a quest reward, or a vendor fills this."
 		else
 			local ok, json = pcall(LootJson)
 			text = ok and json or ("Feed error: " .. tostring(json))
@@ -1238,7 +1324,7 @@ local function BuildPanel()
 			counts[source] = (counts[source] or 0) + 1
 		end
 		local bits = {}
-		for _, source in ipairs({ "loot", "quest reward", "quest offer", "vendor" }) do
+		for _, source in ipairs({ "bag", "loot", "quest reward", "quest offer", "vendor" }) do
 			if counts[source] then
 				bits[#bits + 1] = counts[source] .. " " .. source
 			end
@@ -1275,6 +1361,31 @@ local function ShowDebug()
 	f:Show()
 	if f.box then f.box:ClearFocus() end
 	f:Refresh()
+end
+
+NoteBagStep = function(step, detail)
+	EnsureDB()
+	if not db or not db.debug then return end
+	lootSeq = lootSeq + 1
+	local stamp = date and date("%H:%M:%S") or nil
+	local entry = {
+		seq = lootSeq,
+		time = stamp,
+		source = "bag",
+		step = step,
+		detail = detail,
+		capture = {
+			seq = lootSeq,
+			time = stamp,
+			source = "bag",
+			step = step,
+			detail = detail,
+			ready = true,
+		},
+	}
+	lootLog[#lootLog + 1] = entry
+	if #lootLog > 40 then table.remove(lootLog, 1) end
+	ShowDebug()
 end
 
 local function NoteLoot(msg, ...)
@@ -1814,7 +1925,13 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		return
 	end
 	if event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
-		if db and db.debug then pcall(RefreshLootRows) end
+		if db and db.debug then
+			pcall(RefreshLootRows)
+			if NoteBagStep then
+				NoteBagStep(event == "BAG_UPDATE" and "bag changed" or "gear changed", "refresh queued")
+			end
+			GearBetterLogRefresh = true
+		end
 		WatchBagFrames()
 		QueueRefresh()
 		return
