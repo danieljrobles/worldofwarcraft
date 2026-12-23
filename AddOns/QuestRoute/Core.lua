@@ -835,11 +835,127 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 		return nil
 	end
 
+	-- Weapon Skills category, including Defense. Dual Wield has no rising rank.
+	local WEAPON_SKILL_ID = {
+		43, 44, 45, 46, 54, 55, 95, 136, 160, 162, 172, 173, 176, 226, 228, 229, 473,
+	}
+	local WEAPON_SKILL_NAME = {
+		axes = true, ["two-handed axes"] = true, bows = true, guns = true,
+		maces = true, ["two-handed maces"] = true, polearms = true, staves = true,
+		swords = true, ["two-handed swords"] = true, daggers = true, thrown = true,
+		crossbows = true, wands = true, ["fist weapons"] = true, unarmed = true,
+		defense = true,
+	}
+
+	local function skillRow(info)
+		if type(info) ~= "table" or readable(info.isHeader) then return nil end
+		local name = readable(info.name)
+		if type(name) ~= "string" or name == "" then return nil end
+		return {
+			name = name,
+			rank = tonumber(readable(info.rank)),
+			maxRank = tonumber(readable(info.maxRank)),
+			skillID = tonumber(readable(info.skillID)),
+			category = tonumber(readable(info.skillLineCategoryID)),
+		}
+	end
+
+	local function findSkill(skillName)
+		if type(skillName) ~= "string" or skillName == "" then return nil end
+		local want = skillName:lower()
+		if C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo then
+			local okCount, count = pcall(C_SkillInfo.GetNumSkillLines)
+			count = okCount and tonumber(count) or 0
+			for i = 1, count do
+				local ok, info = pcall(C_SkillInfo.GetSkillLineInfo, i)
+				local row = ok and skillRow(info) or nil
+				if row and row.name:lower() == want then return row end
+			end
+		end
+		if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
+			for i = 1, #WEAPON_SKILL_ID do
+				local ok, info = pcall(C_SkillInfo.GetSkillLineInfoByID, WEAPON_SKILL_ID[i])
+				local row = ok and skillRow(info) or nil
+				if row and row.name:lower() == want then return row end
+			end
+		end
+		if GetNumSkillLines and GetSkillLineInfo then
+			local okCount, count = pcall(GetNumSkillLines)
+			count = okCount and tonumber(count) or 0
+			for i = 1, count do
+				local ok, name, header, _exp, rank, _temp, _mod, maxRank = pcall(GetSkillLineInfo, i)
+				name = ok and readable(name) or nil
+				if type(name) == "string" and not header and name:lower() == want then
+					return {
+						name = name,
+						rank = tonumber(readable(rank)),
+						maxRank = tonumber(readable(maxRank)),
+					}
+				end
+			end
+		end
+		return nil
+	end
+
+	local function isWeaponSkill(row, skillName)
+		if row and row.category == 6 then return true end
+		if row and row.skillID then
+			for i = 1, #WEAPON_SKILL_ID do
+				if WEAPON_SKILL_ID[i] == row.skillID then return true end
+			end
+		end
+		local want = type(skillName) == "string" and skillName:lower() or ""
+		return WEAPON_SKILL_NAME[want] == true
+	end
+
+	local function formatSkillProgress(name, rank, maxRank)
+		rank = tonumber(rank)
+		maxRank = tonumber(maxRank)
+		if not rank or not maxRank or maxRank <= 1 then return nil end
+		if rank < 0 then rank = 0 end
+		if rank > maxRank then rank = maxRank end
+		local pct = (rank / maxRank) * 100
+		local color = "e0c36a"
+		return string.format(
+			"|cff%s%s|r  |cffffffff%s|r|cff666666/|r|cffbbbbbb%s|r  %s  |cff88e0b0%s|r",
+			color,
+			ChatFit(name, 18),
+			ChatFit(tostring(rank), 4, true),
+			ChatFit(tostring(maxRank), 4),
+			miniBar(pct, color),
+			ChatFit(string.format("%.0f%%", pct), 4, true)
+		)
+	end
+
+	local function skillFilter(_, _event, msg, ...)
+		if type(msg) ~= "string" then return false end
+		if msg:find(CHAT_MARK, 1, true) then return false end
+		local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+		local skillName, gained = plain:match("[Yy]our skill in (.+) has increased to (%d+)")
+		if not skillName then
+			skillName = plain:match("[Yy]our skill in (.+) has increased")
+		end
+		if not skillName then return false end
+		skillName = skillName:gsub("%.%s*$", ""):gsub("%s+$", "")
+		local row = findSkill(skillName)
+		if not isWeaponSkill(row, skillName) then return false end
+		local rank = tonumber(gained) or (row and row.rank)
+		local maxRank = row and row.maxRank
+		if not maxRank or maxRank <= 1 then
+			local level = tonumber(readable(UnitLevel("player"))) or 1
+			maxRank = level * 5
+		end
+		local progress = formatSkillProgress(row and row.name or skillName, rank, maxRank)
+		if not progress then return false end
+		return false, msg .. "|n" .. string.format("   %s %s", CHAT_MARK, progress), ...
+	end
+
 	EnsureRepStandingFilter = function()
 		if hooked then return end
 		if not ChatFrame_AddMessageEventFilter then return end
 		ChatFrame_AddMessageEventFilter("CHAT_MSG_COMBAT_FACTION_CHANGE", filter)
 		pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_SYSTEM", filter)
+		pcall(ChatFrame_AddMessageEventFilter, "CHAT_MSG_SKILL", skillFilter)
 		hooked = true
 	end
 end)()
