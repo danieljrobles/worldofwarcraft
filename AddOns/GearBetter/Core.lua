@@ -1215,6 +1215,40 @@ local function ClearQuestMarks()
 	end)
 end
 
+local function PickMark(btn)
+	if btn.gearBetterPick and btn.gearBetterPick.gearBetterFrame then
+		return btn.gearBetterPick
+	end
+	if btn.gearBetterPick then btn.gearBetterPick:Hide() end
+	local mark = CreateFrame("Frame", nil, btn)
+	mark.gearBetterFrame = true
+	mark:SetAllPoints(btn)
+	mark:EnableMouse(false)
+	if btn.GetFrameLevel then
+		mark:SetFrameLevel(btn:GetFrameLevel() + 8)
+	end
+	local green = { 0.15, 0.95, 0.22, 1 }
+	local function edge(p1, x1, y1, p2, x2, y2, width, height)
+		local tex = mark:CreateTexture(nil, "OVERLAY")
+		tex:SetColorTexture(green[1], green[2], green[3], green[4])
+		tex:SetPoint(p1, mark, p1, x1, y1)
+		tex:SetPoint(p2, mark, p2, x2, y2)
+		if width then tex:SetWidth(width) end
+		if height then tex:SetHeight(height) end
+	end
+	edge("TOPLEFT", -3, 3, "TOPRIGHT", 3, 3, nil, 3)
+	edge("BOTTOMLEFT", -3, -3, "BOTTOMRIGHT", 3, -3, nil, 3)
+	edge("TOPLEFT", -3, 3, "BOTTOMLEFT", -3, -3, 3, nil)
+	edge("TOPRIGHT", 3, 3, "BOTTOMRIGHT", 3, -3, 3, nil)
+	local check = mark:CreateTexture(nil, "OVERLAY")
+	check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+	check:SetSize(18, 18)
+	check:SetPoint("TOPLEFT", mark, "TOPLEFT", -6, 6)
+	mark:Hide()
+	btn.gearBetterPick = mark
+	return mark
+end
+
 local function ButtonItemId(btn)
 	local link = Plain(rawget(btn, "link"))
 	if not link and btn.GetItem then
@@ -1303,12 +1337,7 @@ function MarkQuestChoices()
 	EachQuestButton(function(btn)
 		if not (btn.IsShown and btn:IsShown()) then return end
 		shownIndex = shownIndex + 1
-		if not btn.gearBetterPick then
-			local tag = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-			tag:SetPoint("BOTTOM", btn, "TOP", 0, 1)
-			tag:SetText("Select this")
-			btn.gearBetterPick = tag
-		end
+		PickMark(btn)
 		local kind = rawget(btn, "type")
 		local index = Num(rawget(btn, "index"))
 		if not index and btn.GetID then index = Num(btn:GetID()) end

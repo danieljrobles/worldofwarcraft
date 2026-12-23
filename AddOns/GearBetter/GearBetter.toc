@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Gear Better
-## Notes: Marks the quest reward to select, and lists each comparison in the debug feed.
+## Notes: Marks the quest reward to select with a green outline and check.
 ## Author: Burro
-## Version: 1.0.9
+## Version: 1.0.10
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB
