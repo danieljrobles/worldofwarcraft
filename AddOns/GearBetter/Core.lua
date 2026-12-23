@@ -18,6 +18,7 @@ local MoneyText
 local PickMark
 local NoteBagStep
 local BackpackShown
+local MarkText
 
 local SLOT_OF = {
 	INVTYPE_HEAD = "HEAD",
@@ -521,7 +522,8 @@ local function QueueRefresh()
 		pending = false
 		local ok, err = pcall(Refresh)
 		local markOk, markErr = true, nil
-		if BackpackShown() then
+		local bagsOpen = BackpackShown()
+		if bagsOpen then
 			markOk, markErr = pcall(GearBetterMarkBags)
 		else
 			GearBetterMarkInfo = { buttons = 0, marked = 0 }
@@ -533,8 +535,9 @@ local function QueueRefresh()
 		else
 			NoteBagStep("refresh error", tostring(err))
 		end
+		if not bagsOpen then return end
 		if markOk then
-			NoteBagStep("mark bags", string.format("buttons %d  marked %d", (GearBetterMarkInfo and GearBetterMarkInfo.buttons) or 0, (GearBetterMarkInfo and GearBetterMarkInfo.marked) or 0))
+			NoteBagStep("mark bags", MarkText())
 		else
 			NoteBagStep("mark error", tostring(markErr))
 		end
@@ -635,6 +638,7 @@ end
 function GearBetterMarkBags()
 	if not GearBetterBest then pcall(Refresh) end
 	local buttons, marked = 0, 0
+	local seen = {}
 	local function buttonLink(button, bag, slot)
 		local link = button and button.BGR and Plain(button.BGR.itemLink)
 		if not link and bag and slot and C_Container and C_Container.GetContainerItemLink then
@@ -660,16 +664,48 @@ function GearBetterMarkBags()
 		end
 	end
 
-	local function walk(frame, depth)
-		if not frame or depth > 12 or not frame.GetChildren then return end
-		if frame.BGR or frame.icon or frame.Icon then
-			local bag, slot = bagSlot(frame)
-			local itemId = frame.BGR and Num(frame.BGR.itemID)
-			buttons = buttons + 1
-			if MarkBagButton(frame, buttonLink(frame, bag, slot), itemId) then
-				marked = marked + 1
+	local function frameShown(frame)
+		if not frame or not frame.IsShown then return false end
+		local ok, shown = pcall(frame.IsShown, frame)
+		if not ok or IsSecret(shown) then return false end
+		return shown and true or false
+	end
+
+	local function isBagButton(frame)
+		if not frame then return false end
+		if frame.BGR then return true end
+		if frame.GetBagID then return true end
+		local ok, kind = pcall(frame.GetObjectType, frame)
+		return ok and kind == "ItemButton"
+	end
+
+	local function hookButton(button)
+		if not button or not button.SetItemDetails or not hooksecurefunc or button.gearBetterDetailsHook then return end
+		button.gearBetterDetailsHook = true
+		pcall(hooksecurefunc, button, "SetItemDetails", function(markedButton)
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0, function() MarkBagButton(markedButton) end)
+			else
+				MarkBagButton(markedButton)
 			end
+		end)
+	end
+
+	local function consider(button)
+		if not button or seen[button] or not isBagButton(button) or not frameShown(button) then return end
+		seen[button] = true
+		hookButton(button)
+		local bag, slot = bagSlot(button)
+		local itemId = button.BGR and Num(button.BGR.itemID)
+		buttons = buttons + 1
+		if MarkBagButton(button, buttonLink(button, bag, slot), itemId) then
+			marked = marked + 1
 		end
+	end
+
+	local function walk(frame, depth)
+		if not frame or depth > 20 or not frame.GetChildren then return end
+		consider(frame)
 		local ok, kids = pcall(function() return { frame:GetChildren() } end)
 		if ok and kids then
 			for i = 1, #kids do walk(kids[i], depth + 1) end
@@ -677,61 +713,83 @@ function GearBetterMarkBags()
 	end
 
 	local function markPool(pool)
-		if not pool or not pool.EnumerateActive then return false end
-		local ok, iter, state, first = pcall(pool.EnumerateActive, pool)
-		if not ok or not iter then return false end
+		if not pool then return false end
 		local found = false
-		for button in iter, state, first do
-			found = true
-			local bag, slot = bagSlot(button)
-			local itemId = button.BGR and Num(button.BGR.itemID)
-			buttons = buttons + 1
-			if MarkBagButton(button, buttonLink(button, bag, slot), itemId) then
-				marked = marked + 1
+		local function take(button)
+			if button then
+				found = true
+				consider(button)
 			end
 		end
-		return found
+		if pool.EnumerateActive then
+			local ok, iter, state, first = pcall(pool.EnumerateActive, pool)
+			if ok and iter then
+				for button in iter, state, first do take(button) end
+			end
+		end
+		if not found and type(pool.activeObjects) == "table" then
+			for button in pairs(pool.activeObjects) do take(button) end
+		end
+		if not found and pool.EnumeratePools then
+			local ok, iter, state, first = pcall(pool.EnumeratePools, pool)
+			if ok and iter then
+				for inner in iter, state, first do
+					if inner and inner.EnumerateActive then
+						local innerOk, innerIter, innerState, innerFirst = pcall(inner.EnumerateActive, inner)
+						if innerOk and innerIter then
+							for button in innerIter, innerState, innerFirst do take(button) end
+						end
+					end
+				end
+			end
+		end
+		return found and buttons > 0
 	end
 
 	local function shownBagFrame()
 		local cached = GearBetterBagFrame
-		if cached and cached.IsShown then
-			local shownOk, shown = pcall(cached.IsShown, cached)
-			if shownOk and shown then return cached end
-		end
+		if frameShown(cached) then return cached end
 		GearBetterBagFrame = nil
 		for name, frame in pairs(_G) do
-			if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) and type(frame) == "table" and type(frame.IsShown) == "function" then
-				local ok, shown = pcall(frame.IsShown, frame)
-				if ok and shown then
-					GearBetterBagFrame = frame
-					return frame
-				end
+			if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) and frameShown(frame) then
+				GearBetterBagFrame = frame
+				return frame
 			end
 		end
 	end
 
 	local bagFrame = shownBagFrame()
 	if bagFrame then
-		if not markPool(bagFrame.liveItemButtonPool) then
-			walk(bagFrame, 0)
+		markPool(bagFrame.liveItemButtonPool)
+		if buttons == 0 then walk(bagFrame, 0) end
+	end
+	if buttons == 0 and EnumerateFrames then
+		local frame = EnumerateFrames()
+		local guard = 0
+		while frame and guard < 20000 do
+			guard = guard + 1
+			consider(frame)
+			frame = EnumerateFrames(frame)
 		end
 	end
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
-		if frame and frame:IsShown() then
+		if frameShown(frame) then
 			local bag = frame.GetID and Num(frame:GetID())
 			local size = frame.size or 0
 			for slot = 1, size do
 				local button = _G[frame:GetName() .. "Item" .. slot]
-				buttons = buttons + 1
-				if MarkBagButton(button, buttonLink(button, bag, slot)) then
-					marked = marked + 1
+				consider(button)
+				if button and not seen[button] then
+					buttons = buttons + 1
+					if MarkBagButton(button, buttonLink(button, bag, slot)) then
+						marked = marked + 1
+					end
 				end
 			end
 		end
 	end
-	GearBetterMarkInfo = { buttons = buttons, marked = marked }
+	GearBetterMarkInfo = { buttons = buttons, marked = marked, frame = bagFrame and true or false }
 end
 
 local function RegisterBaganatorUpgrade()
@@ -792,9 +850,13 @@ local function ScanText()
 	return string.format("bags %d  upgrades %d", scan.bags or 0, scan.upgrades or 0)
 end
 
-local function MarkText()
+MarkText = function()
 	local info = GearBetterMarkInfo or {}
-	return string.format("buttons %d  marked %d", info.buttons or 0, info.marked or 0)
+	local text = string.format("buttons %d  marked %d", info.buttons or 0, info.marked or 0)
+	if (info.buttons or 0) == 0 then
+		text = text .. (info.frame and "  frame yes" or "  frame no")
+	end
+	return text
 end
 
 local function LogScan()
@@ -847,7 +909,7 @@ function WatchBagFrames()
 		pcall(frame.HookScript, frame, "OnShow", MarkOpenBags)
 	end
 	for name, frame in pairs(_G) do
-		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
+		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
 			hook(frame)
 		end
 	end
@@ -863,9 +925,9 @@ BackpackShown = function()
 		if ok and shown then return true end
 	end
 	for name, frame in pairs(_G) do
-		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
+		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
 			local ok, shown = pcall(frame.IsShown, frame)
-			if ok and shown then
+			if ok and shown and not IsSecret(shown) then
 				GearBetterBagFrame = frame
 				return true
 			end
