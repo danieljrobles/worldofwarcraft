@@ -846,6 +846,16 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 		crossbows = true, wands = true, ["fist weapons"] = true, unarmed = true,
 		defense = true,
 	}
+	-- Professions and secondary skills that rise on use.
+	local TRADE_SKILL_ID = {
+		40, 129, 164, 165, 171, 182, 185, 186, 197, 202, 333, 356, 393, 633,
+	}
+	local TRADE_SKILL_NAME = {
+		poisons = true, ["first aid"] = true, blacksmithing = true, leatherworking = true,
+		alchemy = true, herbalism = true, cooking = true, mining = true,
+		tailoring = true, engineering = true, enchanting = true, fishing = true,
+		skinning = true, lockpicking = true,
+	}
 
 	local function skillRow(info)
 		if type(info) ~= "table" or readable(info.isHeader) then return nil end
@@ -873,11 +883,15 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 			end
 		end
 		if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
-			for i = 1, #WEAPON_SKILL_ID do
-				local ok, info = pcall(C_SkillInfo.GetSkillLineInfoByID, WEAPON_SKILL_ID[i])
-				local row = ok and skillRow(info) or nil
-				if row and row.name:lower() == want then return row end
+			local function byId(ids)
+				for i = 1, #ids do
+					local ok, info = pcall(C_SkillInfo.GetSkillLineInfoByID, ids[i])
+					local row = ok and skillRow(info) or nil
+					if row and row.name:lower() == want then return row end
+				end
 			end
+			local row = byId(WEAPON_SKILL_ID) or byId(TRADE_SKILL_ID)
+			if row then return row end
 		end
 		if GetNumSkillLines and GetSkillLineInfo then
 			local okCount, count = pcall(GetNumSkillLines)
@@ -897,15 +911,26 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 		return nil
 	end
 
+	local function idIn(ids, skillID)
+		if not skillID then return false end
+		for i = 1, #ids do
+			if ids[i] == skillID then return true end
+		end
+		return false
+	end
+
 	local function isWeaponSkill(row, skillName)
 		if row and row.category == 6 then return true end
-		if row and row.skillID then
-			for i = 1, #WEAPON_SKILL_ID do
-				if WEAPON_SKILL_ID[i] == row.skillID then return true end
-			end
-		end
+		if row and idIn(WEAPON_SKILL_ID, row.skillID) then return true end
 		local want = type(skillName) == "string" and skillName:lower() or ""
 		return WEAPON_SKILL_NAME[want] == true
+	end
+
+	local function isTradeSkill(row, skillName)
+		if row and (row.category == 9 or row.category == 11) then return true end
+		if row and idIn(TRADE_SKILL_ID, row.skillID) then return true end
+		local want = type(skillName) == "string" and skillName:lower() or ""
+		return TRADE_SKILL_NAME[want] == true
 	end
 
 	local function formatSkillProgress(name, rank, maxRank)
@@ -938,10 +963,11 @@ local EnsureRepStandingFilter, DescribeWatchedRep
 		if not skillName then return false end
 		skillName = skillName:gsub("%.%s*$", ""):gsub("%s+$", "")
 		local row = findSkill(skillName)
-		if not isWeaponSkill(row, skillName) then return false end
+		local weapon = isWeaponSkill(row, skillName)
+		if not weapon and not isTradeSkill(row, skillName) then return false end
 		local rank = tonumber(gained) or (row and row.rank)
 		local maxRank = row and row.maxRank
-		if not maxRank or maxRank <= 1 then
+		if (not maxRank or maxRank <= 1) and weapon then
 			local level = tonumber(readable(UnitLevel("player"))) or 1
 			maxRank = level * 5
 		end
