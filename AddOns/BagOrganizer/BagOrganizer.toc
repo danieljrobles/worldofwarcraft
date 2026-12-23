@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Bag Organizer
+## Notes: Groups bag items by upgrade, quest, mats, keep, and sell. Organize moves them into that order.
+## Author: Burro
+## Version: 1.0.0
+## Dependencies: BurroSkin
+## OptionalDeps: GearBetter, QuestRoute, LootValue, ResourceTracker, Baganator, Peddler
+## SavedVariables: BagOrganizerDB
+
+Core.lua

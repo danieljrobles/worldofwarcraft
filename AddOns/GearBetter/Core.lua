@@ -553,6 +553,10 @@ local function LinkIsUpgrade(link)
 	return false
 end
 
+function GearBetterIsUpgrade(link)
+	return LinkIsUpgrade(link)
+end
+
 local function BagBadge(button)
 	if button.gearBetterBag then return button.gearBetterBag end
 	if button.gearBetterPick then button.gearBetterPick:Hide() end
