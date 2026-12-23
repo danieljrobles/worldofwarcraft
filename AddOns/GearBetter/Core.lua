@@ -1388,12 +1388,31 @@ local function BuildPanel()
 			self.sub:SetText(table.concat(bits, " · ") .. ". Wearable filter hid every row. Click Wearable to show all.")
 		end
 		self.pendingJson = nil
+		local range = scroll:GetVerticalScrollRange()
+		local current = scroll:GetVerticalScroll()
+		local stick = true
+		if not IsSecret(range) and not IsSecret(current) and type(range) == "number" and type(current) == "number" then
+			stick = range <= 0 or (range - current) <= 12
+		end
 		local ok, err = pcall(self.box.SetText, self.box, text)
 		if not ok then
 			self.box:SetText("Feed error: " .. tostring(err))
 		end
-		self.box:SetCursorPosition(0)
 		scroll:UpdateScrollChildRect()
+		local function place()
+			if stick then
+				local bottom = scroll:GetVerticalScrollRange()
+				if not IsSecret(bottom) and type(bottom) == "number" then
+					scroll:SetVerticalScroll(bottom)
+					local bar = _G.GearBetterDebugScrollScrollBar
+					if bar and bar.SetValue then bar:SetValue(bottom) end
+				end
+			elseif not IsSecret(current) and type(current) == "number" then
+				scroll:SetVerticalScroll(current)
+			end
+		end
+		place()
+		if C_Timer and C_Timer.After then C_Timer.After(0, place) end
 	end
 
 	box:SetScript("OnEditFocusLost", function()
