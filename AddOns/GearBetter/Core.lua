@@ -455,7 +455,7 @@ local function CompareLink(link, weights, classFile, level)
 		worn = worn,
 		wornLink = wornLink,
 		delta = delta,
-		better = delta > 0.5,
+		better = delta > 0,
 	}
 end
 
