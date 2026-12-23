@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Gear Better
+## Notes: Marks bag and loot gear that beats what you wear, for your class, build, level, and race.
+## Author: Burro
+## Version: 1.0.0
+## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
+## SavedVariables: GearBetterDB
+## SavedVariablesPerCharacter: GearBetterCharDB
+
+Weights.lua
+Core.lua
