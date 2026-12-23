@@ -1102,6 +1102,7 @@ local function ShortItem(capture)
 end
 
 local function FillLootRow(entry)
+	if not entry or entry.source == "bag" or entry.step then return end
 	local info = FullItemInfo(entry.link)
 	local stats
 	if C_Item and C_Item.GetItemStats then
@@ -1165,7 +1166,7 @@ local function LootJson()
 	local lines = {}
 	for i = 1, #rows do
 		local capture = rows[i]
-		if capture.source == "bag" then
+		if capture.source == "bag" or capture.step then
 			lines[#lines + 1] = string.format("%s  %s  %s", capture.time or "", capture.step or "bag", capture.detail or "")
 		else
 		local compare = capture.compare or {}
@@ -1384,7 +1385,7 @@ NoteBagStep = function(step, detail)
 		},
 	}
 	lootLog[#lootLog + 1] = entry
-	if #lootLog > 40 then table.remove(lootLog, 1) end
+	if #lootLog > 80 then table.remove(lootLog, 1) end
 	ShowDebug()
 end
 
@@ -1424,7 +1425,7 @@ local function NoteLoot(msg, ...)
 		entry.capture.error = tostring(err)
 	end
 	lootLog[#lootLog + 1] = entry
-	if #lootLog > 40 then table.remove(lootLog, 1) end
+	if #lootLog > 80 then table.remove(lootLog, 1) end
 	ShowDebug()
 end
 
@@ -1453,7 +1454,7 @@ local function NoteOffer(source, link, extra)
 		if extra then entry.capture.offer = extra end
 	end
 	lootLog[#lootLog + 1] = entry
-	if #lootLog > 40 then table.remove(lootLog, 1) end
+	if #lootLog > 80 then table.remove(lootLog, 1) end
 end
 
 local function RecordOffers(source, links, extra)
@@ -1766,10 +1767,12 @@ end
 
 local function RefreshLootRows()
 	for i = 1, #lootLog do
-		local ok, err = pcall(FillLootRow, lootLog[i])
-		if not ok then
-			lootLog[i].capture = lootLog[i].capture or { seq = lootLog[i].seq }
-			lootLog[i].capture.error = tostring(err)
+		if lootLog[i].source ~= "bag" and not lootLog[i].step then
+			local ok, err = pcall(FillLootRow, lootLog[i])
+			if not ok then
+				lootLog[i].capture = lootLog[i].capture or { seq = lootLog[i].seq }
+				lootLog[i].capture.error = tostring(err)
+			end
 		end
 	end
 	if MarkQuestChoices and QuestFrame and QuestFrame:IsShown() then MarkQuestChoices() end
