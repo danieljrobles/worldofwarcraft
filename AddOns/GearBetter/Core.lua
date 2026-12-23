@@ -910,7 +910,7 @@ local function BuildPanel()
 
 	local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	sub:SetPoint("TOPLEFT", 12, -28)
-	sub:SetText("Looted items. Upgrade checks are paused.")
+	sub:SetText("Feed is empty.")
 	f.sub = sub
 
 	local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
@@ -982,9 +982,21 @@ local function BuildPanel()
 		self.filter:SetText(db.hideUnwearable and "Wearable" or "All items")
 		self.short:SetText(db.shortItems and "Short" or "Full")
 		local text = #lootLog == 0 and "[]" or LootJson()
-		self.sub:SetText(string.format("Looted items: %d. Comparison is in compare.", #lootLog))
+		local counts = {}
+		for i = 1, #lootLog do
+			local capture = lootLog[i].capture
+			local source = (capture and capture.source) or lootLog[i].source or "loot"
+			counts[source] = (counts[source] or 0) + 1
+		end
+		local bits = {}
+		for _, source in ipairs({ "loot", "quest reward", "quest offer", "vendor" }) do
+			if counts[source] then
+				bits[#bits + 1] = counts[source] .. " " .. source
+			end
+		end
+		self.sub:SetText((#bits > 0 and table.concat(bits, " · ") or "Feed is empty.") .. ". Comparison is in compare.")
 		if #lootLog > 0 and (text == "[]" or text == "") then
-			self.sub:SetText(string.format("Looted items: %d. Wearable filter hid every row. Click Wearable to show all.", #lootLog))
+			self.sub:SetText(table.concat(bits, " · ") .. ". Wearable filter hid every row. Click Wearable to show all.")
 		end
 		self.pendingJson = nil
 		self.box:SetText(text)
