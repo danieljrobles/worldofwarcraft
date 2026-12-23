@@ -128,6 +128,30 @@ local function IsUpgrade(link)
 	return ok and better == true
 end
 
+local FOOD_STATS = {
+	{ bit = "agility", name = "Agility" },
+	{ bit = "intellect", name = "Intellect" },
+	{ bit = "spirit", name = "Spirit" },
+	{ bit = "stamina", name = "Stamina" },
+	{ bit = "strength", name = "Strength" },
+}
+
+-- A food with no stat buff stays in Food. Two stats share one category.
+local function FoodBucket(tip)
+	local text = type(tip) == "string" and tip:lower() or ""
+	local buff = text:find("well fed", 1, true) or text:find("increase", 1, true) or text:find("gain ", 1, true)
+	if not buff then return "food", "Food" end
+	local keys, names = {}, {}
+	for i = 1, #FOOD_STATS do
+		if text:find(FOOD_STATS[i].bit, 1, true) then
+			keys[#keys + 1] = FOOD_STATS[i].bit
+			names[#names + 1] = FOOD_STATS[i].name
+		end
+	end
+	if #keys == 0 then return "food", "Food" end
+	return "food:" .. table.concat(keys, "+"), table.concat(names, ", ")
+end
+
 local function Classify(entry)
 	local info = ItemInfo(entry.link, entry.itemID)
 	entry.info = info
@@ -173,16 +197,16 @@ local function Classify(entry)
 		entry.bucket = "enhance"
 	elseif sub == "Potion" and (TextHas(name, "mana") or (TextHas(tip, "mana") and not TextHas(tip, "health"))) or TextHas(name, "mana potion") then
 		entry.bucket = "mana"
-	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
-		entry.bucket = "healing"
-	elseif sub == "Potion" then
-		entry.bucket = "potion"
 	elseif sub == "Food & Drink" or sub == "Food" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
 		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(tip, "mana") and not TextHas(tip, "health") then
 			entry.bucket = "drink"
 		else
-			entry.bucket = "food"
+			entry.bucket, entry.foodLabel = FoodBucket(tip)
 		end
+	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
+		entry.bucket = "healing"
+	elseif sub == "Potion" then
+		entry.bucket = "potion"
 	elseif TextHas(name, "tent") or TextHas(name, "campfire") or TextHas(name, "torch") or TextHas(name, "bedroll") then
 		entry.bucket = "camping"
 	elseif sub == "Herb" then
@@ -545,6 +569,26 @@ local function BuildPlan()
 		for bucket, spec in pairs(CATEGORY) do
 			if spec.section == sectionName and present[bucket] then
 				cats[#cats + 1] = spec
+			end
+		end
+		if sectionName == "Use" then
+			local foods = {}
+			for bucket in pairs(present) do
+				if type(bucket) == "string" and bucket:sub(1, 5) == "food:" then
+					foods[#foods + 1] = bucket
+				end
+			end
+			table.sort(foods)
+			for i = 1, #foods do
+				local bucket = foods[i]
+				local label = (items[bucket] and items[bucket][1] and items[bucket][1].foodLabel) or "Food"
+				cats[#cats + 1] = {
+					key = "bo_" .. bucket:gsub("[^%w]+", "_"),
+					name = label,
+					search = "",
+					priority = 3,
+					bucket = bucket,
+				}
 			end
 		end
 		table.sort(cats, function(a, b) return a.name < b.name end)
