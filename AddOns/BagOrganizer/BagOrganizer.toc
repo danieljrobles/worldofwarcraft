@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Bag Organizer
-## Notes: Groups bag items by upgrade, quest, mats, keep, and sell. Organize moves them into that order.
+## Notes: Files bag items into the Baganator sections and categories already set up.
 ## Author: Burro
-## Version: 1.0.0
+## Version: 1.0.1
 ## Dependencies: BurroSkin
 ## OptionalDeps: GearBetter, QuestRoute, LootValue, ResourceTracker, Baganator, Peddler
 ## SavedVariables: BagOrganizerDB
