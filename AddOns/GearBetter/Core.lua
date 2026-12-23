@@ -209,19 +209,18 @@ local function GearQuestRow(itemId)
 end
 
 local function ItemInfo(linkOrId)
-	if C_Item and C_Item.GetItemInfo then
-		local name, link, quality, ilvl, reqLevel, _, subclass, _, equipLoc, _, _, classId, subclassId = C_Item.GetItemInfo(linkOrId)
-		if name then
-			return Plain(name), Plain(link), Num(quality), Num(ilvl), Num(reqLevel), Plain(subclass), Plain(equipLoc), Num(classId), Num(subclassId)
-		end
+	if IsSecret(linkOrId) then return nil end
+	local function read(getter)
+		if type(getter) ~= "function" then return nil end
+		local ok, name, link, quality, ilvl, reqLevel, _, subclass, _, equipLoc, _, _, classId, subclassId = pcall(getter, linkOrId)
+		if not ok or not Plain(name) then return nil end
+		return Plain(name), Plain(link), Num(quality), Num(ilvl), Num(reqLevel), Plain(subclass), Plain(equipLoc), Num(classId), Num(subclassId)
 	end
-	if GetItemInfo then
-		local name, link, quality, ilvl, reqLevel, _, subclass, _, equipLoc, _, _, classId, subclassId = GetItemInfo(linkOrId)
-		if name then
-			return Plain(name), Plain(link), Num(quality), Num(ilvl), Num(reqLevel), Plain(subclass), Plain(equipLoc), Num(classId), Num(subclassId)
-		end
+	local name, link, quality, ilvl, reqLevel, subclass, equipLoc, classId, subclassId = read(C_Item and C_Item.GetItemInfo)
+	if name then
+		return name, link, quality, ilvl, reqLevel, subclass, equipLoc, classId, subclassId
 	end
-	return nil
+	return read(GetItemInfo)
 end
 
 local function RequestItem(itemId)
@@ -317,6 +316,8 @@ local function SkillKnown(skillName)
 end
 
 local function CanUse(link, classFile, level)
+	link = Plain(link)
+	if type(link) ~= "string" then return false, "unreadable" end
 	local name, _, _, _, reqLevel, subclass, equipLoc, classId = ItemInfo(link)
 	if not name then return false, "loading" end
 	if reqLevel and reqLevel > level then return false, "level" end
@@ -421,6 +422,8 @@ local function WornScore(slot, weights)
 end
 
 local function CompareLink(link, weights, classFile, level)
+	link = Plain(link)
+	if type(link) ~= "string" then return nil end
 	local usable, slotOrWhy = CanUse(link, classFile, level)
 	local item = ReadItem(link)
 	if not item then return nil end
@@ -453,10 +456,11 @@ local function BagSlots()
 	local bags = {}
 	local last = NUM_BAG_SLOTS or 4
 	for bag = 0, last do
-		local slots = C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag) or 0
+		local slots = Num(C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)) or 0
 		for slot = 1, slots do
-			local link = C_Container.GetContainerItemLink(bag, slot)
-			if link then
+			local ok, link = pcall(C_Container.GetContainerItemLink, bag, slot)
+			link = ok and Plain(link) or nil
+			if type(link) == "string" then
 				bags[#bags + 1] = { bag = bag, slot = slot, link = link }
 			end
 		end
@@ -474,8 +478,8 @@ local function Refresh()
 	if not weights then return end
 	local bestBySlot = {}
 	for _, entry in ipairs(BagSlots()) do
-		local cmp = CompareLink(entry.link, weights, classFile, level)
-		if cmp and cmp.better then
+		local ok, cmp = pcall(CompareLink, entry.link, weights, classFile, level)
+		if ok and cmp and cmp.better then
 			entry.cmp = cmp
 			upgrades[#upgrades + 1] = entry
 			local prev = bestBySlot[cmp.slot]
@@ -494,8 +498,8 @@ local function QueueRefresh()
 	pending = true
 	C_Timer.After(0.2, function()
 		pending = false
-		Refresh()
-		GearBetterMarkBags()
+		pcall(Refresh)
+		pcall(GearBetterMarkBags)
 	end)
 end
 
@@ -575,13 +579,16 @@ function GearBetterMarkBags()
 			local bag, slot = bagSlot(frame)
 			MarkBagButton(frame, buttonLink(frame, bag, slot))
 		end
-		local kids = { frame:GetChildren() }
-		for i = 1, #kids do walk(kids[i], depth + 1) end
+		local ok, kids = pcall(function() return { frame:GetChildren() } end)
+		if ok and kids then
+			for i = 1, #kids do walk(kids[i], depth + 1) end
+		end
 	end
 
 	for name, frame in pairs(_G) do
-		if type(name) == "string" and name:find("^Baganator_") and type(frame) == "table" and frame.IsShown and frame:IsShown() then
-			walk(frame, 0)
+		if type(name) == "string" and name:find("^Baganator_") and type(frame) == "table" and type(frame.IsShown) == "function" then
+			local ok, shown = pcall(frame.IsShown, frame)
+			if ok and shown then walk(frame, 0) end
 		end
 	end
 	for i = 1, 13 do
@@ -621,7 +628,7 @@ local function WatchBagFrames()
 	local function hook(frame)
 		if not frame or not frame.HookScript or frame.gearBetterBagHook then return end
 		frame.gearBetterBagHook = true
-		frame:HookScript("OnShow", function()
+		pcall(frame.HookScript, frame, "OnShow", function()
 			QueueRefresh()
 			if C_Timer and C_Timer.After then
 				C_Timer.After(0.35, GearBetterMarkBags)
@@ -761,9 +768,9 @@ end
 
 local function FullItemInfo(linkOrId)
 	local getter = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-	if type(getter) ~= "function" then return nil end
-	local name, link, quality, ilvl, reqLevel, itemType, subclass, stack, equipLoc, texture, sellPrice, classId, subclassId, bindType, expansionId, setId, crafting, description = getter(linkOrId)
-	if not Plain(name) then return nil end
+	if type(getter) ~= "function" or IsSecret(linkOrId) then return nil end
+	local ok, name, link, quality, ilvl, reqLevel, itemType, subclass, stack, equipLoc, texture, sellPrice, classId, subclassId, bindType, expansionId, setId, crafting, description = pcall(getter, linkOrId)
+	if not ok or not Plain(name) then return nil end
 	return {
 		name = Plain(name),
 		link = Plain(link),
@@ -956,10 +963,10 @@ local function LootJson()
 		local verdict = "skip"
 		if compare.why == "loading" then
 			verdict = "loading"
-		elseif compare.wearable and compare.better then
-			verdict = string.format("BETTER %+.1f", compare.delta or 0)
+		elseif compare.wearable and Plain(compare.better) then
+			verdict = string.format("BETTER %+.1f", Num(compare.delta) or 0)
 		elseif compare.wearable then
-			verdict = string.format("worse %+.1f", compare.delta or 0)
+			verdict = string.format("worse %+.1f", Num(compare.delta) or 0)
 		elseif compare.why then
 			verdict = compare.why
 		end
@@ -1072,6 +1079,7 @@ local function BuildPanel()
 	local box = CreateFrame("EditBox", nil, scroll)
 	box:SetMultiLine(true)
 	box:SetFontObject(GameFontHighlightSmall)
+	box:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	box:SetWidth(580)
 	box:SetAutoFocus(false)
 	box:SetMaxLetters(50000)
@@ -1090,7 +1098,13 @@ local function BuildPanel()
 		EnsureDB()
 		self.filter:SetText(db.hideUnwearable and "Wearable" or "All items")
 		self.short:SetText(db.shortItems and "Short" or "Full")
-		local text = #lootLog == 0 and "[]" or LootJson()
+		local text
+		if #lootLog == 0 then
+			text = "Feed is empty.\nLoot, a quest reward, or a vendor fills this."
+		else
+			local ok, json = pcall(LootJson)
+			text = ok and json or ("Feed error: " .. tostring(json))
+		end
 		local counts = {}
 		for i = 1, #lootLog do
 			local capture = lootLog[i].capture
@@ -1108,7 +1122,10 @@ local function BuildPanel()
 			self.sub:SetText(table.concat(bits, " · ") .. ". Wearable filter hid every row. Click Wearable to show all.")
 		end
 		self.pendingJson = nil
-		self.box:SetText(text)
+		local ok, err = pcall(self.box.SetText, self.box, text)
+		if not ok then
+			self.box:SetText("Feed error: " .. tostring(err))
+		end
 		self.box:SetCursorPosition(0)
 		scroll:UpdateScrollChildRect()
 	end
@@ -1222,30 +1239,38 @@ local function RecordOffers(source, links, extra)
 	if added then ShowDebug() end
 end
 
+local function QuestCount(fn)
+	if type(fn) ~= "function" then return 0 end
+	local ok, n = pcall(fn)
+	return (ok and Num(n)) or 0
+end
+
 local function QuestOfferLinks()
 	local links = {}
 	if not GetQuestItemLink then return links end
 	local function add(kind, count)
-		count = tonumber(count) or 0
+		count = Num(count) or 0
 		for i = 1, count do
 			local ok, link = pcall(GetQuestItemLink, kind, i)
-			if ok and type(link) == "string" and not IsSecret(link) then
+			link = ok and Plain(link) or nil
+			if type(link) == "string" then
 				links[#links + 1] = link
 			end
 		end
 	end
-	add("choice", GetNumQuestChoices and GetNumQuestChoices())
-	add("reward", GetNumQuestRewards and GetNumQuestRewards())
+	add("choice", QuestCount(GetNumQuestChoices))
+	add("reward", QuestCount(GetNumQuestRewards))
 	return links
 end
 
 local function MerchantLinks()
 	local links = {}
 	if not GetMerchantNumItems or not GetMerchantItemLink then return links end
-	local count = GetMerchantNumItems() or 0
+	local count = QuestCount(GetMerchantNumItems)
 	for i = 1, count do
 		local ok, link = pcall(GetMerchantItemLink, i)
-		if ok and type(link) == "string" and not IsSecret(link) then
+		link = ok and Plain(link) or nil
+		if type(link) == "string" then
 			links[#links + 1] = link
 		end
 	end
@@ -1338,6 +1363,27 @@ local function ButtonItemId(btn)
 	return nil
 end
 
+local function QuestButtonLinks()
+	local links = {}
+	EachQuestButton(function(btn)
+		local shown = false
+		if btn.IsShown then
+			local ok, value = pcall(btn.IsShown, btn)
+			shown = ok and value and true or false
+		end
+		if not shown then return end
+		local link = Plain(rawget(btn, "link"))
+		if not link and btn.GetItem then
+			local ok, _, itemLink = pcall(btn.GetItem, btn)
+			if ok then link = Plain(itemLink) end
+		end
+		if type(link) == "string" then
+			links[#links + 1] = link
+		end
+	end)
+	return links
+end
+
 local function SellPrice(link)
 	local info = FullItemInfo(link)
 	if not info then return nil end
@@ -1348,7 +1394,7 @@ function MarkQuestChoices()
 	questPick = nil
 	ClearQuestMarks()
 	if not GetQuestItemLink or not GetNumQuestChoices then return end
-	local count = Num(GetNumQuestChoices()) or 0
+	local count = QuestCount(GetNumQuestChoices)
 	if count <= 0 then return end
 
 	local classFile, _, level = PlayerBits()
@@ -1451,10 +1497,30 @@ function MarkQuestChoices()
 end
 
 local function CaptureQuestOffers(kind)
-	local title = GetTitleText and Plain(GetTitleText()) or nil
+	local title
+	if GetTitleText then
+		local ok, value = pcall(GetTitleText)
+		if ok then title = Plain(value) end
+	end
 	questMarkTries = 0
-	RecordOffers(kind, QuestOfferLinks(), { quest = title })
-	MarkQuestChoices()
+	local links = QuestOfferLinks()
+	if #links == 0 then links = QuestButtonLinks() end
+	RecordOffers(kind, links, { quest = title })
+	pcall(MarkQuestChoices)
+end
+
+local function OpenQuestFeed()
+	if not (QuestFrame and QuestFrame.IsShown) then return end
+	local ok, shown = pcall(QuestFrame.IsShown, QuestFrame)
+	if not ok or not shown then return end
+	local kind = "quest offer"
+	if QuestFrameRewardPanel and QuestFrameRewardPanel.IsShown then
+		local rewardOk, rewardShown = pcall(QuestFrameRewardPanel.IsShown, QuestFrameRewardPanel)
+		if rewardOk and rewardShown then kind = "quest reward" end
+	elseif QuestCount(GetNumQuestChoices) > 0 then
+		kind = "quest reward"
+	end
+	CaptureQuestOffers(kind)
 end
 
 local function CaptureMerchant()
@@ -1517,7 +1583,17 @@ SlashCmdList.GEARBETTER = function(msg)
 	end
 	local f = BuildPanel()
 	if not (db and db.debug) then Refresh() end
-	if f:IsShown() then f:Hide() else f:Show(); f:Refresh() end
+	if f:IsShown() then
+		f:Hide()
+	else
+		pcall(OpenQuestFeed)
+		if MerchantFrame and MerchantFrame.IsShown then
+			local ok, shown = pcall(MerchantFrame.IsShown, MerchantFrame)
+			if ok and shown then pcall(CaptureMerchant) end
+		end
+		f:Show()
+		f:Refresh()
+	end
 end
 
 local events = CreateFrame("Frame")
@@ -1541,26 +1617,40 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	end
 	if event == "PLAYER_LOGIN" then
 		EnsureDB()
-		LoadGearQuestStats()
-		HookTips()
-		if QuestInfo_Display and hooksecurefunc then
-			pcall(hooksecurefunc, "QuestInfo_Display", function()
-				if C_Timer and C_Timer.After then
-					C_Timer.After(0, MarkQuestChoices)
-				else
-					MarkQuestChoices()
-				end
-			end)
-		end
-		Refresh()
-		RegisterBaganatorUpgrade()
-		WatchBagFrames()
-		GearBetterMarkBags()
 		if db.debug then
 			ShowDebug()
 			Print("debug · loot window · /gb")
 		else
 			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
+		end
+		local ok, err = pcall(function()
+			LoadGearQuestStats()
+			HookTips()
+			if QuestInfo_Display and hooksecurefunc then
+				hooksecurefunc("QuestInfo_Display", function()
+					if C_Timer and C_Timer.After then
+						C_Timer.After(0, MarkQuestChoices)
+					else
+						MarkQuestChoices()
+					end
+				end)
+			end
+			Refresh()
+			RegisterBaganatorUpgrade()
+			WatchBagFrames()
+			GearBetterMarkBags()
+		end)
+		if not ok then
+			Print("bag mark error · " .. tostring(err))
+		end
+		if db.debug and C_Timer and C_Timer.After then
+			C_Timer.After(0.2, function()
+				pcall(OpenQuestFeed)
+				if MerchantFrame and MerchantFrame.IsShown then
+					local shownOk, shown = pcall(MerchantFrame.IsShown, MerchantFrame)
+					if shownOk and shown then pcall(CaptureMerchant) end
+				end
+			end)
 		end
 		return
 	end
@@ -1572,11 +1662,11 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "QUEST_DETAIL" or event == "QUEST_COMPLETE" then
 		local kind = event == "QUEST_COMPLETE" and "quest reward" or "quest offer"
 		if C_Timer and C_Timer.After then
-			C_Timer.After(0, function() CaptureQuestOffers(kind) end)
-			C_Timer.After(0.25, function() CaptureQuestOffers(kind) end)
-			C_Timer.After(0.6, function() CaptureQuestOffers(kind) end)
+			C_Timer.After(0, function() pcall(CaptureQuestOffers, kind) end)
+			C_Timer.After(0.25, function() pcall(CaptureQuestOffers, kind) end)
+			C_Timer.After(0.6, function() pcall(CaptureQuestOffers, kind) end)
 		else
-			CaptureQuestOffers(kind)
+			pcall(CaptureQuestOffers, kind)
 		end
 		return
 	end
@@ -1587,25 +1677,25 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	end
 	if event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
 		if C_Timer and C_Timer.After then
-			C_Timer.After(0, CaptureMerchant)
+			C_Timer.After(0, function() pcall(CaptureMerchant) end)
 		else
-			CaptureMerchant()
+			pcall(CaptureMerchant)
 		end
 		return
 	end
 	if event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
-		if db and db.debug then RefreshLootRows() end
+		if db and db.debug then pcall(RefreshLootRows) end
 		WatchBagFrames()
 		QueueRefresh()
 		return
 	end
 	if db and db.debug and event == "GET_ITEM_INFO_RECEIVED" then
-		RefreshLootRows()
+		pcall(RefreshLootRows)
 		QueueRefresh()
 		return
 	end
 	if event == "GET_ITEM_INFO_RECEIVED" and MarkQuestChoices and QuestFrame and QuestFrame:IsShown() then
-		MarkQuestChoices()
+		pcall(MarkQuestChoices)
 		return
 	end
 	if event == "PLAYER_LOGIN" then return end
