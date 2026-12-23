@@ -50,8 +50,8 @@ local INV_SLOT = {
 }
 
 local ARMOR_AT = {
-	WARRIOR = { Cloth = 1, Leather = 1, Mail = 40, Plate = 40 },
-	PALADIN = { Cloth = 1, Leather = 1, Mail = 40, Plate = 40 },
+	WARRIOR = { Cloth = 1, Leather = 1, Mail = 1, Plate = 40 },
+	PALADIN = { Cloth = 1, Leather = 1, Mail = 1, Plate = 40 },
 	HUNTER = { Cloth = 1, Leather = 1, Mail = 40 },
 	SHAMAN = { Cloth = 1, Leather = 1, Mail = 40 },
 	ROGUE = { Cloth = 1, Leather = 1 },
@@ -336,6 +336,11 @@ local function CanUse(link, classFile, level)
 	elseif classId == 2 then
 		local skill = WEAPON_SKILL[subclass or ""]
 		if skill and not SkillKnown(skill) then return false, "skill" end
+	end
+	if IsUsableItem then
+		local ok, usable = pcall(IsUsableItem, link)
+		usable = ok and Plain(usable)
+		if usable == false then return false, "armor" end
 	end
 	return true, slot
 end
