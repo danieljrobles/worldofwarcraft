@@ -136,6 +136,8 @@ local function EnsureDB()
 	charDb = GearBetterCharDB
 	db.chars = db.chars or {}
 	if db.debug == nil then db.debug = true end
+	if db.hideUnwearable == nil then db.hideUnwearable = true end
+	if db.shortItems == nil then db.shortItems = true end
 	if charDb.build == "" then charDb.build = nil end
 end
 
@@ -742,6 +744,59 @@ local function FindBagItem(itemId, link)
 	return nil
 end
 
+local function BuildCompare(link)
+	local classFile, _, level = PlayerBits()
+	local build = CurrentBuild()
+	local wearable, why = CanUse(link, classFile, level)
+	local compare = {
+		wearable = wearable and true or false,
+		why = wearable and nil or why,
+		build = build,
+		level = level,
+	}
+	if not wearable then return compare end
+	local weights = GearBetterWeights.For(classFile, build, level)
+	local cmp = CompareLink(link, weights, classFile, level)
+	if not cmp or not cmp.usable then
+		compare.wearable = false
+		compare.why = cmp and cmp.why or "unreadable"
+		return compare
+	end
+	local wornName
+	if cmp.wornLink then
+		wornName = ItemInfo(cmp.wornLink)
+	end
+	compare.slot = cmp.slot
+	compare.candidate = {
+		name = cmp.item and cmp.item.name or nil,
+		score = cmp.score,
+		armor = cmp.item and cmp.item.stats and cmp.item.stats.armor or nil,
+	}
+	compare.worn = cmp.wornLink and {
+		name = wornName,
+		link = cmp.wornLink,
+		score = cmp.worn,
+	} or nil
+	compare.wornScore = cmp.worn
+	compare.delta = cmp.delta
+	compare.better = (cmp.delta or 0) > 0
+	return compare
+end
+
+local function ShortItem(capture)
+	local info = capture.itemInfo or {}
+	local stats = capture.stats or {}
+	return string.format(
+		"%s  id %s  %s  ilvl %s  armor %s  req %s",
+		info.name or capture.link or "?",
+		tostring(capture.linkParts and capture.linkParts.itemId or "?"),
+		tostring(capture.slot or info.equipLoc or "-"),
+		tostring(info.itemLevel or "-"),
+		tostring(stats.RESISTANCE0_NAME or "-"),
+		tostring(info.reqLevel or "-")
+	)
+end
+
 local function FillLootRow(entry)
 	local info = FullItemInfo(entry.link)
 	local stats
@@ -780,13 +835,32 @@ local function FillLootRow(entry)
 			build = CurrentBuild(),
 		},
 	}
-	if not info then RequestItem(entry.id) end
+	if info then
+		entry.capture.compare = BuildCompare(entry.link)
+	else
+		entry.capture.compare = { wearable = false, why = "loading" }
+		RequestItem(entry.id)
+	end
 end
 
 local function LootJson()
+	EnsureDB()
 	local rows = {}
 	for i = 1, #lootLog do
-		rows[i] = lootLog[i].capture or { seq = lootLog[i].seq, ready = false }
+		local capture = lootLog[i].capture or { seq = lootLog[i].seq, ready = false }
+		local wearable = capture.compare and capture.compare.wearable
+		if not (db.hideUnwearable and wearable == false) then
+			if db.shortItems then
+				rows[#rows + 1] = {
+					seq = capture.seq,
+					time = capture.time,
+					item = ShortItem(capture),
+					compare = capture.compare,
+				}
+			else
+				rows[#rows + 1] = capture
+			end
+		end
 	end
 	return JsonValue(rows, "")
 end
@@ -843,6 +917,26 @@ local function BuildPanel()
 		Print("JSON selected. Ctrl+C copies it.")
 	end)
 
+	local filter = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	filter:SetSize(78, 20)
+	filter:SetPoint("RIGHT", copy, "LEFT", -6, 0)
+	f.filter = filter
+	filter:SetScript("OnClick", function()
+		EnsureDB()
+		db.hideUnwearable = not db.hideUnwearable
+		f:Refresh()
+	end)
+
+	local short = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	short:SetSize(64, 20)
+	short:SetPoint("RIGHT", filter, "LEFT", -6, 0)
+	f.short = short
+	short:SetScript("OnClick", function()
+		EnsureDB()
+		db.shortItems = not db.shortItems
+		f:Refresh()
+	end)
+
 	local scroll = CreateFrame("ScrollFrame", "GearBetterDebugScroll", f, "UIPanelScrollFrameTemplate")
 	scroll:SetPoint("TOPLEFT", 12, -52)
 	scroll:SetPoint("BOTTOMRIGHT", -32, 12)
@@ -865,7 +959,10 @@ local function BuildPanel()
 	f.box = box
 
 	function f:Refresh()
-		self.sub:SetText(string.format("Looted items: %d. JSON of every captured field.", #lootLog))
+		EnsureDB()
+		self.filter:SetText(db.hideUnwearable and "Wearable" or "All items")
+		self.short:SetText(db.shortItems and "Short" or "Full")
+		self.sub:SetText(string.format("Looted items: %d. Comparison is in compare.", #lootLog))
 		if self.box:HasFocus() then
 			self.pendingJson = true
 			return
@@ -1013,7 +1110,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		QueueRefresh()
 		return
 	end
-	if event == "GET_ITEM_INFO_RECEIVED" and db and db.debug then
+	if db and db.debug and (event == "GET_ITEM_INFO_RECEIVED" or event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED") then
 		RefreshLootRows()
 		return
 	end
