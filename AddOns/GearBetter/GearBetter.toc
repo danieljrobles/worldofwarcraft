@@ -2,7 +2,7 @@
 ## Title: Gear Better
 ## Notes: Marks bag upgrades and the quest reward to select.
 ## Author: Burro
-## Version: 1.0.17
+## Version: 1.0.18
 ## Dependencies: BurroSkin
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB

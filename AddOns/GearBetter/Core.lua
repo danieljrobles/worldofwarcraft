@@ -646,8 +646,9 @@ local function RegisterBaganatorUpgrade()
 			return check
 		end, { corner = "top_left", priority = 1 }, true)
 	end
-	local mixin = _G.BaganatorClassicLiveContainerItemButtonMixin or _G.BaganatorRetailLiveContainerItemButtonMixin
-	if mixin and mixin.SetItemDetails and hooksecurefunc then
+	local function hookMixin(mixin)
+		if not mixin or not mixin.SetItemDetails or not hooksecurefunc or mixin.gearBetterDetailsHook then return end
+		mixin.gearBetterDetailsHook = true
 		hooksecurefunc(mixin, "SetItemDetails", function(button)
 			if C_Timer and C_Timer.After then
 				C_Timer.After(0, function()
@@ -658,10 +659,19 @@ local function RegisterBaganatorUpgrade()
 			end
 		end)
 	end
+	-- Forever bags use the retail button. The classic mixin exists too, so hook both.
+	hookMixin(_G.BaganatorRetailLiveContainerItemButtonMixin)
+	hookMixin(_G.BaganatorClassicLiveContainerItemButtonMixin)
+	hookMixin(_G.BaganatorRetailCachedItemButtonMixin)
+	hookMixin(_G.BaganatorClassicCachedItemButtonMixin)
 	if Baganator.CallbackRegistry and not GearBetterBaganatorShow then
 		GearBetterBaganatorShow = true
 		pcall(Baganator.CallbackRegistry.RegisterCallback, Baganator.CallbackRegistry, "BagShow", function()
 			QueueRefresh()
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0.35, GearBetterMarkBags)
+				C_Timer.After(0.8, GearBetterMarkBags)
+			end
 		end)
 	end
 	if Baganator.API.RequestItemButtonsRefresh then
@@ -669,16 +679,22 @@ local function RegisterBaganatorUpgrade()
 	end
 end
 
-local function WatchBagFrames()
+local function MarkOpenBags()
+	WatchBagFrames()
+	QueueRefresh()
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0.35, GearBetterMarkBags)
+		C_Timer.After(0.8, GearBetterMarkBags)
+	else
+		GearBetterMarkBags()
+	end
+end
+
+function WatchBagFrames()
 	local function hook(frame)
 		if not frame or not frame.HookScript or frame.gearBetterBagHook then return end
 		frame.gearBetterBagHook = true
-		pcall(frame.HookScript, frame, "OnShow", function()
-			QueueRefresh()
-			if C_Timer and C_Timer.After then
-				C_Timer.After(0.35, GearBetterMarkBags)
-			end
-		end)
+		pcall(frame.HookScript, frame, "OnShow", MarkOpenBags)
 	end
 	for name, frame in pairs(_G) do
 		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
@@ -1685,6 +1701,18 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 			RegisterBaganatorUpgrade()
 			WatchBagFrames()
 			GearBetterMarkBags()
+			if hooksecurefunc then
+				hooksecurefunc("ToggleBackpack", MarkOpenBags)
+				hooksecurefunc("ToggleBag", MarkOpenBags)
+				pcall(hooksecurefunc, "OpenAllBags", MarkOpenBags)
+				pcall(hooksecurefunc, "ToggleAllBags", MarkOpenBags)
+			end
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0.5, function()
+					WatchBagFrames()
+					MarkOpenBags()
+				end)
+			end
 		end)
 		if not ok then
 			Print("bag mark error · " .. tostring(err))
