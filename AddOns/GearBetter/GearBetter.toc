@@ -2,7 +2,7 @@
 ## Title: Gear Better
 ## Notes: Debug window compares wearable loot with the item you are wearing.
 ## Author: Burro
-## Version: 1.0.4
+## Version: 1.0.5
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB

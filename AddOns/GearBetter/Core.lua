@@ -391,7 +391,10 @@ local function ScoreItem(item, weights)
 end
 
 local function WornLink(slotId)
-	return GetInventoryItemLink("player", slotId)
+	if not GetInventoryItemLink then return nil end
+	local ok, link = pcall(GetInventoryItemLink, "player", slotId)
+	if not ok or IsSecret(link) or type(link) ~= "string" or link == "" then return nil end
+	return link
 end
 
 local function WornScore(slot, weights)
@@ -587,7 +590,7 @@ end
 
 local function JsonEscape(text)
 	text = tostring(text)
-	text = text:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+	text = text:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t"):gsub("|", "\\u007c")
 	return text
 end
 
@@ -977,13 +980,12 @@ local function BuildPanel()
 		EnsureDB()
 		self.filter:SetText(db.hideUnwearable and "Wearable" or "All items")
 		self.short:SetText(db.shortItems and "Short" or "Full")
+		local text = #lootLog == 0 and "[]" or LootJson()
 		self.sub:SetText(string.format("Looted items: %d. Comparison is in compare.", #lootLog))
-		if self.box:HasFocus() then
-			self.pendingJson = true
-			return
+		if #lootLog > 0 and (text == "[]" or text == "") then
+			self.sub:SetText(string.format("Looted items: %d. Wearable filter hid every row. Click Wearable to show all.", #lootLog))
 		end
 		self.pendingJson = nil
-		local text = #lootLog == 0 and "[]" or LootJson()
 		self.box:SetText(text)
 		self.box:SetCursorPosition(0)
 		scroll:UpdateScrollChildRect()
@@ -1006,6 +1008,7 @@ local function ShowDebug()
 		f:SetPoint(pos.point, UIParent, pos.rel or pos.point, pos.x, pos.y)
 	end
 	f:Show()
+	if f.box then f.box:ClearFocus() end
 	f:Refresh()
 end
 
@@ -1039,7 +1042,11 @@ local function NoteLoot(msg, ...)
 			guid = Plain(guid),
 		},
 	}
-	FillLootRow(entry)
+	local ok, err = pcall(FillLootRow, entry)
+	if not ok then
+		entry.capture = entry.capture or { seq = entry.seq, link = entry.link }
+		entry.capture.error = tostring(err)
+	end
 	lootLog[#lootLog + 1] = entry
 	if #lootLog > 40 then table.remove(lootLog, 1) end
 	ShowDebug()
@@ -1047,7 +1054,11 @@ end
 
 local function RefreshLootRows()
 	for i = 1, #lootLog do
-		FillLootRow(lootLog[i])
+		local ok, err = pcall(FillLootRow, lootLog[i])
+		if not ok then
+			lootLog[i].capture = lootLog[i].capture or { seq = lootLog[i].seq }
+			lootLog[i].capture.error = tostring(err)
+		end
 	end
 	if panel and panel:IsShown() then panel:Refresh() end
 end
