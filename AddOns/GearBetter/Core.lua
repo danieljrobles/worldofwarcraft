@@ -15,6 +15,7 @@ local questPick
 local questMarkTries = 0
 local MarkQuestChoices
 local MoneyText
+local PickMark
 
 local SLOT_OF = {
 	INVTYPE_HEAD = "HEAD",
@@ -489,7 +490,6 @@ local function Refresh()
 end
 
 local function QueueRefresh()
-	if db and db.debug then return end
 	if pending then return end
 	pending = true
 	C_Timer.After(0.2, function()
@@ -512,35 +512,45 @@ function GearBetterMarkBags()
 				end
 			end
 		end
-		if better and not button.gearBetterMark then
-			local markTex = button:CreateTexture(nil, "OVERLAY")
-			markTex:SetSize(12, 12)
-			markTex:SetPoint("TOPLEFT", button, "TOPLEFT", 1, -1)
-			markTex:SetTexture("Interface\\Buttons\\WHITE8X8")
-			markTex:SetVertexColor(0.25, 0.9, 0.4, 0.95)
-			button.gearBetterMark = markTex
+		if better and PickMark then
+			PickMark(button)
 		end
-		if button.gearBetterMark then
-			button.gearBetterMark:SetShown(better)
+		if button.gearBetterPick then
+			button.gearBetterPick:SetShown(better)
+		end
+	end
+
+	local function bagSlot(frame)
+		if not frame or not frame.GetID then return end
+		local slot = frame:GetID()
+		local bag
+		if frame.GetBagID then
+			local ok, id = pcall(frame.GetBagID, frame)
+			if ok then bag = id end
+		end
+		if type(bag) ~= "number" and frame.GetParent then
+			local parent = frame:GetParent()
+			if parent and parent.GetID then bag = parent:GetID() end
+		end
+		if type(bag) == "number" and type(slot) == "number" and slot > 0 and bag >= 0 then
+			return bag, slot
 		end
 	end
 
 	local function walk(frame, depth)
-		if not frame or depth > 8 or not frame.GetChildren then return end
-		if frame.GetBagID and frame.GetID and frame.icon then
-			local bag = frame:GetBagID()
-			local slot = frame:GetID()
-			if type(bag) == "number" and type(slot) == "number" then
-				mark(frame, bag, slot)
-			end
+		if not frame or depth > 10 or not frame.GetChildren then return end
+		local bag, slot = bagSlot(frame)
+		if bag and slot and (frame.icon or frame.Icon or frame.GetBagID) then
+			mark(frame, bag, slot)
 		end
 		local kids = { frame:GetChildren() }
 		for i = 1, #kids do walk(kids[i], depth + 1) end
 	end
 
-	for i = 1, 4 do
-		walk(_G["Baganator_CategoryViewBackpackViewFrame" .. i], 0)
-		walk(_G["Baganator_SingleViewBackpackViewFrame" .. i], 0)
+	for name, frame in pairs(_G) do
+		if type(name) == "string" and name:find("^Baganator_") and type(frame) == "table" and frame.IsShown and frame:IsShown() then
+			walk(frame, 0)
+		end
 	end
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
@@ -554,8 +564,27 @@ function GearBetterMarkBags()
 	end
 end
 
+local function WatchBagFrames()
+	local function hook(frame)
+		if not frame or not frame.HookScript or frame.gearBetterBagHook then return end
+		frame.gearBetterBagHook = true
+		frame:HookScript("OnShow", function()
+			QueueRefresh()
+			if C_Timer and C_Timer.After then
+				C_Timer.After(0.35, GearBetterMarkBags)
+			end
+		end)
+	end
+	for i = 1, 4 do
+		hook(_G["Baganator_CategoryViewBackpackViewFrame" .. i])
+		hook(_G["Baganator_SingleViewBackpackViewFrame" .. i])
+	end
+	for i = 1, 13 do
+		hook(_G["ContainerFrame" .. i])
+	end
+end
+
 local function AddTip(tt, link)
-	if db and db.debug then return end
 	if not tt or not link or tt.gearBetterLink == link then return end
 	local classFile, _, level = PlayerBits()
 	local weights = GearBetterWeights.For(classFile, CurrentBuild(), level)
@@ -1212,7 +1241,7 @@ local function ClearQuestMarks()
 	end)
 end
 
-local function PickMark(btn)
+function PickMark(btn)
 	if btn.gearBetterPick and btn.gearBetterPick.gearBetterFrame then
 		return btn.gearBetterPick
 	end
@@ -1470,11 +1499,13 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 				end
 			end)
 		end
+		Refresh()
+		WatchBagFrames()
+		GearBetterMarkBags()
 		if db.debug then
 			ShowDebug()
 			Print("debug · loot window · /gb")
 		else
-			Refresh()
 			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
 		end
 		return
@@ -1508,8 +1539,15 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		end
 		return
 	end
-	if db and db.debug and (event == "GET_ITEM_INFO_RECEIVED" or event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED") then
+	if event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
+		if db and db.debug then RefreshLootRows() end
+		WatchBagFrames()
+		QueueRefresh()
+		return
+	end
+	if db and db.debug and event == "GET_ITEM_INFO_RECEIVED" then
 		RefreshLootRows()
+		QueueRefresh()
 		return
 	end
 	if event == "GET_ITEM_INFO_RECEIVED" and MarkQuestChoices and QuestFrame and QuestFrame:IsShown() then

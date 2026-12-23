@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Gear Better
-## Notes: Marks the quest reward to select with a green outline and check.
+## Notes: Marks bag upgrades and the quest reward to select.
 ## Author: Burro
-## Version: 1.0.11
+## Version: 1.0.12
 ## Dependencies: BurroSkin
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
