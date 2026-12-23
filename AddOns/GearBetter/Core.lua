@@ -869,7 +869,14 @@ local function BuildPanel()
 	if panel then return panel end
 	local f = CreateFrame("Frame", "GearBetterPanel", UIParent, "BackdropTemplate")
 	f:SetSize(640, 480)
-	f:SetPoint("CENTER", 220, 20)
+	f:SetClampedToScreen(true)
+	EnsureDB()
+	local pos = db.panel
+	if pos and pos.point and pos.x and pos.y then
+		f:SetPoint(pos.point, UIParent, pos.rel or pos.point, pos.x, pos.y)
+	else
+		f:SetPoint("CENTER", 220, 20)
+	end
 	f:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -880,8 +887,16 @@ local function BuildPanel()
 	f:SetMovable(true)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
-	f:SetScript("OnDragStart", f.StartMoving)
-	f:SetScript("OnDragStop", f.StopMovingOrSizing)
+	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+	f:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local point, _, rel, x, y = self:GetPoint(1)
+		if not point then return end
+		EnsureDB()
+		db.panel = { point = point, rel = rel, x = x, y = y }
+		self:ClearAllPoints()
+		self:SetPoint(point, UIParent, rel or point, x, y)
+	end)
 	f:Hide()
 
 	local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -984,6 +999,12 @@ end
 
 local function ShowDebug()
 	local f = BuildPanel()
+	EnsureDB()
+	local pos = db.panel
+	if pos and pos.point and pos.x and pos.y then
+		f:ClearAllPoints()
+		f:SetPoint(pos.point, UIParent, pos.rel or pos.point, pos.x, pos.y)
+	end
 	f:Show()
 	f:Refresh()
 end
