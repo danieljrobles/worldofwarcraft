@@ -583,24 +583,218 @@ local function HookTips()
 	GameTooltip:HookScript("OnTooltipCleared", function(self) self.gearBetterLink = nil end)
 end
 
+local function JsonEscape(text)
+	text = tostring(text)
+	text = text:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+	return text
+end
+
+local function JsonValue(value, indent)
+	local kind = type(value)
+	if value == nil then return "null" end
+	if kind == "boolean" then return value and "true" or "false" end
+	if kind == "number" then return tostring(value) end
+	if kind == "string" then return "\"" .. JsonEscape(value) .. "\"" end
+	if kind ~= "table" then return "\"" .. JsonEscape(tostring(value)) .. "\"" end
+	local nextIndent = indent .. "  "
+	local count = 0
+	local array = true
+	for key in pairs(value) do
+		count = count + 1
+		if type(key) ~= "number" then array = false end
+	end
+	if array then
+		for i = 1, count do
+			if value[i] == nil then array = false break end
+		end
+	end
+	if count == 0 then return array and "[]" or "{}" end
+	local lines = {}
+	if array then
+		for i = 1, count do
+			lines[#lines + 1] = nextIndent .. JsonValue(value[i], nextIndent)
+		end
+		return "[\n" .. table.concat(lines, ",\n") .. "\n" .. indent .. "]"
+	end
+	local keys = {}
+	for key in pairs(value) do keys[#keys + 1] = key end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	for i = 1, #keys do
+		local key = keys[i]
+		lines[#lines + 1] = nextIndent .. "\"" .. JsonEscape(tostring(key)) .. "\": " .. JsonValue(value[key], nextIndent)
+	end
+	return "{\n" .. table.concat(lines, ",\n") .. "\n" .. indent .. "}"
+end
+
+local function SafeCopy(value)
+	if IsSecret(value) then return "<secret>" end
+	local kind = type(value)
+	if kind == "nil" or kind == "boolean" or kind == "number" or kind == "string" then return value end
+	if kind ~= "table" then return tostring(value) end
+	local out = {}
+	for key, child in pairs(value) do
+		if not IsSecret(key) then
+			local outKey = key
+			if type(key) ~= "number" and type(key) ~= "string" then outKey = tostring(key) end
+			out[outKey] = SafeCopy(child)
+		end
+	end
+	return out
+end
+
+local function LinkParts(link)
+	local itemString = type(link) == "string" and link:match("|H(item:[^|]+)|h")
+	if not itemString then return nil end
+	local parts = {}
+	for piece in (itemString .. ":"):gmatch("(.-):") do
+		parts[#parts + 1] = piece
+	end
+	return {
+		itemString = itemString,
+		itemId = tonumber(parts[2]),
+		enchantId = tonumber(parts[3]),
+		gem1 = tonumber(parts[4]),
+		gem2 = tonumber(parts[5]),
+		gem3 = tonumber(parts[6]),
+		gem4 = tonumber(parts[7]),
+		suffixId = tonumber(parts[8]),
+		uniqueId = tonumber(parts[9]),
+		linkLevel = tonumber(parts[10]),
+		specializationId = tonumber(parts[11]),
+		upgradeId = tonumber(parts[12]),
+		instanceDifficultyId = tonumber(parts[13]),
+		numBonusIds = tonumber(parts[14]),
+		raw = parts,
+	}
+end
+
+local function FullItemInfo(linkOrId)
+	local getter = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+	if type(getter) ~= "function" then return nil end
+	local name, link, quality, ilvl, reqLevel, itemType, subclass, stack, equipLoc, texture, sellPrice, classId, subclassId, bindType, expansionId, setId, crafting, description = getter(linkOrId)
+	if not Plain(name) then return nil end
+	return {
+		name = Plain(name),
+		link = Plain(link),
+		quality = Num(quality),
+		itemLevel = Num(ilvl),
+		reqLevel = Num(reqLevel),
+		itemType = Plain(itemType),
+		subclass = Plain(subclass),
+		stackCount = Num(stack),
+		equipLoc = Plain(equipLoc),
+		texture = Num(texture) or Plain(texture),
+		sellPrice = Num(sellPrice),
+		classId = Num(classId),
+		subclassId = Num(subclassId),
+		bindType = Num(bindType),
+		expansionId = Num(expansionId),
+		setId = Num(setId),
+		isCraftingReagent = Plain(crafting),
+		description = Plain(description),
+	}
+end
+
+local function TooltipLines(link)
+	if not scanTip then
+		scanTip = CreateFrame("GameTooltip", "GearBetterScanTip", nil, "GameTooltipTemplate")
+	end
+	scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+	scanTip:ClearLines()
+	if not pcall(scanTip.SetHyperlink, scanTip, link) then return nil end
+	local lines = {}
+	for i = 1, scanTip:NumLines() do
+		local left = _G["GearBetterScanTipTextLeft" .. i]
+		local right = _G["GearBetterScanTipTextRight" .. i]
+		lines[#lines + 1] = {
+			left = left and Plain(left:GetText()) or nil,
+			right = right and Plain(right:GetText()) or nil,
+		}
+	end
+	return lines
+end
+
+local function FindBagItem(itemId, link)
+	if not itemId or not C_Container then return nil end
+	local last = NUM_BAG_SLOTS or 4
+	for bag = 0, last do
+		local slots = C_Container.GetContainerNumSlots(bag) or 0
+		for slot = 1, slots do
+			local info = C_Container.GetContainerItemInfo(bag, slot)
+			if type(info) == "table" and not IsSecret(info) then
+				local same = Num(info.itemID) == itemId
+				if same and (not link or Plain(info.hyperlink) == link or true) then
+					return {
+						bag = bag,
+						slot = slot,
+						itemID = Num(info.itemID),
+						stackCount = Num(info.stackCount),
+						quality = Num(info.quality),
+						hyperlink = Plain(info.hyperlink),
+						isBound = Plain(info.isBound),
+						hasLoot = Plain(info.hasLoot),
+						isLocked = IsSecret(info.isLocked) and "<secret>" or Plain(info.isLocked),
+					}
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function FillLootRow(entry)
-	local name, link, quality, ilvl, reqLevel, subclass, equipLoc = ItemInfo(entry.link)
-	entry.name = name
-	entry.quality = quality
-	entry.ilvl = ilvl
-	entry.reqLevel = reqLevel
-	entry.subclass = subclass
-	entry.equipLoc = equipLoc
-	entry.slot = SLOT_OF[equipLoc or ""]
-	entry.ready = name ~= nil
-	if link then entry.link = link end
-	if not name then RequestItem(entry.id) end
+	local info = FullItemInfo(entry.link)
+	local stats
+	if C_Item and C_Item.GetItemStats then
+		local ok, raw = pcall(C_Item.GetItemStats, entry.link)
+		if ok then stats = SafeCopy(raw) end
+	end
+	if not stats and GetItemStats then
+		local ok, raw = pcall(GetItemStats, entry.link)
+		if ok then stats = SafeCopy(raw) end
+	end
+	local classFile, raceFile, level = PlayerBits()
+	entry.ready = info ~= nil
+	entry.name = info and info.name or entry.name
+	entry.link = (info and info.link) or entry.link
+	entry.slot = info and SLOT_OF[info.equipLoc or ""] or entry.slot
+	entry.capture = {
+		seq = entry.seq,
+		time = entry.time,
+		qty = entry.qty,
+		ready = entry.ready,
+		link = entry.link,
+		linkParts = LinkParts(entry.link),
+		chat = entry.chat,
+		itemInfo = info,
+		stats = stats,
+		gearQuest = SafeCopy(GearQuestRow(entry.id)),
+		tooltip = info and TooltipLines(entry.link) or nil,
+		bag = FindBagItem(entry.id, entry.link),
+		slot = entry.slot,
+		player = {
+			name = Plain(UnitName("player")),
+			class = classFile,
+			race = raceFile,
+			level = level,
+			build = CurrentBuild(),
+		},
+	}
+	if not info then RequestItem(entry.id) end
+end
+
+local function LootJson()
+	local rows = {}
+	for i = 1, #lootLog do
+		rows[i] = lootLog[i].capture or { seq = lootLog[i].seq, ready = false }
+	end
+	return JsonValue(rows, "")
 end
 
 local function BuildPanel()
 	if panel then return panel end
 	local f = CreateFrame("Frame", "GearBetterPanel", UIParent, "BackdropTemplate")
-	f:SetSize(520, 360)
+	f:SetSize(640, 480)
 	f:SetPoint("CENTER", 220, 20)
 	f:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
@@ -639,39 +833,53 @@ local function BuildPanel()
 		f:Refresh()
 	end)
 
-	f.rows = {}
-	for i = 1, 12 do
-		local row = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		row:SetPoint("TOPLEFT", 12, -52 - (i - 1) * 24)
-		row:SetWidth(496)
-		row:SetJustifyH("LEFT")
-		f.rows[i] = row
-	end
+	local copy = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+	copy:SetSize(64, 20)
+	copy:SetPoint("RIGHT", clear, "LEFT", -6, 0)
+	copy:SetText("Copy")
+	copy:SetScript("OnClick", function()
+		f.box:SetFocus()
+		f.box:HighlightText()
+		Print("JSON selected. Ctrl+C copies it.")
+	end)
+
+	local scroll = CreateFrame("ScrollFrame", "GearBetterDebugScroll", f, "UIPanelScrollFrameTemplate")
+	scroll:SetPoint("TOPLEFT", 12, -52)
+	scroll:SetPoint("BOTTOMRIGHT", -32, 12)
+
+	local box = CreateFrame("EditBox", nil, scroll)
+	box:SetMultiLine(true)
+	box:SetFontObject(GameFontHighlightSmall)
+	box:SetWidth(580)
+	box:SetAutoFocus(false)
+	box:SetMaxLetters(50000)
+	box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+	box:SetScript("OnTextChanged", function(self)
+		local _, fontHeight = self:GetFont()
+		local lines = 1
+		for _ in (self:GetText() or ""):gmatch("\n") do lines = lines + 1 end
+		self:SetHeight(math.max(400, lines * ((fontHeight or 12) + 2)))
+		scroll:UpdateScrollChildRect()
+	end)
+	scroll:SetScrollChild(box)
+	f.box = box
 
 	function f:Refresh()
-		self.sub:SetText(string.format("Looted items: %d. Upgrade checks are paused.", #lootLog))
-		local first = math.max(1, #lootLog - 11)
-		for i = 1, 12 do
-			local entry = lootLog[first + i - 1]
-			if entry then
-				local state = entry.ready and "ready" or "waiting"
-				local slot = entry.slot or entry.equipLoc or "-"
-				self.rows[i]:SetText(string.format(
-					"%d  %s  id %s  %s  %s  ilvl %s  req %s  x%s",
-					entry.seq,
-					entry.link or entry.name or "?",
-					tostring(entry.id or "?"),
-					state,
-					tostring(slot),
-					tostring(entry.ilvl or "-"),
-					tostring(entry.reqLevel or "-"),
-					tostring(entry.qty or 1)
-				))
-			else
-				self.rows[i]:SetText(i == 1 and #lootLog == 0 and "Loot something to fill this window." or "")
-			end
+		self.sub:SetText(string.format("Looted items: %d. JSON of every captured field.", #lootLog))
+		if self.box:HasFocus() then
+			self.pendingJson = true
+			return
 		end
+		self.pendingJson = nil
+		local text = #lootLog == 0 and "[]" or LootJson()
+		self.box:SetText(text)
+		self.box:SetCursorPosition(0)
+		scroll:UpdateScrollChildRect()
 	end
+
+	box:SetScript("OnEditFocusLost", function()
+		if f.pendingJson then f:Refresh() end
+	end)
 
 	panel = f
 	return f
@@ -683,20 +891,35 @@ local function ShowDebug()
 	f:Refresh()
 end
 
-local function NoteLoot(msg)
+local function NoteLoot(msg, ...)
 	if type(msg) ~= "string" then return end
 	local plain = msg:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 	if not plain:find("You receive", 1, true) then return end
 	local link = msg:match("(|c%x+|Hitem:.-|h.-|h|r)") or msg:match("(|Hitem:.-|h.-|h)")
 	if not link then return end
 	local qty = tonumber(plain:match("x(%d+)")) or 1
+	local sender, language, channel, _, flags, zoneChannel, channelIndex, channelBase, languageId, lineId, guid = ...
 	lootSeq = lootSeq + 1
 	local entry = {
 		seq = lootSeq,
+		time = date and date("%H:%M:%S") or nil,
 		link = link,
 		id = tonumber(link:match("item:(%d+)")),
 		qty = qty,
-		raw = plain,
+		chat = {
+			message = msg,
+			plain = plain,
+			sender = Plain(sender),
+			language = Plain(language),
+			channel = Plain(channel),
+			flags = Plain(flags),
+			zoneChannel = Num(zoneChannel),
+			channelIndex = Num(channelIndex),
+			channelBase = Plain(channelBase),
+			languageId = Num(languageId),
+			lineId = Num(lineId),
+			guid = Plain(guid),
+		},
 	}
 	FillLootRow(entry)
 	lootLog[#lootLog + 1] = entry
@@ -706,7 +929,7 @@ end
 
 local function RefreshLootRows()
 	for i = 1, #lootLog do
-		if not lootLog[i].ready then FillLootRow(lootLog[i]) end
+		FillLootRow(lootLog[i])
 	end
 	if panel and panel:IsShown() then panel:Refresh() end
 end
@@ -729,9 +952,9 @@ local function SetBuild(build)
 	Print("build " .. GearBetterWeights.Label(build))
 end
 
-local function OnLoot(msg)
+local function OnLoot(msg, ...)
 	if db and db.debug then
-		NoteLoot(msg)
+		NoteLoot(msg, ...)
 		return
 	end
 	if type(msg) ~= "string" then return end
@@ -767,7 +990,7 @@ events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 pcall(events.RegisterEvent, events, "CHARACTER_POINTS_CHANGED")
 events:RegisterEvent("CHAT_MSG_LOOT")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-events:SetScript("OnEvent", function(_, event, arg1)
+events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "ADDON_LOADED" and arg1 == ADDON then
 		EnsureDB()
 		return
@@ -786,7 +1009,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		return
 	end
 	if event == "CHAT_MSG_LOOT" then
-		OnLoot(arg1)
+		OnLoot(arg1, ...)
 		QueueRefresh()
 		return
 	end

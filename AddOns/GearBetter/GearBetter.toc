@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Gear Better
-## Notes: Debug window of looted items. Upgrade checks stay paused while debug is on.
+## Notes: Debug window of looted items as copyable JSON. Upgrade checks stay paused while debug is on.
 ## Author: Burro
-## Version: 1.0.1
+## Version: 1.0.2
 ## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB
