@@ -156,10 +156,18 @@ local function Classify(entry)
 		entry.bucket = "armor"
 	elseif sub == "Bandage" or TextHas(name, "bandage") then
 		entry.bucket = "bandage"
-	elseif TextHas(name, "mana potion") or (TextHas(tip, "Restores") and TextHas(tip, "mana") and not TextHas(tip, "health")) then
+	elseif sub == "Scroll" or TextHas(name, "scroll of") then
+		entry.bucket = "scroll"
+	elseif sub == "Elixir" or sub == "Flask" or TextHas(name, "elixir") or TextHas(name, "flask") then
+		entry.bucket = "elixir"
+	elseif sub == "Item Enhancement" or TextHas(name, "sharpening") or TextHas(name, "weightstone") or TextHas(name, "weapon oil") or TextHas(name, "mana oil") then
+		entry.bucket = "enhance"
+	elseif sub == "Potion" and (TextHas(name, "mana") or (TextHas(tip, "mana") and not TextHas(tip, "health"))) or TextHas(name, "mana potion") then
 		entry.bucket = "mana"
 	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
 		entry.bucket = "healing"
+	elseif sub == "Potion" then
+		entry.bucket = "potion"
 	elseif sub == "Food & Drink" or sub == "Food" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
 		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(tip, "mana") and not TextHas(tip, "health") then
 			entry.bucket = "drink"
@@ -404,7 +412,11 @@ local CATEGORY = {
 	upgrade = { key = "bo_upgrade", name = "Upgrades", search = "", priority = 6, section = "Use" },
 	healing = { key = "bo_healing", name = "Healing", search = "healing potion|healthstone", priority = 4, section = "Use" },
 	mana = { key = "bo_mana", name = "Mana", search = "mana potion", priority = 4, section = "Use" },
+	potion = { key = "bo_potion", name = "Potions", search = "", priority = 3, section = "Use" },
 	bandage = { key = "bo_bandage", name = "Bandages", search = "bandage", priority = 4, section = "Use" },
+	scroll = { key = "bo_scroll", name = "Scrolls", search = "scroll", priority = 4, section = "Use" },
+	elixir = { key = "bo_elixir", name = "Elixirs", search = "elixir|flask", priority = 4, section = "Use" },
+	enhance = { key = "bo_enhance", name = "Weapon buffs", search = "sharpening|weightstone|oil", priority = 4, section = "Use" },
 	food = { key = "bo_food", name = "Food", search = "#food", priority = 3, section = "Use" },
 	drink = { key = "bo_drink", name = "Drink", search = "drink|water", priority = 3, section = "Use" },
 	camping = { key = "bo_camping", name = "Camping", search = "tent|campfire|torch|bedroll", priority = 3, section = "Use" },
@@ -637,7 +649,7 @@ local function Apply()
 				end
 			end
 			local rows = bucket and plan.items[bucket] or {}
-			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 5) == "quest")) then
+			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "potion" or bucket == "bandage" or bucket == "scroll" or bucket == "elixir" or bucket == "enhance" or bucket == "food" or bucket == "drink" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 5) == "quest")) then
 				for i = 1, #rows do
 					if rows[i].itemID then
 						mods[cat.key].addedItems["i:" .. tostring(rows[i].itemID)] = true
