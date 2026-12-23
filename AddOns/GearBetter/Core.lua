@@ -515,10 +515,9 @@ local function LinkIsUpgrade(link)
 	link = Plain(link)
 	if type(link) ~= "string" then return false end
 	local id = tonumber(link:match("item:(%d+)"))
-	for i = 1, #upgrades do
-		if upgrades[i].link == link then return true end
-		local other = upgrades[i].link
-		local otherId = other and tonumber(other:match("item:(%d+)"))
+	for _, entry in pairs(GearBetterBest or {}) do
+		if entry.link == link then return true end
+		local otherId = entry.link and tonumber(entry.link:match("item:(%d+)"))
 		if id and otherId and id == otherId then return true end
 	end
 	return false
@@ -635,12 +634,8 @@ local function RegisterBaganatorUpgrade()
 	end)
 	if Baganator.API.RegisterCornerWidget and not GearBetterBaganatorCorner then
 		GearBetterBaganatorCorner = true
-		pcall(Baganator.API.RegisterCornerWidget, "Gear Better", "gear_better", function(check, details)
-			local link = details and details.itemLink
-			local itemId = details and Num(details.itemID)
-			if LinkIsUpgrade(link) or (itemId and LinkIsUpgrade("item:" .. tostring(itemId))) then
-				return true
-			end
+		pcall(Baganator.API.RegisterCornerWidget, "Gear Better", "gear_better", function()
+			-- The bag badge already draws the check. A second corner check doubled the mark.
 			return false
 		end, function()
 			local check = CreateFrame("Frame")
