@@ -672,19 +672,45 @@ function GearBetterMarkBags()
 		end
 	end
 
-	local bagFrame = GearBetterBagFrame
-	if bagFrame and bagFrame.IsShown then
-		local shownOk, shown = pcall(bagFrame.IsShown, bagFrame)
-		if shownOk and shown then walk(bagFrame, 0) end
-	else
+	local function markPool(pool)
+		if not pool or not pool.EnumerateActive then return false end
+		local ok, iter, state, first = pcall(pool.EnumerateActive, pool)
+		if not ok or not iter then return false end
+		local found = false
+		for button in iter, state, first do
+			found = true
+			local bag, slot = bagSlot(button)
+			local itemId = button.BGR and Num(button.BGR.itemID)
+			buttons = buttons + 1
+			if MarkBagButton(button, buttonLink(button, bag, slot), itemId) then
+				marked = marked + 1
+			end
+		end
+		return found
+	end
+
+	local function shownBagFrame()
+		local cached = GearBetterBagFrame
+		if cached and cached.IsShown then
+			local shownOk, shown = pcall(cached.IsShown, cached)
+			if shownOk and shown then return cached end
+		end
+		GearBetterBagFrame = nil
 		for name, frame in pairs(_G) do
 			if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) and type(frame) == "table" and type(frame.IsShown) == "function" then
 				local ok, shown = pcall(frame.IsShown, frame)
 				if ok and shown then
 					GearBetterBagFrame = frame
-					walk(frame, 0)
+					return frame
 				end
 			end
+		end
+	end
+
+	local bagFrame = shownBagFrame()
+	if bagFrame then
+		if not markPool(bagFrame.liveItemButtonPool) then
+			walk(bagFrame, 0)
 		end
 	end
 	for i = 1, 13 do
@@ -1954,7 +1980,7 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED" then
 		if db and db.debug then
 			pcall(RefreshLootRows)
-			if NoteBagStep then
+			if NoteBagStep and not GearBetterLogRefresh then
 				NoteBagStep(event == "BAG_UPDATE" and "bag changed" or "gear changed", "refresh queued")
 			end
 			GearBetterLogRefresh = true
