@@ -857,6 +857,7 @@ local function LootJson()
 				rows[#rows + 1] = {
 					seq = capture.seq,
 					time = capture.time,
+					source = capture.source or "loot",
 					item = ShortItem(capture),
 					compare = capture.compare,
 				}
@@ -1052,6 +1053,83 @@ local function NoteLoot(msg, ...)
 	ShowDebug()
 end
 
+local lastOfferKey
+
+local function NoteOffer(source, link, extra)
+	if type(link) ~= "string" or link == "" or IsSecret(link) then return end
+	lootSeq = lootSeq + 1
+	local entry = {
+		seq = lootSeq,
+		time = date and date("%H:%M:%S") or nil,
+		link = link,
+		id = tonumber(link:match("item:(%d+)")),
+		qty = 1,
+		source = source,
+		offer = extra,
+	}
+	local ok, err = pcall(FillLootRow, entry)
+	if not ok then
+		entry.capture = entry.capture or { seq = entry.seq, link = entry.link }
+		entry.capture.error = tostring(err)
+	end
+	if entry.capture then
+		entry.capture.source = source
+		if extra then entry.capture.offer = extra end
+	end
+	lootLog[#lootLog + 1] = entry
+	if #lootLog > 40 then table.remove(lootLog, 1) end
+end
+
+local function RecordOffers(source, links, extra)
+	if not db or not db.debug then return end
+	local key = source .. ":" .. table.concat(links, ",")
+	if key == lastOfferKey or #links == 0 then return end
+	lastOfferKey = key
+	for i = 1, #links do
+		NoteOffer(source, links[i], extra)
+	end
+	ShowDebug()
+end
+
+local function QuestOfferLinks()
+	local links = {}
+	if not GetQuestItemLink then return links end
+	local function add(kind, count)
+		count = tonumber(count) or 0
+		for i = 1, count do
+			local ok, link = pcall(GetQuestItemLink, kind, i)
+			if ok and type(link) == "string" and not IsSecret(link) then
+				links[#links + 1] = link
+			end
+		end
+	end
+	add("choice", GetNumQuestChoices and GetNumQuestChoices())
+	add("reward", GetNumQuestRewards and GetNumQuestRewards())
+	return links
+end
+
+local function MerchantLinks()
+	local links = {}
+	if not GetMerchantNumItems or not GetMerchantItemLink then return links end
+	local count = GetMerchantNumItems() or 0
+	for i = 1, count do
+		local ok, link = pcall(GetMerchantItemLink, i)
+		if ok and type(link) == "string" and not IsSecret(link) then
+			links[#links + 1] = link
+		end
+	end
+	return links
+end
+
+local function CaptureQuestOffers(kind)
+	local title = GetTitleText and Plain(GetTitleText()) or nil
+	RecordOffers(kind, QuestOfferLinks(), { quest = title })
+end
+
+local function CaptureMerchant()
+	RecordOffers("vendor", MerchantLinks(), nil)
+end
+
 local function RefreshLootRows()
 	for i = 1, #lootLog do
 		local ok, err = pcall(FillLootRow, lootLog[i])
@@ -1119,6 +1197,10 @@ events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 pcall(events.RegisterEvent, events, "CHARACTER_POINTS_CHANGED")
 events:RegisterEvent("CHAT_MSG_LOOT")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+events:RegisterEvent("QUEST_DETAIL")
+events:RegisterEvent("QUEST_COMPLETE")
+events:RegisterEvent("MERCHANT_SHOW")
+events:RegisterEvent("MERCHANT_UPDATE")
 events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "ADDON_LOADED" and arg1 == ADDON then
 		EnsureDB()
@@ -1140,6 +1222,23 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	if event == "CHAT_MSG_LOOT" then
 		OnLoot(arg1, ...)
 		QueueRefresh()
+		return
+	end
+	if event == "QUEST_DETAIL" or event == "QUEST_COMPLETE" then
+		local kind = event == "QUEST_COMPLETE" and "quest reward" or "quest offer"
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, function() CaptureQuestOffers(kind) end)
+		else
+			CaptureQuestOffers(kind)
+		end
+		return
+	end
+	if event == "MERCHANT_SHOW" or event == "MERCHANT_UPDATE" then
+		if C_Timer and C_Timer.After then
+			C_Timer.After(0, CaptureMerchant)
+		else
+			CaptureMerchant()
+		end
 		return
 	end
 	if db and db.debug and (event == "GET_ITEM_INFO_RECEIVED" or event == "BAG_UPDATE" or event == "PLAYER_EQUIPMENT_CHANGED") then
