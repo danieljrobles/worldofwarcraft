@@ -1267,7 +1267,8 @@ local function BuildPanel()
 		local point, _, rel, x, y = self:GetPoint(1)
 		if not point then return end
 		EnsureDB()
-		db.panel = { point = point, rel = rel, x = x, y = y, w = self:GetWidth(), h = self:GetHeight() }
+		local shown = db.panel and db.panel.shown
+		db.panel = { point = point, rel = rel, x = x, y = y, w = self:GetWidth(), h = self:GetHeight(), shown = shown }
 		self:ClearAllPoints()
 		self:SetPoint(point, UIParent, rel or point, x, y)
 	end)
@@ -1287,7 +1288,12 @@ local function BuildPanel()
 
 	local close = BurroSkin.Mark(f, "x")
 	close:SetPoint("TOPRIGHT", -8, -8)
-	close:SetScript("OnClick", function() f:Hide() end)
+	close:SetScript("OnClick", function()
+		f:Hide()
+		EnsureDB()
+		db.panel = db.panel or {}
+		db.panel.shown = false
+	end)
 
 	local clear = BurroSkin.Button(f)
 	clear:SetSize(64, 20)
@@ -1414,9 +1420,23 @@ local function BuildPanel()
 	return f
 end
 
+local function PanelIsShown()
+	if not panel then return false end
+	local ok, shown = pcall(panel.IsShown, panel)
+	if not ok or IsSecret(shown) then return false end
+	return shown and true or false
+end
+
+local function RememberPanel(shown)
+	EnsureDB()
+	db.panel = db.panel or {}
+	db.panel.shown = shown and true or false
+end
+
 local function ShowDebug(force)
 	EnsureDB()
-	if not force and (not panel or not panel:IsShown()) then return end
+	if db.panel and db.panel.shown == false then return end
+	if not force and not PanelIsShown() then return end
 	local f = BuildPanel()
 	local pos = db.panel
 	if pos and pos.point and pos.x and pos.y then
@@ -1424,6 +1444,7 @@ local function ShowDebug(force)
 		f:SetPoint(pos.point, UIParent, pos.rel or pos.point, pos.x, pos.y)
 	end
 	f:Show()
+	RememberPanel(true)
 	if f.box then f.box:ClearFocus() end
 	f:Refresh()
 end
@@ -1897,14 +1918,16 @@ SlashCmdList.GEARBETTER = function(msg)
 	end
 	local f = BuildPanel()
 	if not (db and db.debug) then Refresh() end
-	if f:IsShown() then
+	if PanelIsShown() then
 		f:Hide()
+		RememberPanel(false)
 	else
 		pcall(OpenQuestFeed)
 		if MerchantFrame and MerchantFrame.IsShown then
 			local ok, shown = pcall(MerchantFrame.IsShown, MerchantFrame)
 			if ok and shown then pcall(CaptureMerchant) end
 		end
+		RememberPanel(true)
 		f:Show()
 		f:Refresh()
 	end
@@ -1931,9 +1954,11 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 	end
 	if event == "PLAYER_LOGIN" then
 		EnsureDB()
-		if db.debug then
+		if db.debug and not (db.panel and db.panel.shown == false) then
 			ShowDebug(true)
 			Print("debug · loot window · /gb")
+		elseif db.debug then
+			Print("debug · loot window closed · /gb")
 		else
 			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
 		end
