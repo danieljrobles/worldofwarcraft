@@ -490,6 +490,9 @@ local function Refresh()
 	end
 	table.sort(upgrades, function(a, b) return a.cmp.delta > b.cmp.delta end)
 	GearBetterBest = bestBySlot
+	if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
+		pcall(Baganator.API.RequestItemButtonsRefresh)
+	end
 	if panel and panel:IsShown() and panel.Refresh then panel:Refresh() end
 end
 
@@ -520,27 +523,40 @@ local function BagBadge(button)
 	if button.gearBetterBag then return button.gearBetterBag end
 	if button.gearBetterPick then button.gearBetterPick:Hide() end
 	local badge = CreateFrame("Frame", nil, button)
-	badge:SetSize(16, 16)
-	badge:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
+	badge:SetAllPoints(button)
 	badge:EnableMouse(false)
 	if button.GetFrameLevel then
 		badge:SetFrameLevel(button:GetFrameLevel() + 20)
 	end
-	local back = badge:CreateTexture(nil, "OVERLAY")
-	back:SetAllPoints()
-	back:SetColorTexture(0, 0, 0, 0.9)
+	local green = { 0.15, 0.95, 0.22, 1 }
+	local function edge(p1, x1, y1, p2, x2, y2, width, height)
+		local tex = badge:CreateTexture(nil, "OVERLAY")
+		tex:SetColorTexture(green[1], green[2], green[3], green[4])
+		tex:SetPoint(p1, badge, p1, x1, y1)
+		tex:SetPoint(p2, badge, p2, x2, y2)
+		if width then tex:SetWidth(width) end
+		if height then tex:SetHeight(height) end
+	end
+	edge("TOPLEFT", -2, 2, "TOPRIGHT", 2, 2, nil, 2)
+	edge("BOTTOMLEFT", -2, -2, "BOTTOMRIGHT", 2, -2, nil, 2)
+	edge("TOPLEFT", -2, 2, "BOTTOMLEFT", -2, -2, 2, nil)
+	edge("TOPRIGHT", 2, 2, "BOTTOMRIGHT", 2, -2, 2, nil)
 	local check = badge:CreateTexture(nil, "OVERLAY")
-	check:SetPoint("CENTER")
-	check:SetSize(14, 14)
 	check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+	check:SetSize(16, 16)
+	check:SetPoint("TOPLEFT", badge, "TOPLEFT", -2, 2)
 	badge:Hide()
 	button.gearBetterBag = badge
 	return badge
 end
 
-local function MarkBagButton(button, link)
+local function MarkBagButton(button, link, itemId)
 	if not button then return end
 	local better = LinkIsUpgrade(link)
+	itemId = Num(itemId)
+	if not better and itemId then
+		better = LinkIsUpgrade("item:" .. tostring(itemId))
+	end
 	if better then BagBadge(button) end
 	if button.gearBetterBag then
 		button.gearBetterBag:SetShown(better)
@@ -577,7 +593,8 @@ function GearBetterMarkBags()
 		if not frame or depth > 12 or not frame.GetChildren then return end
 		if frame.BGR or frame.icon or frame.Icon then
 			local bag, slot = bagSlot(frame)
-			MarkBagButton(frame, buttonLink(frame, bag, slot))
+			local itemId = frame.BGR and Num(frame.BGR.itemID)
+			MarkBagButton(frame, buttonLink(frame, bag, slot), itemId)
 		end
 		local ok, kids = pcall(function() return { frame:GetChildren() } end)
 		if ok and kids then
@@ -611,16 +628,44 @@ local function RegisterBaganatorUpgrade()
 	Baganator.API.RegisterUpgradePlugin("Gear Better", "gear_better", function(itemLink)
 		return LinkIsUpgrade(itemLink)
 	end)
+	if Baganator.API.RegisterCornerWidget and not GearBetterBaganatorCorner then
+		GearBetterBaganatorCorner = true
+		pcall(Baganator.API.RegisterCornerWidget, "Gear Better", "gear_better", function(check, details)
+			local link = details and details.itemLink
+			local itemId = details and Num(details.itemID)
+			if LinkIsUpgrade(link) or (itemId and LinkIsUpgrade("item:" .. tostring(itemId))) then
+				return true
+			end
+			return false
+		end, function()
+			local check = CreateFrame("Frame")
+			check:SetSize(16, 16)
+			local tex = check:CreateTexture(nil, "OVERLAY")
+			tex:SetAllPoints()
+			tex:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+			return check
+		end, { corner = "top_left", priority = 1 }, true)
+	end
 	local mixin = _G.BaganatorClassicLiveContainerItemButtonMixin or _G.BaganatorRetailLiveContainerItemButtonMixin
 	if mixin and mixin.SetItemDetails and hooksecurefunc then
 		hooksecurefunc(mixin, "SetItemDetails", function(button)
 			if C_Timer and C_Timer.After then
 				C_Timer.After(0, function()
 					local link = button and button.BGR and button.BGR.itemLink
-					MarkBagButton(button, link)
+					local itemId = button and button.BGR and button.BGR.itemID
+					MarkBagButton(button, link, itemId)
 				end)
 			end
 		end)
+	end
+	if Baganator.CallbackRegistry and not GearBetterBaganatorShow then
+		GearBetterBaganatorShow = true
+		pcall(Baganator.CallbackRegistry.RegisterCallback, Baganator.CallbackRegistry, "BagShow", function()
+			QueueRefresh()
+		end)
+	end
+	if Baganator.API.RequestItemButtonsRefresh then
+		pcall(Baganator.API.RequestItemButtonsRefresh)
 	end
 end
 
@@ -635,9 +680,10 @@ local function WatchBagFrames()
 			end
 		end)
 	end
-	for i = 1, 4 do
-		hook(_G["Baganator_CategoryViewBackpackViewFrame" .. i])
-		hook(_G["Baganator_SingleViewBackpackViewFrame" .. i])
+	for name, frame in pairs(_G) do
+		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
+			hook(frame)
+		end
 	end
 	for i = 1, 13 do
 		hook(_G["ContainerFrame" .. i])
