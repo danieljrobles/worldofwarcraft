@@ -551,7 +551,7 @@ function Sparklines.Layout()
 	if not ui then return end
 	EnsureDB()
 	local sources = Sparklines.sources
-	local width = 280
+	local width = db.w or 280
 	for i = 1, #sources do
 		local src = sources[i]
 		local row = rows[i]
@@ -583,8 +583,8 @@ function Sparklines.Layout()
 		row.value:SetPoint("TOPRIGHT", row.plot, "BOTTOMRIGHT", 0, -LABEL_PAD)
 		row.value:SetJustifyH("RIGHT")
 		row:ClearAllPoints()
-		row:SetPoint("TOPLEFT", PAD, -18 - (i - 1) * ROW_H)
-		row:SetPoint("TOPRIGHT", -PAD, -18 - (i - 1) * ROW_H)
+		row:SetPoint("TOPLEFT", PAD, -34 - (i - 1) * ROW_H)
+		row:SetPoint("TOPRIGHT", -PAD, -34 - (i - 1) * ROW_H)
 		row.label:SetText(src.label or src.id)
 		row.label:SetTextColor(src.r or 0.72, src.g or 0.93, src.b or 0.82)
 		row.value:SetTextColor(0.85, 0.95, 0.9)
@@ -598,7 +598,9 @@ function Sparklines.Layout()
 		rows[i]:Hide()
 	end
 	local n = math.max(1, #sources)
-	ui:SetSize(width, 22 + n * ROW_H + 6)
+	local tall = 34 + n * ROW_H + 8
+	if type(db.h) == "number" and db.h > tall then tall = db.h end
+	ui:SetSize(width, tall)
 	if #sources == 0 then
 		ui.empty:Show()
 	else
@@ -664,7 +666,7 @@ local function Build()
 	if ui then return end
 	EnsureDB()
 	local f = CreateFrame("Frame", "SparklinesFrame", UIParent, "BackdropTemplate")
-	f:SetSize(280, 22 + ROW_H + 6)
+	f:SetSize(db.w or 280, db.h or (34 + ROW_H + 8))
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
 	BurroSkin.Paint(f)
 	f:SetFrameStrata("MEDIUM")
@@ -730,8 +732,8 @@ local function Build()
 	title:SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
 
 	local close = CreateFrame("Button", nil, f, "BackdropTemplate")
-	close:SetSize(14, 14)
-	close:SetPoint("TOPRIGHT", -4, -3)
+	close:SetSize(22, 22)
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -761,8 +763,8 @@ local function Build()
 	end)
 
 	local optsBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-	optsBtn:SetSize(14, 14)
-	optsBtn:SetPoint("RIGHT", close, "LEFT", -3, 0)
+	optsBtn:SetSize(22, 22)
+	optsBtn:SetPoint("RIGHT", close, "LEFT", -6, 0)
 	optsBtn:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -788,6 +790,22 @@ local function Build()
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn
+	BurroSkin.Resize(f, {
+		minW = 220,
+		minH = 70,
+		resetW = 280,
+		resetH = 34 + ROW_H + 8,
+		onStop = function(frame, w, h)
+			EnsureDB()
+			db.w, db.h = w, h
+			SavePoint(frame)
+			Sparklines.Layout()
+		end,
+		onReset = function()
+			EnsureDB()
+			db.w, db.h = nil, nil
+		end,
+	})
 
 	-- Options panel (opened from the gear).
 	local panel = CreateFrame("Frame", "SparklinesOptions", f, "BackdropTemplate")

@@ -580,7 +580,7 @@ local function Build()
 
 	local close = CreateFrame("Button", nil, f, "BackdropTemplate")
 	close:SetSize(22, 22)
-	close:SetPoint("TOPRIGHT", -6, -6)
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetBackdrop({
 		bgFile = "Interface\\Buttons\\WHITE8X8",
 		edgeFile = "Interface\\Buttons\\WHITE8X8",

@@ -737,15 +737,15 @@ Build = function()
 	frame.title:SetTextColor(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3])
 
 	frame.closeBtn = MakeButton(frame, "x", "Close")
-	frame.closeBtn:SetPoint("TOPRIGHT", -6, -6)
+	frame.closeBtn:SetPoint("TOPRIGHT", -8, -8)
 	frame.closeBtn:SetScript("OnClick", function()
 		frame:Hide()
 		if frame.panel then frame.panel:Hide() end
 		DB().shown = false
 	end)
 
-	frame.gearBtn = MakeButton(frame, "...", "Columns")
-	frame.gearBtn:SetPoint("RIGHT", frame.closeBtn, "LEFT", -4, 0)
+	frame.gearBtn = MakeButton(frame, "\226\154\153", "Columns")
+	frame.gearBtn:SetPoint("RIGHT", frame.closeBtn, "LEFT", -6, 0)
 
 	frame.viewChips = {}
 	frame.subChips = {}
@@ -1300,7 +1300,12 @@ Build = function()
 				self.scroll:SetVerticalScroll(maxScroll)
 			end
 		end
-		self:SetSize(width, -headY + 16 + viewH + 10)
+		local tall = -headY + 16 + viewH + 10
+		local dbw, dbh = DB().w, DB().h
+		if type(dbw) == "number" and dbw > width then width = dbw end
+		if type(dbh) == "number" and dbh > tall then tall = dbh end
+		self:SetSize(width, tall)
+		self.scroll:SetSize(width, math.max(ROW_H, tall - (-headY + 16) - 10))
 	end
 
 	local db = DB()
@@ -1311,6 +1316,23 @@ Build = function()
 		frame:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 160)
 	end
 	if db.shown == false then frame:Hide() else frame:Show() end
+	BurroSkin.Resize(frame, {
+		minW = 280,
+		minH = 160,
+		resetW = 280,
+		resetH = 220,
+		onStop = function(host, w, h)
+			local saved = DB()
+			saved.w, saved.h = w, h
+			local point, _, rel, x, y = host:GetPoint(1)
+			if point then saved.point, saved.relative, saved.x, saved.y = point, rel, x, y end
+			host:Layout()
+		end,
+		onReset = function()
+			local saved = DB()
+			saved.w, saved.h = nil, nil
+		end,
+	})
 	frame:Layout()
 	BuildIcon()
 	return frame

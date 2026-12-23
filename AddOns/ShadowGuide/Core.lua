@@ -943,7 +943,7 @@ end
 BuildMain = function()
 	if main then return end
 	local f = CreateFrame("Frame", "ShadowGuideFrame", UIParent, "BackdropTemplate")
-	f:SetSize(440, 420)
+	f:SetSize(db.w or 440, db.h or 420)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
 	BurroSkin.Paint(f, 0.97)
 	f:EnableMouse(true)
@@ -1018,6 +1018,19 @@ BuildMain = function()
 	local mid = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	mid:SetPoint("BOTTOM", 0, 8)
 	mid:SetText("Drag to move  ·  scroll the list  ·  click a row to open Talents")
+
+	BurroSkin.Resize(f, {
+		minW = 360,
+		minH = 280,
+		resetW = 440,
+		resetH = 420,
+		onStop = function(frame, w, h)
+			EnsureDB()
+			db.w, db.h = w, h
+			local point, _, rel, x, y = frame:GetPoint(1)
+			if point then db.point, db.rel, db.x, db.y = point, rel, x, y end
+		end,
+	})
 
 	main = f
 	if db.shown then

@@ -96,3 +96,84 @@ function S.Button(parent)
 	button:SetScript("OnLeave", function(self) S.Hover(self, false) end)
 	return button
 end
+
+function S.Resize(frame, spec)
+	if not frame then return end
+	if frame.burroGrip then return frame.burroGrip end
+	spec = spec or {}
+	local minW = spec.minW or 240
+	local minH = spec.minH or 120
+	local maxW = spec.maxW or 1400
+	local maxH = spec.maxH or 1000
+	local grip = CreateFrame("Button", nil, frame)
+	grip:SetSize(16, 16)
+	grip:SetPoint("BOTTOMRIGHT", -3, 3)
+	grip:SetFrameLevel((frame:GetFrameLevel() or 1) + 24)
+	grip:EnableMouse(true)
+	grip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	grip:RegisterForDrag("LeftButton")
+	local function dot(x, y)
+		local t = grip:CreateTexture(nil, "OVERLAY")
+		t:SetSize(2, 2)
+		t:SetPoint("BOTTOMRIGHT", -x, y)
+		t:SetColorTexture(S.muted[1], S.muted[2], S.muted[3], 0.95)
+	end
+	dot(2, 2)
+	dot(6, 2)
+	dot(2, 6)
+	dot(10, 2)
+	dot(6, 6)
+	dot(2, 10)
+	grip:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Resize", 1, 1, 1)
+		GameTooltip:AddLine("Drag the corner. Right-click restores the usual size.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	grip:SetScript("OnDragStart", function(self)
+		if InCombatLockdown and InCombatLockdown() then return end
+		local left, top = frame:GetLeft(), frame:GetTop()
+		if not left or not top then return end
+		local scale = frame:GetEffectiveScale() or 1
+		local uiScale = UIParent:GetEffectiveScale() or 1
+		frame:ClearAllPoints()
+		frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * scale / uiScale, top * scale / uiScale)
+		local cx, cy = GetCursorPosition()
+		self.drag = { cx = cx / scale, cy = cy / scale, w = frame:GetWidth(), h = frame:GetHeight() }
+	end)
+	grip:SetScript("OnUpdate", function(self)
+		local drag = self.drag
+		if not drag then return end
+		if InCombatLockdown and InCombatLockdown() then
+			self.drag = nil
+			return
+		end
+		local scale = frame:GetEffectiveScale() or 1
+		local cx, cy = GetCursorPosition()
+		cx, cy = cx / scale, cy / scale
+		local w = drag.w + (cx - drag.cx)
+		local h = drag.h - (cy - drag.cy)
+		if w < minW then w = minW end
+		if h < minH then h = minH end
+		if w > maxW then w = maxW end
+		if h > maxH then h = maxH end
+		frame:SetSize(w, h)
+		if spec.onSize then spec.onSize(frame, w, h) end
+	end)
+	grip:SetScript("OnDragStop", function(self)
+		if not self.drag then return end
+		self.drag = nil
+		if spec.onStop then spec.onStop(frame, frame:GetWidth(), frame:GetHeight()) end
+	end)
+	grip:SetScript("OnClick", function(self, button)
+		if button ~= "RightButton" or self.drag then return end
+		local w = spec.resetW or frame:GetWidth()
+		local h = spec.resetH or frame:GetHeight()
+		frame:SetSize(w, h)
+		if spec.onReset then spec.onReset(frame, w, h) end
+		if spec.onStop then spec.onStop(frame, w, h) end
+	end)
+	frame.burroGrip = grip
+	return grip
+end

@@ -1244,9 +1244,9 @@ end
 local function BuildPanel()
 	if panel then return panel end
 	local f = CreateFrame("Frame", "GearBetterPanel", UIParent, "BackdropTemplate")
-	f:SetSize(640, 480)
 	f:SetClampedToScreen(true)
 	EnsureDB()
+	f:SetSize((db.panel and db.panel.w) or 640, (db.panel and db.panel.h) or 480)
 	local pos = db.panel
 	if pos and pos.point and pos.x and pos.y then
 		f:SetPoint(pos.point, UIParent, pos.rel or pos.point, pos.x, pos.y)
@@ -1263,7 +1263,7 @@ local function BuildPanel()
 		local point, _, rel, x, y = self:GetPoint(1)
 		if not point then return end
 		EnsureDB()
-		db.panel = { point = point, rel = rel, x = x, y = y }
+		db.panel = { point = point, rel = rel, x = x, y = y, w = self:GetWidth(), h = self:GetHeight() }
 		self:ClearAllPoints()
 		self:SetPoint(point, UIParent, rel or point, x, y)
 	end)
@@ -1334,6 +1334,9 @@ local function BuildPanel()
 	box:SetFontObject(GameFontHighlightSmall)
 	box:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	box:SetWidth(580)
+	f:SetScript("OnSizeChanged", function(self)
+		if self.box then self.box:SetWidth(math.max(200, self:GetWidth() - 60)) end
+	end)
 	box:SetAutoFocus(false)
 	box:SetMaxLetters(50000)
 	box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
@@ -1387,6 +1390,22 @@ local function BuildPanel()
 		if f.pendingJson then f:Refresh() end
 	end)
 
+	BurroSkin.Resize(f, {
+		minW = 420,
+		minH = 280,
+		resetW = 640,
+		resetH = 480,
+		onStop = function(frame, w, h)
+			EnsureDB()
+			db.panel = db.panel or {}
+			db.panel.w = w
+			db.panel.h = h
+			local point, _, rel, x, y = frame:GetPoint(1)
+			if point then
+				db.panel.point, db.panel.rel, db.panel.x, db.panel.y = point, rel, x, y
+			end
+		end,
+	})
 	panel = f
 	return f
 end

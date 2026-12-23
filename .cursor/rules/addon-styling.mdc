@@ -1,0 +1,22 @@
+---
+description: Shared window chrome for Burro addons. Resize, close, options, and header buttons.
+alwaysApply: true
+---
+
+# Addon styling
+
+Every addon window uses BurroSkin chrome. Tooltip panels stay tooltips.
+
+- Close is `BurroSkin.Mark` with `x`, 22 by 22, at `TOPRIGHT`, `-8`, `-8`.
+- Options, when the window has them, is the same mark with the gear, immediately left of close, gap 6.
+- Other header buttons use `BurroSkin.Button` on that same top row, left of options or close, gap 6.
+- Each window resizes from a bottom-right grip made by `BurroSkin.Resize`. Save the size. Right-click restores the usual size.
+- Do not invent a second close, gear, or grip style.
+
+```lua
+local close = BurroSkin.Mark(frame, "x")
+close:SetPoint("TOPRIGHT", -8, -8)
+local opts = BurroSkin.Mark(frame, "\226\154\153")
+opts:SetPoint("RIGHT", close, "LEFT", -6, 0)
+BurroSkin.Resize(frame, { minW = 280, minH = 160, resetW = 640, resetH = 480 })
+```

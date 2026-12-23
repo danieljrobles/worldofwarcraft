@@ -5147,7 +5147,8 @@ local function PlaceSettingsPanel(anchor)
 	else
 		settingsUI:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, pad)
 	end
-	settingsUI:SetSize(SETTINGS_W, SETTINGS_H)
+	EnsureDB()
+	settingsUI:SetSize(db.settingsW or SETTINGS_W, db.settingsH or SETTINGS_H)
 end
 
 local function ToggleSettings()
@@ -5682,7 +5683,8 @@ local function BuildDetailPanel()
 	if detailUI then return detailUI end
 	-- Parent UIParent so we are never clipped by the list frame
 	local d = CreateFrame("Frame", "QuestRouteDetails", UIParent, "BackdropTemplate")
-	d:SetSize(380, 520)
+	EnsureDB()
+	d:SetSize(db.detailW or 380, db.detailH or 520)
 	COL.SkinWindow(d)
 	d:SetFrameStrata("MEDIUM")
 	d:SetToplevel(true)
@@ -5705,7 +5707,7 @@ local function BuildDetailPanel()
 
 	-- Normal button. A secure close (or a secure item button) protects this frame, and then combat blocks Hide.
 	local close = COL.MarkButton(d, "x")
-	close:SetPoint("TOPRIGHT", -6, -6)
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetFrameLevel((d:GetFrameLevel() or 1) + 20)
 	close:SetScript("OnClick", HideQuestDetails)
 
@@ -5831,6 +5833,16 @@ local function BuildDetailPanel()
 	end)
 	Tip(chatBtn, "Link", "Selects the Wowhead address so you can copy it, and prints it in chat.")
 	d.chatBtn = chatBtn
+	BurroSkin.Resize(d, {
+		minW = 320,
+		minH = 360,
+		resetW = 380,
+		resetH = 520,
+		onStop = function(frame, w, h)
+			EnsureDB()
+			db.detailW, db.detailH = w, h
+		end,
+	})
 
 	local hardBtn = COL.PanelButton(d)
 	hardBtn:SetText("Hard")
@@ -6191,7 +6203,8 @@ end
 BuildSettings = function(parent)
 	if settingsUI then return settingsUI end
 	local s = CreateFrame("Frame", "QuestRouteSettings", UIParent, "BackdropTemplate")
-	s:SetSize(SETTINGS_W, SETTINGS_H)
+	EnsureDB()
+	s:SetSize(db.settingsW or SETTINGS_W, db.settingsH or SETTINGS_H)
 	s:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 	COL.SkinWindow(s, 0.985)
 	s:SetFrameStrata("MEDIUM")
@@ -6232,11 +6245,21 @@ BuildSettings = function(parent)
 	title:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3])
 
 	local close = COL.MarkButton(s, "x")
-	close:SetPoint("TOPRIGHT", -6, -6)
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetFrameLevel((s:GetFrameLevel() or 1) + 12)
 	close:SetScript("OnClick", function()
 		s:Hide()
 	end)
+	BurroSkin.Resize(s, {
+		minW = 360,
+		minH = 320,
+		resetW = SETTINGS_W,
+		resetH = SETTINGS_H,
+		onStop = function(frame, w, h)
+			EnsureDB()
+			db.settingsW, db.settingsH = w, h
+		end,
+	})
 	local searchOk, search = pcall(CreateFrame, "EditBox", "QuestRouteSettingsSearch", s, "SearchBoxTemplate")
 	if not searchOk or not search then
 		search = CreateFrame("EditBox", nil, s, "BackdropTemplate")
@@ -7872,7 +7895,7 @@ BuildUI = function()
 	f.focusBanner = focusBanner
 
 	local close = COL.SecureHideButton(f, "x")
-	close:SetPoint("TOPRIGHT", -4, -4)
+	close:SetPoint("TOPRIGHT", -8, -8)
 	close:SetFrameLevel((f:GetFrameLevel() or 1) + 8)
 	close:SetScript("OnClick", function()
 		HideRoute()
@@ -7881,7 +7904,7 @@ BuildUI = function()
 
 	-- Collapse to the current top quest. Sits left of the gear; moves next to close when collapsed.
 	local minBtn = COL.MarkButton(f, "-")
-	minBtn:SetPoint("TOPRIGHT", -54, -4)
+	minBtn:SetPoint("TOPRIGHT", -64, -8)
 	minBtn:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
 	local minLabel = minBtn.label
 	minBtn:SetScript("OnClick", function()
@@ -7911,7 +7934,7 @@ BuildUI = function()
 	-- Grip, shown only while minimized. The quest row covers the frame, so the bar needs its own handle.
 	local drag = COL.MarkButton(f, "")
 	drag.label:SetText("")
-	drag:SetPoint("TOPRIGHT", -28, -4)
+	drag:SetPoint("RIGHT", close, "LEFT", -6, 0)
 	drag:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
 	drag:RegisterForDrag("LeftButton")
 	local function Arrow(w, h, x, y)
@@ -7983,8 +8006,10 @@ BuildUI = function()
 
 	-- Options gear. Same chip as minimize and close.
 	local optsBtn = COL.MarkButton(f, "")
-	optsBtn:SetPoint("TOPRIGHT", -28, -4)
+	optsBtn:SetPoint("RIGHT", close, "LEFT", -6, 0)
 	optsBtn:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
+	minBtn:ClearAllPoints()
+	minBtn:SetPoint("RIGHT", optsBtn, "LEFT", -6, 0)
 	SetIcon(optsBtn.label, "cog", 14)
 	optsBtn.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	optsBtn:SetScript("OnClick", function()
@@ -8548,16 +8573,16 @@ BuildUI = function()
 			if ui.loadPanel then ui.loadPanel:Hide() end
 			if ui.dragBtn then
 				ui.dragBtn:ClearAllPoints()
-				ui.dragBtn:SetPoint("TOPRIGHT", -28, -4)
+				ui.dragBtn:SetPoint("RIGHT", ui.closeBtn, "LEFT", -6, 0)
 				ui.dragBtn:Show()
 			end
 			if ui.minBtn then
 				ui.minBtn:ClearAllPoints()
-				ui.minBtn:SetPoint("TOPRIGHT", -52, -4)
+				ui.minBtn:SetPoint("RIGHT", ui.dragBtn, "LEFT", -6, 0)
 			end
 			if ui.miniRefresh then
 				ui.miniRefresh:ClearAllPoints()
-				ui.miniRefresh:SetPoint("TOPRIGHT", -76, -4)
+				ui.miniRefresh:SetPoint("RIGHT", ui.minBtn, "LEFT", -6, 0)
 				ui.miniRefresh:Show()
 			end
 		else
@@ -8565,7 +8590,7 @@ BuildUI = function()
 			if ui.miniRefresh then ui.miniRefresh:Hide() end
 			if ui.minBtn then
 				ui.minBtn:ClearAllPoints()
-				ui.minBtn:SetPoint("TOPRIGHT", -54, -4)
+				ui.minBtn:SetPoint("RIGHT", ui.optsBtn, "LEFT", -6, 0)
 			end
 		end
 		for i = 1, MAX_ROWS do
