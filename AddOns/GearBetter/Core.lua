@@ -520,7 +520,12 @@ local function QueueRefresh()
 	C_Timer.After(0.2, function()
 		pending = false
 		local ok, err = pcall(Refresh)
-		local markOk, markErr = pcall(GearBetterMarkBags)
+		local markOk, markErr = true, nil
+		if BackpackShown() then
+			markOk, markErr = pcall(GearBetterMarkBags)
+		else
+			GearBetterMarkInfo = { buttons = 0, marked = 0 }
+		end
 		if not GearBetterLogRefresh or not NoteBagStep then return end
 		GearBetterLogRefresh = nil
 		if ok then
@@ -667,10 +672,19 @@ function GearBetterMarkBags()
 		end
 	end
 
-	for name, frame in pairs(_G) do
-		if type(name) == "string" and name:find("^Baganator_") and type(frame) == "table" and type(frame.IsShown) == "function" then
-			local ok, shown = pcall(frame.IsShown, frame)
-			if ok and shown then walk(frame, 0) end
+	local bagFrame = GearBetterBagFrame
+	if bagFrame and bagFrame.IsShown then
+		local shownOk, shown = pcall(bagFrame.IsShown, bagFrame)
+		if shownOk and shown then walk(bagFrame, 0) end
+	else
+		for name, frame in pairs(_G) do
+			if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) and type(frame) == "table" and type(frame.IsShown) == "function" then
+				local ok, shown = pcall(frame.IsShown, frame)
+				if ok and shown then
+					GearBetterBagFrame = frame
+					walk(frame, 0)
+				end
+			end
 		end
 	end
 	for i = 1, 13 do
@@ -772,9 +786,11 @@ end
 local function MarkOpenBags()
 	WatchBagFrames()
 	if not BackpackShown() then
-		if NoteBagStep then NoteBagStep("bag closed", "mark skipped") end
+		GearBetterBagOpen = nil
 		return
 	end
+	if GearBetterBagOpen then return end
+	GearBetterBagOpen = true
 	if NoteBagStep then NoteBagStep("bag opened", "refresh, then mark") end
 	local ok, err = pcall(Refresh)
 	if NoteBagStep then
@@ -784,23 +800,12 @@ local function MarkOpenBags()
 	if NoteBagStep then
 		if markOk then NoteBagStep("mark bags", MarkText()) else NoteBagStep("mark error", tostring(markErr)) end
 	end
-	if C_Timer and C_Timer.After then
-		C_Timer.After(0.2, function()
-			local refreshOk, refreshErr = pcall(Refresh)
+	if C_Timer and C_Timer.After and (not GearBetterMarkInfo or (GearBetterMarkInfo.buttons or 0) == 0) then
+		C_Timer.After(0.35, function()
+			if not BackpackShown() then return end
 			local againOk, againErr = pcall(GearBetterMarkBags)
 			if not NoteBagStep then return end
-			if refreshOk then NoteBagStep("refresh 0.2s", ScanText()) else NoteBagStep("refresh error", tostring(refreshErr)) end
-			if againOk then NoteBagStep("mark bags 0.2s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
-		end)
-		C_Timer.After(0.5, function()
-			local againOk, againErr = pcall(GearBetterMarkBags)
-			if not NoteBagStep then return end
-			if againOk then NoteBagStep("mark bags 0.5s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
-		end)
-		C_Timer.After(1, function()
-			local againOk, againErr = pcall(GearBetterMarkBags)
-			if not NoteBagStep then return end
-			if againOk then NoteBagStep("mark bags 1.0s", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
+			if againOk then NoteBagStep("mark bags retry", MarkText()) else NoteBagStep("mark error", tostring(againErr)) end
 		end)
 	end
 end
@@ -822,10 +827,18 @@ function WatchBagFrames()
 end
 
 BackpackShown = function()
+	local cached = GearBetterBagFrame
+	if cached and cached.IsShown then
+		local ok, shown = pcall(cached.IsShown, cached)
+		if ok and shown then return true end
+	end
 	for name, frame in pairs(_G) do
 		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
 			local ok, shown = pcall(frame.IsShown, frame)
-			if ok and shown then return true end
+			if ok and shown then
+				GearBetterBagFrame = frame
+				return true
+			end
 		end
 	end
 	for i = 1, 13 do
@@ -845,9 +858,10 @@ local function StartBagWatch()
 		waited = waited + (elapsed or 0)
 		if waited < 0.1 then return end
 		waited = 0
-		WatchBagFrames()
+		if not GearBetterBagFrame then WatchBagFrames() end
 		local shown = BackpackShown()
 		if shown and not wasShown then MarkOpenBags() end
+		if not shown then GearBetterBagOpen = nil end
 		wasShown = shown
 	end)
 end
@@ -1386,7 +1400,17 @@ NoteBagStep = function(step, detail)
 	}
 	lootLog[#lootLog + 1] = entry
 	if #lootLog > 80 then table.remove(lootLog, 1) end
-	ShowDebug()
+	if GearBetterDebugQueued then return end
+	GearBetterDebugQueued = true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, function()
+			GearBetterDebugQueued = nil
+			ShowDebug()
+		end)
+	else
+		GearBetterDebugQueued = nil
+		ShowDebug()
+	end
 end
 
 local function NoteLoot(msg, ...)
