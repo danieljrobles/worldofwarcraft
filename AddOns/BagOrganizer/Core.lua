@@ -129,11 +129,11 @@ local function IsUpgrade(link)
 end
 
 local FOOD_STATS = {
-	{ bit = "agility", name = "Agility" },
-	{ bit = "intellect", name = "Intellect" },
-	{ bit = "spirit", name = "Spirit" },
-	{ bit = "stamina", name = "Stamina" },
-	{ bit = "strength", name = "Strength" },
+	{ bit = "agility", name = "Agi" },
+	{ bit = "intellect", name = "Int" },
+	{ bit = "spirit", name = "Spi" },
+	{ bit = "stamina", name = "Sta" },
+	{ bit = "strength", name = "Str" },
 }
 
 -- A food with no stat buff stays in Food. Two stats share one category.
