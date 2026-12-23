@@ -554,20 +554,51 @@ local function BagBadge(button)
 	return badge
 end
 
+local function ButtonItem(button)
+	if not button then return end
+	local bag, slot
+	if button.GetBagID then
+		local ok, id = pcall(button.GetBagID, button)
+		if ok then bag = Num(id) end
+	end
+	if button.GetID then slot = Num(button:GetID()) end
+	if type(bag) ~= "number" and button.GetParent then
+		local parent = button:GetParent()
+		if parent and parent.GetID then bag = Num(parent:GetID()) end
+	end
+	local link
+	if type(bag) == "number" and type(slot) == "number" and slot > 0 and C_Container and C_Container.GetContainerItemLink then
+		local ok, containerLink = pcall(C_Container.GetContainerItemLink, bag, slot)
+		if ok then link = Plain(containerLink) end
+	end
+	if not link and button.BGR then link = Plain(button.BGR.itemLink) end
+	local itemId = button.BGR and Num(button.BGR.itemID)
+	if not itemId and type(link) == "string" then itemId = tonumber(link:match("item:(%d+)")) end
+	return link, itemId
+end
+
 local function MarkBagButton(button, link, itemId)
 	if not button then return end
-	local better = LinkIsUpgrade(link)
+	link = Plain(link)
 	itemId = Num(itemId)
+	if type(link) ~= "string" or not itemId then
+		local resolvedLink, resolvedId = ButtonItem(button)
+		if type(link) ~= "string" then link = resolvedLink end
+		if not itemId then itemId = resolvedId end
+	end
+	if type(link) ~= "string" and not itemId then return end
+	local better = type(link) == "string" and LinkIsUpgrade(link)
 	if not better and itemId then
 		better = LinkIsUpgrade("item:" .. tostring(itemId))
 	end
 	if better then BagBadge(button) end
 	if button.gearBetterBag then
-		button.gearBetterBag:SetShown(better)
+		button.gearBetterBag:SetShown(better and true or false)
 	end
 end
 
 function GearBetterMarkBags()
+	if not GearBetterBest then pcall(Refresh) end
 	local function buttonLink(button, bag, slot)
 		local link = button and button.BGR and Plain(button.BGR.itemLink)
 		if not link and bag and slot and C_Container and C_Container.GetContainerItemLink then
@@ -652,9 +683,8 @@ local function RegisterBaganatorUpgrade()
 		hooksecurefunc(mixin, "SetItemDetails", function(button)
 			if C_Timer and C_Timer.After then
 				C_Timer.After(0, function()
-					local link = button and button.BGR and button.BGR.itemLink
-					local itemId = button and button.BGR and button.BGR.itemID
-					MarkBagButton(button, link, itemId)
+					if not GearBetterBest then pcall(Refresh) end
+					MarkBagButton(button)
 				end)
 			end
 		end)
@@ -681,12 +711,15 @@ end
 
 local function MarkOpenBags()
 	WatchBagFrames()
-	QueueRefresh()
+	pcall(Refresh)
+	pcall(GearBetterMarkBags)
 	if C_Timer and C_Timer.After then
-		C_Timer.After(0.35, GearBetterMarkBags)
-		C_Timer.After(0.8, GearBetterMarkBags)
-	else
-		GearBetterMarkBags()
+		C_Timer.After(0.2, function()
+			pcall(Refresh)
+			pcall(GearBetterMarkBags)
+		end)
+		C_Timer.After(0.5, GearBetterMarkBags)
+		C_Timer.After(1, GearBetterMarkBags)
 	end
 end
 
@@ -704,6 +737,37 @@ function WatchBagFrames()
 	for i = 1, 13 do
 		hook(_G["ContainerFrame" .. i])
 	end
+end
+
+local function BackpackShown()
+	for name, frame in pairs(_G) do
+		if type(name) == "string" and (name:find("^Baganator_CategoryViewBackpackViewFrame") or name:find("^Baganator_SingleViewBackpackViewFrame")) then
+			local ok, shown = pcall(frame.IsShown, frame)
+			if ok and shown then return true end
+		end
+	end
+	for i = 1, 13 do
+		local frame = _G["ContainerFrame" .. i]
+		if frame and frame.IsShown and frame:IsShown() then return true end
+	end
+	return false
+end
+
+local function StartBagWatch()
+	if GearBetterBagWatch then return end
+	local watch = CreateFrame("Frame")
+	GearBetterBagWatch = watch
+	local wasShown = false
+	local waited = 0
+	watch:SetScript("OnUpdate", function(_, elapsed)
+		waited = waited + (elapsed or 0)
+		if waited < 0.1 then return end
+		waited = 0
+		WatchBagFrames()
+		local shown = BackpackShown()
+		if shown and not wasShown then MarkOpenBags() end
+		wasShown = shown
+	end)
 end
 
 local function AddTip(tt, link)
@@ -1685,38 +1749,30 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 		else
 			Print("ready · /gb · build " .. GearBetterWeights.Label(CurrentBuild()))
 		end
-		local ok, err = pcall(function()
-			LoadGearQuestStats()
-			HookTips()
-			if QuestInfo_Display and hooksecurefunc then
-				hooksecurefunc("QuestInfo_Display", function()
-					if C_Timer and C_Timer.After then
-						C_Timer.After(0, MarkQuestChoices)
-					else
-						MarkQuestChoices()
-					end
-				end)
-			end
-			Refresh()
-			RegisterBaganatorUpgrade()
-			WatchBagFrames()
-			GearBetterMarkBags()
-			if hooksecurefunc then
-				hooksecurefunc("ToggleBackpack", MarkOpenBags)
-				hooksecurefunc("ToggleBag", MarkOpenBags)
-				pcall(hooksecurefunc, "OpenAllBags", MarkOpenBags)
-				pcall(hooksecurefunc, "ToggleAllBags", MarkOpenBags)
-			end
-			if C_Timer and C_Timer.After then
-				C_Timer.After(0.5, function()
-					WatchBagFrames()
-					MarkOpenBags()
-				end)
-			end
-		end)
-		if not ok then
-			Print("bag mark error · " .. tostring(err))
+		pcall(LoadGearQuestStats)
+		pcall(HookTips)
+		if QuestInfo_Display and hooksecurefunc then
+			pcall(hooksecurefunc, "QuestInfo_Display", function()
+				if C_Timer and C_Timer.After then
+					C_Timer.After(0, MarkQuestChoices)
+				else
+					MarkQuestChoices()
+				end
+			end)
 		end
+		local ok, err = pcall(Refresh)
+		if not ok then Print("bag mark error · " .. tostring(err)) end
+		pcall(RegisterBaganatorUpgrade)
+		pcall(WatchBagFrames)
+		pcall(StartBagWatch)
+		pcall(GearBetterMarkBags)
+		if hooksecurefunc then
+			pcall(hooksecurefunc, "ToggleBackpack", MarkOpenBags)
+			pcall(hooksecurefunc, "ToggleBag", MarkOpenBags)
+			pcall(hooksecurefunc, "OpenAllBags", MarkOpenBags)
+			pcall(hooksecurefunc, "ToggleAllBags", MarkOpenBags)
+		end
+		if BackpackShown() then MarkOpenBags() end
 		if db.debug and C_Timer and C_Timer.After then
 			C_Timer.After(0.2, function()
 				pcall(OpenQuestFeed)
