@@ -157,7 +157,16 @@ local function Classify(entry)
 	elseif sub == "Bandage" or TextHas(name, "bandage") then
 		entry.bucket = "bandage"
 	elseif sub == "Scroll" or TextHas(name, "scroll of") then
-		entry.bucket = "scroll"
+		local effect = (name .. "\n" .. tip):lower()
+		if effect:find("protection", 1, true) or effect:find("armor", 1, true) or effect:find("defense", 1, true) then
+			entry.bucket = "scrolldef"
+		elseif effect:find("spirit", 1, true) or effect:find("agility", 1, true) or effect:find("strength", 1, true) or effect:find("intellect", 1, true) or effect:find("stamina", 1, true) then
+			entry.bucket = "scrollstat"
+		elseif effect:find("damage", 1, true) or effect:find("cryoblast", 1, true) or effect:find("fireball", 1, true) or effect:find("frostbolt", 1, true) or effect:find("flame", 1, true) then
+			entry.bucket = "scrolldmg"
+		else
+			entry.bucket = "scroll"
+		end
 	elseif sub == "Elixir" or sub == "Flask" or TextHas(name, "elixir") or TextHas(name, "flask") then
 		entry.bucket = "elixir"
 	elseif sub == "Item Enhancement" or TextHas(name, "sharpening") or TextHas(name, "weightstone") or TextHas(name, "weapon oil") or TextHas(name, "mana oil") then
@@ -188,6 +197,8 @@ local function Classify(entry)
 		entry.bucket = "leather"
 	elseif sub == "Enchanting" then
 		entry.bucket = "enchanting"
+	elseif sub == "Elemental" then
+		entry.bucket = "elemental"
 	elseif sub == "Cooking" or sub == "Meat" then
 		entry.bucket = "cooking"
 	elseif TextHas(name, "fish") or sub == "Fish" then
@@ -213,6 +224,7 @@ local function Classify(entry)
 end
 
 local AssignQuests
+local AssignProfessions
 
 local function ScanBags()
 	scan = {}
@@ -229,6 +241,7 @@ local function ScanBags()
 		end
 	end
 	AssignQuests()
+	AssignProfessions()
 	return scan
 end
 
@@ -408,13 +421,85 @@ AssignQuests = function()
 	end
 end
 
+local PROF_FOR = {
+	herb = { "Alchemy", "Herbalism" },
+	ore = { "Mining", "Blacksmithing", "Engineering" },
+	bar = { "Blacksmithing", "Engineering" },
+	cloth = { "Tailoring", "First Aid" },
+	leather = { "Leatherworking" },
+	enchanting = { "Enchanting" },
+	elemental = { "Alchemy", "Enchanting" },
+	cooking = { "Cooking" },
+	fish = { "Cooking", "Fishing" },
+}
+
+local PROF_NAME = {
+	Alchemy = true, Blacksmithing = true, Enchanting = true, Engineering = true,
+	Herbalism = true, Leatherworking = true, Mining = true, Tailoring = true,
+	Cooking = true, ["First Aid"] = true, Fishing = true,
+}
+
+function KnownProfessions()
+	local known = {}
+	if C_SkillInfo and C_SkillInfo.GetNumSkillLines and C_SkillInfo.GetSkillLineInfo then
+		local ok, count = pcall(C_SkillInfo.GetNumSkillLines)
+		count = ok and Plain(count) or 0
+		if type(count) == "number" then
+			for i = 1, count do
+				local infoOk, info = pcall(C_SkillInfo.GetSkillLineInfo, i)
+				local name = infoOk and type(info) == "table" and Plain(info.name) or nil
+				if PROF_NAME[name] and not Plain(info.isHeader) and (Plain(info.skillRank) or 0) > 0 then
+					known[name] = true
+				end
+			end
+		end
+	end
+	if GetNumSkillLines and GetSkillLineInfo then
+		for i = 1, GetNumSkillLines() do
+			local name, header, _, rank = GetSkillLineInfo(i)
+			name = Plain(name)
+			if PROF_NAME[name] and not header and (Plain(rank) or 0) > 0 then
+				known[name] = true
+			end
+		end
+	end
+	return known
+end
+
+local function PickProfession(list, known)
+	if not list then return nil end
+	for i = 1, #list do
+		if known[list[i]] then return list[i] end
+	end
+	return list[1]
+end
+
+AssignProfessions = function()
+	local known = KnownProfessions()
+	for i = 1, #scan do
+		local entry = scan[i]
+		local choices = PROF_FOR[entry.bucket or ""]
+		if not choices and entry.bucket == "recipe" and entry.info and PROF_NAME[entry.info.subType] then
+			choices = { entry.info.subType }
+		end
+		local prof = PickProfession(choices, known)
+		if prof then
+			entry.bucket = "prof:" .. prof
+			entry.profession = prof
+		end
+	end
+end
+
 local CATEGORY = {
 	upgrade = { key = "bo_upgrade", name = "Upgrades", search = "", priority = 6, section = "Use" },
 	healing = { key = "bo_healing", name = "Healing", search = "healing potion|healthstone", priority = 4, section = "Use" },
 	mana = { key = "bo_mana", name = "Mana", search = "mana potion", priority = 4, section = "Use" },
 	potion = { key = "bo_potion", name = "Potions", search = "", priority = 3, section = "Use" },
 	bandage = { key = "bo_bandage", name = "Bandages", search = "bandage", priority = 4, section = "Use" },
-	scroll = { key = "bo_scroll", name = "Scrolls", search = "scroll", priority = 4, section = "Use" },
+	scrolldef = { key = "bo_scroll_def", name = "Defense scrolls", search = "", priority = 4, section = "Use" },
+	scrollstat = { key = "bo_scroll_stat", name = "Stat scrolls", search = "", priority = 4, section = "Use" },
+	scrolldmg = { key = "bo_scroll_dmg", name = "Damage scrolls", search = "", priority = 4, section = "Use" },
+	scroll = { key = "bo_scroll", name = "Other scrolls", search = "", priority = 3, section = "Use" },
 	elixir = { key = "bo_elixir", name = "Elixirs", search = "elixir|flask", priority = 4, section = "Use" },
 	enhance = { key = "bo_enhance", name = "Weapon buffs", search = "sharpening|weightstone|oil", priority = 4, section = "Use" },
 	food = { key = "bo_food", name = "Food", search = "#food", priority = 3, section = "Use" },
@@ -424,14 +509,6 @@ local CATEGORY = {
 	quest = { key = "bo_quest", name = "Quest", search = "#quest", priority = 4, section = "Quests" },
 	questdone = { key = "bo_quest_done", name = "Done", search = "", priority = 5, section = "Quests" },
 	trinket = { key = "bo_trinket", name = "Trinkets", search = "trinket", priority = 3, section = "Equipment" },
-	herb = { key = "bo_herb", name = "Herbs", search = "#herb", priority = 3, section = "Crafting" },
-	ore = { key = "bo_ore", name = "Ore", search = "ore", priority = 3, section = "Crafting" },
-	bar = { key = "bo_bar", name = "Bars", search = "bar&!ore", priority = 3, section = "Crafting" },
-	cloth = { key = "bo_cloth", name = "Cloth", search = "#cloth&!#armor", priority = 3, section = "Crafting" },
-	leather = { key = "bo_leather", name = "Leather", search = "#leather&!#armor", priority = 3, section = "Crafting" },
-	enchanting = { key = "bo_enchanting", name = "Enchanting", search = "#enchanting", priority = 3, section = "Crafting" },
-	cooking = { key = "bo_cooking", name = "Cooking", search = "#cooking|#meat", priority = 3, section = "Crafting" },
-	fish = { key = "bo_fish", name = "Fish", search = "#fish", priority = 3, section = "Crafting" },
 }
 
 local SECTION_ORDER = { "Use", "Quests", "Equipment", "Crafting" }
@@ -475,6 +552,30 @@ local function BuildPlan()
 			if present.weapon then cats[#cats + 1] = { key = "default_weapon", name = "Weapon", builtin = true } end
 			if present.armor then cats[#cats + 1] = { key = "default_armor", name = "Armor", builtin = true } end
 		elseif sectionName == "Crafting" then
+			cats = {}
+			local known = KnownProfessions()
+			local profs = {}
+			for bucket in pairs(present) do
+				if type(bucket) == "string" and bucket:sub(1, 5) == "prof:" then
+					profs[#profs + 1] = bucket
+				end
+			end
+			table.sort(profs, function(a, b)
+				local an, bn = a:sub(6), b:sub(6)
+				local ak, bk = known[an] and 1 or 0, known[bn] and 1 or 0
+				if ak ~= bk then return ak > bk end
+				return an < bn
+			end)
+			for i = 1, #profs do
+				local name = profs[i]:sub(6)
+				cats[#cats + 1] = {
+					key = "bo_prof_" .. name:lower():gsub("[^%w]+", "_"),
+					name = name,
+					search = "",
+					priority = known[name] and 8 or 2,
+					bucket = profs[i],
+				}
+			end
 			if present.recipe then cats[#cats + 1] = { key = "default_recipe", name = "Recipe", builtin = true } end
 			if present.trade then cats[#cats + 1] = { key = "default_tradegoods", name = "Trade Goods", builtin = true } end
 		elseif sectionName == "Quests" then
@@ -649,7 +750,7 @@ local function Apply()
 				end
 			end
 			local rows = bucket and plan.items[bucket] or {}
-			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "potion" or bucket == "bandage" or bucket == "scroll" or bucket == "elixir" or bucket == "enhance" or bucket == "food" or bucket == "drink" or bucket == "upgrade" or (type(bucket) == "string" and bucket:sub(1, 5) == "quest")) then
+			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "potion" or bucket == "bandage" or bucket == "scroll" or bucket == "scrolldef" or bucket == "scrollstat" or bucket == "scrolldmg" or bucket == "elixir" or bucket == "enhance" or bucket == "food" or bucket == "drink" or bucket == "upgrade" or (type(bucket) == "string" and (bucket:sub(1, 5) == "quest" or bucket:sub(1, 5) == "prof:"))) then
 				for i = 1, #rows do
 					if rows[i].itemID then
 						mods[cat.key].addedItems["i:" .. tostring(rows[i].itemID)] = true
@@ -852,6 +953,7 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("BAG_UPDATE")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
+pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")
 pcall(events.RegisterEvent, events, "QUEST_ACCEPTED")
 pcall(events.RegisterEvent, events, "QUEST_REMOVED")
 pcall(events.RegisterEvent, events, "QUEST_TURNED_IN")
@@ -867,7 +969,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		QueueApply()
 		return
 	end
-	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" then
+	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" then
 		QueueApply()
 	end
 end)
