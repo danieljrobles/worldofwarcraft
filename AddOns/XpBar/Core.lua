@@ -224,27 +224,31 @@ local function Stats()
 	}
 end
 
+local function Paint(hex, text)
+	return "|cff" .. hex .. text .. "|r"
+end
+
 local function StripText(s)
 	local parts = {
-		"Lv " .. tostring(s.level),
-		Comma(s.xp) .. " / " .. Comma(s.max),
-		string.format("%.1f%%", s.pct),
-		Comma(s.remain) .. " left",
+		Paint("ffd36a", "Lv " .. tostring(s.level)),
+		Paint("ffffff", Comma(s.xp) .. " / " .. Comma(s.max)),
+		Paint("7ee7ff", string.format("%.1f%%", s.pct)),
+		Paint("f2f2f2", Comma(s.remain) .. " left"),
 	}
 	if s.rested > 0 then
-		parts[#parts + 1] = "rested " .. Short(s.rested)
+		parts[#parts + 1] = Paint("8eb6ff", "rested " .. Short(s.rested))
 	end
 	if s.last > 0 then
-		parts[#parts + 1] = "+" .. Comma(s.last)
+		parts[#parts + 1] = Paint("7dff8a", "+" .. Comma(s.last))
 	end
 	if s.rate > 0 then
-		parts[#parts + 1] = Short(s.rate) .. "/h"
+		parts[#parts + 1] = Paint("ffd36a", Short(s.rate) .. "/h")
 	end
 	if s.ttl then
-		parts[#parts + 1] = Clock(s.ttl)
+		parts[#parts + 1] = Paint("ffffff", Clock(s.ttl))
 	end
 	if s.quest and s.quest > 0 then
-		parts[#parts + 1] = "quests " .. Short(s.quest)
+		parts[#parts + 1] = Paint("ffe27a", "quests " .. Short(s.quest))
 	end
 	return table.concat(parts, "   ")
 end
@@ -276,6 +280,10 @@ local function BuildStrip()
 	strip = CreateFrame("Frame", "BurroXpBarStrip", UIParent)
 	strip:SetFrameStrata("HIGH")
 	strip:EnableMouse(false)
+	strip.bg = strip:CreateTexture(nil, "BACKGROUND")
+	strip.bg:SetColorTexture(0.02, 0.02, 0.03, 0.72)
+	strip.bg:SetPoint("CENTER")
+	strip.bg:SetHeight(16)
 	strip.text = strip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	strip.text:SetPoint("CENTER")
 	strip.text:SetTextColor(1, 1, 1)
@@ -318,6 +326,9 @@ local function MakeTall(bar)
 		if bar.StatusBar and bar.StatusBar.SetHeight then
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
+			if bar.StatusBar.SetStatusBarColor then
+				bar.StatusBar:SetStatusBarColor(0.28, 0.12, 0.42, 1)
+			end
 		end
 		if container and container.dividers then
 			for i = 1, #container.dividers do
@@ -369,6 +380,8 @@ local function Refresh()
 	HideDefaultText(bar)
 	PlaceStrip(bar)
 	strip.text:SetText(StripText(s))
+	local width = (strip.text:GetStringWidth() or 80) + 18
+	strip.bg:SetWidth(width)
 	strip:Show()
 	if tipOwner and GameTooltip:IsOwned(tipOwner) then
 		FillTip(s)
