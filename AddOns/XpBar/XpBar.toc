@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: XP Bar
+## Notes: Experience bar stats: progress, rested, rate, and time to level.
+## Author: Burro
+## Version: 1.0.0
+## OptionalDeps: Bartender4
+## SavedVariables: XpBarDB
+
+Core.lua
