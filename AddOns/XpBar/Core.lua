@@ -6,6 +6,7 @@ XpBarDB = XpBarDB or {}
 local db
 local strip
 local tipOwner
+local TALL = 28
 local lastXP, lastMax, lastLevel
 local lastGain = 0
 local sessionXP = 0
@@ -273,31 +274,85 @@ end
 local function BuildStrip()
 	if strip then return strip end
 	strip = CreateFrame("Frame", "BurroXpBarStrip", UIParent)
-	strip:SetHeight(16)
 	strip:SetFrameStrata("HIGH")
-	strip:EnableMouse(true)
+	strip:EnableMouse(false)
 	strip.text = strip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	strip.text:SetPoint("CENTER")
-	strip.text:SetTextColor(0.85, 0.92, 1)
-	strip:SetScript("OnEnter", function(self)
-		local s = Stats()
-		if not s then return end
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		FillTip(s)
-	end)
-	strip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	strip.text:SetTextColor(1, 1, 1)
+	local font = strip.text:GetFont()
+	if font then strip.text:SetFont(font, 12, "OUTLINE") end
 	strip:Hide()
 	return strip
+end
+
+local function HideDefaultText(bar)
+	local text = bar and bar.OverlayFrame and bar.OverlayFrame.Text
+	if text and text.Hide then text:Hide() end
+	if bar and bar.Text and bar.Text.Hide then bar.Text:Hide() end
+end
+
+local function ShowDefaultText(bar)
+	local text = bar and bar.OverlayFrame and bar.OverlayFrame.Text
+	if text and text.Show then text:Show() end
+end
+
+local function MakeTall(bar)
+	if not bar then return end
+	local container = bar.GetParent and bar:GetParent()
+	if container and container.burroXpHeight == nil and container.GetHeight then
+		container.burroXpHeight = container:GetHeight()
+	end
+	if bar.burroXpHeight == nil and bar.GetHeight then
+		bar.burroXpHeight = bar:GetHeight()
+	end
+	if bar.StatusBar and bar.StatusBar.burroXpHeight == nil and bar.StatusBar.GetHeight then
+		bar.StatusBar.burroXpHeight = bar.StatusBar:GetHeight()
+	end
+	pcall(function()
+		if container and container.SetHeight then container:SetHeight(TALL) end
+		if bar.SetHeight then bar:SetHeight(TALL) end
+		if container and bar.ClearAllPoints and bar.SetAllPoints then
+			bar:ClearAllPoints()
+			bar:SetAllPoints(container)
+		end
+		if bar.StatusBar and bar.StatusBar.SetHeight then
+			bar.StatusBar:SetHeight(TALL)
+			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
+		end
+		if container and container.dividers then
+			for i = 1, #container.dividers do
+				container.dividers[i]:SetHeight(TALL - 4)
+			end
+		end
+		local manager = container and container.GetParent and container:GetParent()
+		if manager and manager.SetHeight and manager.GetHeight then
+			local want = TALL * 2 + 8
+			if (manager:GetHeight() or 0) < want then manager:SetHeight(want) end
+		end
+	end)
+end
+
+local function RestoreTall(bar)
+	if not bar then return end
+	local container = bar.GetParent and bar:GetParent()
+	pcall(function()
+		if container and container.burroXpHeight and container.SetHeight then
+			container:SetHeight(container.burroXpHeight)
+		end
+		if bar.burroXpHeight and bar.SetHeight then bar:SetHeight(bar.burroXpHeight) end
+		if bar.StatusBar and bar.StatusBar.burroXpHeight and bar.StatusBar.SetHeight then
+			bar.StatusBar:SetHeight(bar.StatusBar.burroXpHeight)
+		end
+	end)
+	ShowDefaultText(bar)
 end
 
 local function PlaceStrip(bar)
 	local frame = BuildStrip()
 	frame:ClearAllPoints()
-	frame:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 2)
-	frame:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 2)
-	local width = bar.GetWidth and bar:GetWidth() or 400
-	if width < 40 then width = 400 end
-	frame:SetWidth(width)
+	frame:SetParent(bar)
+	frame:SetAllPoints(bar)
+	frame:SetFrameLevel((bar:GetFrameLevel() or 1) + 12)
 end
 
 local function Refresh()
@@ -307,8 +362,11 @@ local function Refresh()
 	local s = Stats()
 	if not db.shown or not bar or not s then
 		if strip then strip:Hide() end
+		if bar then RestoreTall(bar) end
 		return
 	end
+	MakeTall(bar)
+	HideDefaultText(bar)
 	PlaceStrip(bar)
 	strip.text:SetText(StripText(s))
 	strip:Show()
@@ -320,6 +378,13 @@ end
 local function HookBar(bar)
 	if not bar or bar.burroXpHook or not bar.HookScript then return end
 	bar.burroXpHook = true
+	local container = bar.GetParent and bar:GetParent()
+	if container and container.SetContainerWidth and hooksecurefunc and not container.burroXpLayoutHook then
+		container.burroXpLayoutHook = true
+		pcall(hooksecurefunc, container, "SetContainerWidth", function()
+			if db and db.shown then MakeTall(bar) end
+		end)
+	end
 	pcall(bar.HookScript, bar, "OnEnter", function(self)
 		local s = Stats()
 		if not s or not GameTooltip then return end
