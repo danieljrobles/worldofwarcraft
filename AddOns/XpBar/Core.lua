@@ -274,8 +274,8 @@ local function BuildStrip()
 	strip:EnableMouse(false)
 	strip.plate = strip:CreateTexture(nil, "BORDER")
 	strip.plate:SetPoint("CENTER")
-	strip.plate:SetHeight(18)
-	strip.plate:SetColorTexture(0.02, 0.02, 0.03, 0.92)
+	strip.plate:SetHeight(16)
+	strip.plate:SetColorTexture(0, 0, 0, 0)
 	strip.level = MakeText(strip, 12)
 	strip.xp = MakeText(strip, 12)
 	strip.pct = MakeText(strip, 12)
@@ -382,9 +382,15 @@ local function MakeTall(bar)
 		if bar.StatusBar and bar.StatusBar.SetHeight then
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
-			if bar.StatusBar.SetStatusBarColor then
-				bar.StatusBar:SetStatusBarColor(0.98, 0.74, 0.12, 1)
+			if bar.StatusBar.SetStatusBarTexture then
+				bar.StatusBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
 			end
+			if bar.StatusBar.SetStatusBarColor then
+				bar.StatusBar:SetStatusBarColor(1, 0.86, 0.12, 1)
+			end
+			local fill = bar.StatusBar.GetStatusBarTexture and bar.StatusBar:GetStatusBarTexture()
+			if fill and fill.SetVertexColor then fill:SetVertexColor(1, 0.86, 0.12, 1) end
+			if fill and fill.SetAlpha then fill:SetAlpha(1) end
 		end
 		if container and container.dividers then
 			for i = 1, #container.dividers do
@@ -418,7 +424,9 @@ local function PlaceStrip(bar)
 	local frame = BuildStrip()
 	frame:ClearAllPoints()
 	frame:SetParent(bar)
-	frame:SetAllPoints(bar)
+	frame:SetHeight(16)
+	frame:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 1)
+	frame:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 1)
 	frame:SetFrameLevel((bar:GetFrameLevel() or 1) + 12)
 end
 
