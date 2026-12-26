@@ -6,7 +6,7 @@ XpBarDB = XpBarDB or {}
 local db
 local strip
 local tipOwner
-local TALL = 28
+local TALL = 36
 local lastXP, lastMax, lastLevel
 local lastGain = 0
 local sessionXP = 0
@@ -228,29 +228,8 @@ local function Paint(hex, text)
 	return "|cff" .. hex .. text .. "|r"
 end
 
-local function StripText(s)
-	local parts = {
-		Paint("ffd36a", "Lv " .. tostring(s.level)),
-		Paint("ffffff", Comma(s.xp) .. " / " .. Comma(s.max)),
-		Paint("7ee7ff", string.format("%.1f%%", s.pct)),
-		Paint("f2f2f2", Comma(s.remain) .. " left"),
-	}
-	if s.rested > 0 then
-		parts[#parts + 1] = Paint("8eb6ff", "rested " .. Short(s.rested))
-	end
-	if s.last > 0 then
-		parts[#parts + 1] = Paint("7dff8a", "+" .. Comma(s.last))
-	end
-	if s.rate > 0 then
-		parts[#parts + 1] = Paint("ffd36a", Short(s.rate) .. "/h")
-	end
-	if s.ttl then
-		parts[#parts + 1] = Paint("ffffff", Clock(s.ttl))
-	end
-	if s.quest and s.quest > 0 then
-		parts[#parts + 1] = Paint("ffe27a", "quests " .. Short(s.quest))
-	end
-	return table.concat(parts, "   ")
+local function Label(name, value, valueHex)
+	return Paint("c8c4d4", name .. " ") .. Paint(valueHex, value)
 end
 
 local function FillTip(s)
@@ -275,22 +254,93 @@ local function FillTip(s)
 	GameTooltip:Show()
 end
 
+local function MakeText(parent, size)
+	local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	local font = text:GetFont()
+	if font then text:SetFont(font, size, "OUTLINE") end
+	text:SetShadowColor(0, 0, 0, 1)
+	text:SetShadowOffset(1, -1)
+	text:SetTextColor(1, 1, 1)
+	return text
+end
+
 local function BuildStrip()
 	if strip then return strip end
 	strip = CreateFrame("Frame", "BurroXpBarStrip", UIParent)
 	strip:SetFrameStrata("HIGH")
 	strip:EnableMouse(false)
 	strip.bg = strip:CreateTexture(nil, "BACKGROUND")
-	strip.bg:SetColorTexture(0.02, 0.02, 0.03, 0.72)
-	strip.bg:SetPoint("CENTER")
-	strip.bg:SetHeight(16)
-	strip.text = strip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	strip.text:SetPoint("CENTER")
-	strip.text:SetTextColor(1, 1, 1)
-	local font = strip.text:GetFont()
-	if font then strip.text:SetFont(font, 12, "OUTLINE") end
+	strip.bg:SetAllPoints()
+	strip.bg:SetColorTexture(0.03, 0.02, 0.05, 0.62)
+	strip.edge = strip:CreateTexture(nil, "BORDER")
+	strip.edge:SetPoint("TOPLEFT")
+	strip.edge:SetPoint("TOPRIGHT")
+	strip.edge:SetHeight(1)
+	strip.edge:SetColorTexture(0.72, 0.55, 0.22, 0.85)
+	strip.level = MakeText(strip, 16)
+	strip.xp = MakeText(strip, 15)
+	strip.pct = MakeText(strip, 16)
+	strip.remain = MakeText(strip, 14)
+	strip.rested = MakeText(strip, 14)
+	strip.last = MakeText(strip, 14)
+	strip.rate = MakeText(strip, 14)
+	strip.ttl = MakeText(strip, 14)
+	strip.quest = MakeText(strip, 14)
 	strip:Hide()
 	return strip
+end
+
+local function ShowStat(text, value)
+	if value and value ~= "" then
+		text:SetText(value)
+		text:Show()
+		return true
+	end
+	text:SetText("")
+	text:Hide()
+	return false
+end
+
+local function PlaceGroup(list, side)
+	local shown = {}
+	local width = 0
+	for i = 1, #list do
+		local text = list[i]
+		if text:IsShown() then
+			shown[#shown + 1] = text
+			width = width + (text:GetStringWidth() or 0)
+		end
+	end
+	if #shown == 0 then return end
+	local gap = 16
+	width = width + gap * (#shown - 1)
+	local cursor = 0
+	for i = 1, #shown do
+		local text = shown[i]
+		text:ClearAllPoints()
+		if side == "LEFT" then
+			text:SetPoint("LEFT", strip, "LEFT", 14 + cursor, 0)
+		elseif side == "RIGHT" then
+			text:SetPoint("RIGHT", strip, "RIGHT", -14 - (width - cursor - (text:GetStringWidth() or 0)), 0)
+		else
+			text:SetPoint("CENTER", strip, "CENTER", cursor - width / 2 + (text:GetStringWidth() or 0) / 2, 0)
+		end
+		cursor = cursor + (text:GetStringWidth() or 0) + gap
+	end
+end
+
+local function PaintStrip(s)
+	ShowStat(strip.level, Paint("ffd36a", tostring(s.level)))
+	ShowStat(strip.xp, Paint("ffffff", Comma(s.xp)) .. Paint("9a96a8", " / ") .. Paint("ffffff", Comma(s.max)))
+	ShowStat(strip.pct, Paint("5ce1ff", string.format("%.1f%%", s.pct)))
+	ShowStat(strip.remain, Label("left", Comma(s.remain), "f4f1ea"))
+	ShowStat(strip.rested, s.rested > 0 and Label("rested", Short(s.rested), "9ec0ff") or nil)
+	ShowStat(strip.last, s.last > 0 and Paint("62ff86", "+" .. Comma(s.last)) or nil)
+	ShowStat(strip.rate, s.rate > 0 and Label("xp/h", Short(s.rate), "ffd36a") or nil)
+	ShowStat(strip.ttl, s.ttl and Label("to level", Clock(s.ttl), "ffffff") or nil)
+	ShowStat(strip.quest, s.quest and s.quest > 0 and Label("quests", Short(s.quest), "ffe27a") or nil)
+	PlaceGroup({ strip.level, strip.xp, strip.pct, strip.remain }, "LEFT")
+	PlaceGroup({ strip.rested, strip.last, strip.rate, strip.ttl, strip.quest }, "RIGHT")
 end
 
 local function HideDefaultText(bar)
@@ -327,7 +377,7 @@ local function MakeTall(bar)
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
 			if bar.StatusBar.SetStatusBarColor then
-				bar.StatusBar:SetStatusBarColor(0.28, 0.12, 0.42, 1)
+				bar.StatusBar:SetStatusBarColor(0.42, 0.18, 0.62, 1)
 			end
 		end
 		if container and container.dividers then
@@ -379,9 +429,7 @@ local function Refresh()
 	MakeTall(bar)
 	HideDefaultText(bar)
 	PlaceStrip(bar)
-	strip.text:SetText(StripText(s))
-	local width = (strip.text:GetStringWidth() or 80) + 18
-	strip.bg:SetWidth(width)
+	PaintStrip(s)
 	strip:Show()
 	if tipOwner and GameTooltip:IsOwned(tipOwner) then
 		FillTip(s)
