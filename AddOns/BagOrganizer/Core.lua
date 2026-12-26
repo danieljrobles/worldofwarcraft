@@ -59,6 +59,53 @@ local function TextHas(text, bit)
 	return type(text) == "string" and text:lower():find(bit, 1, true) ~= nil
 end
 
+local SHORT_PHRASE = {
+	["first aid"] = "FA",
+	["trade goods"] = "Trade",
+	["one-hand"] = "1H",
+	["two-hand"] = "2H",
+	["off-hand"] = "OH",
+	["starts a quest"] = "Start",
+	["defense scrolls"] = "Def scr",
+	["damage scrolls"] = "Dmg scr",
+	["stat scrolls"] = "Stat scr",
+	["other scrolls"] = "Oth scr",
+	["weapon buffs"] = "Wpn buff",
+	["stormwind city"] = "SW",
+}
+
+local SHORT_WORD = {
+	defense = "def", defence = "def", strength = "str", agility = "agi",
+	intellect = "int", spirit = "spi", stamina = "sta", damage = "dmg",
+	protection = "prot", upgrades = "Upg", upgrade = "Upg", healing = "Heal",
+	bandages = "Band", bandage = "Band", scrolls = "scr", scroll = "scr",
+	elixirs = "Elix", elixir = "Elix", weapon = "Wpn", weapons = "Wpn",
+	camping = "Camp", trinkets = "Trink", trinket = "Trink", shoulder = "Shldr",
+	engineering = "Engi", blacksmithing = "BS", leatherworking = "LW",
+	tailoring = "Tail", herbalism = "Herb", alchemy = "Alch", enchanting = "Ench",
+	mining = "Mine", cooking = "Cook", fishing = "Fish", skinning = "Skin",
+	equipment = "Equip", crafting = "Craft", potions = "Pot", potion = "Pot",
+	quests = "Quest", other = "Oth", hearthstone = "Hearth", recipe = "Rec",
+	consumable = "Use", projectile = "Ammo",
+}
+
+local function ShortTitle(name)
+	if type(name) ~= "string" or name == "" then return name end
+	local phrase = SHORT_PHRASE[name:lower()]
+	if phrase then return phrase end
+	local words = {}
+	for word in name:gmatch("%S+") do
+		local key = word:lower():gsub("[^%w%-]", "")
+		local short = SHORT_WORD[key]
+		if short then
+			words[#words + 1] = short
+		else
+			words[#words + 1] = word
+		end
+	end
+	return table.concat(words, " ")
+end
+
 local function TipText(link)
 	if not link then return "" end
 	if tipCache[link] then return tipCache[link] end
@@ -734,8 +781,8 @@ local function BuildPlan()
 					bucket = profs[i],
 				}
 			end
-			if present.recipe then cats[#cats + 1] = { key = "default_recipe", name = "Recipe", builtin = true } end
-			if present.trade then cats[#cats + 1] = { key = "default_tradegoods", name = "Trade Goods", builtin = true } end
+			if present.recipe then cats[#cats + 1] = { key = "bo_recipe", name = "Recipe", search = "", priority = 2, bucket = "recipe" } end
+			if present.trade then cats[#cats + 1] = { key = "bo_trade", name = "Trade Goods", search = "", priority = 2, bucket = "trade" } end
 		elseif sectionName == "Quests" then
 			cats = {}
 			if present.queststart then cats[#cats + 1] = CATEGORY.queststart end
@@ -765,7 +812,10 @@ local function BuildPlan()
 			if present.questdone then cats[#cats + 1] = CATEGORY.questdone end
 		end
 		if #cats > 0 then
-			plan.sections[#plan.sections + 1] = { name = sectionName, cats = cats }
+			for c = 1, #cats do
+				cats[c].name = ShortTitle(cats[c].name)
+			end
+			plan.sections[#plan.sections + 1] = { name = ShortTitle(sectionName), cats = cats }
 		end
 	end
 	return plan
@@ -824,7 +874,7 @@ local function FeedText()
 end
 
 local function Signature()
-	local bits = {}
+	local bits = { "titles:2" }
 	for s = 1, #plan.sections do
 		bits[#bits + 1] = plan.sections[s].name
 		for c = 1, #plan.sections[s].cats do
@@ -873,7 +923,19 @@ local function Apply()
 		sectionId[plan.sections[s].name] = id
 		sections[id] = { name = plan.sections[s].name }
 	end
-	if plan.present.hearth then order[#order + 1] = "default_hearthstone" end
+	local function Place(bucket, key, title)
+		if not plan.present[bucket] then return end
+		order[#order + 1] = key
+		custom[key] = { name = ShortTitle(title), search = "" }
+		mods[key] = { priority = 3, addedItems = {} }
+		local rows = plan.items[bucket] or {}
+		for i = 1, #rows do
+			if rows[i].itemID then
+				mods[key].addedItems["i:" .. tostring(rows[i].itemID)] = true
+			end
+		end
+	end
+	Place("hearth", "bo_hearth", "Hearthstone")
 	for s = 1, #plan.sections do
 		local section = plan.sections[s]
 		order[#order + 1] = "_" .. sectionId[section.name]
@@ -888,12 +950,12 @@ local function Apply()
 		end
 		order[#order + 1] = "__end"
 	end
-	if plan.present.consumable then order[#order + 1] = "default_consumable" end
-	if plan.present.bag then order[#order + 1] = "default_container" end
-	if plan.present.projectile then order[#order + 1] = "default_projectile" end
-	if plan.present.key then order[#order + 1] = "default_key" end
-	order[#order + 1] = "default_junk"
-	order[#order + 1] = "default_other"
+	Place("consumable", "bo_consumable", "Consumable")
+	Place("bag", "bo_bag", "Bag")
+	Place("projectile", "bo_projectile", "Projectile")
+	Place("key", "bo_key", "Key")
+	Place("junk", "bo_junk", "Junk")
+	Place("other", "bo_other", "Other")
 	order[#order + 1] = "default_special_empty"
 
 	for s = 1, #plan.sections do
