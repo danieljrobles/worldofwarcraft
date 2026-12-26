@@ -270,7 +270,12 @@ local function StatsFromQuest(itemId)
 	return out, row
 end
 
+local weaponScan = {}
+
 local function ScanWeapon(link)
+	if type(link) == "string" and weaponScan[link] then
+		return weaponScan[link].dps, weaponScan[link].speed
+	end
 	if not scanTip then
 		scanTip = CreateFrame("GameTooltip", "GearBetterScanTip", nil, "GameTooltipTemplate")
 		scanTip:SetOwner(UIParent, "ANCHOR_NONE")
@@ -289,6 +294,9 @@ local function ScanWeapon(link)
 			local spd = text:match("Speed%s+([%d%.]+)")
 			if spd then speed = tonumber(spd) end
 		end
+	end
+	if type(link) == "string" and dps then
+		weaponScan[link] = { dps = dps, speed = speed }
 	end
 	return dps, speed
 end
@@ -509,9 +517,6 @@ local function Refresh()
 	table.sort(upgrades, function(a, b) return a.cmp.delta > b.cmp.delta end)
 	GearBetterBest = bestBySlot
 	GearBetterScan = { bags = bagCount, upgrades = #upgrades, best = bestBySlot, misses = misses }
-	if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
-		pcall(Baganator.API.RequestItemButtonsRefresh)
-	end
 	if panel and panel:IsShown() and panel.Refresh then panel:Refresh() end
 end
 
@@ -763,15 +768,6 @@ function GearBetterMarkBags()
 		markPool(bagFrame.liveItemButtonPool)
 		if buttons == 0 then walk(bagFrame, 0) end
 	end
-	if buttons == 0 and EnumerateFrames then
-		local frame = EnumerateFrames()
-		local guard = 0
-		while frame and guard < 20000 do
-			guard = guard + 1
-			consider(frame)
-			frame = EnumerateFrames(frame)
-		end
-	end
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
 		if frameShown(frame) then
@@ -834,10 +830,6 @@ local function RegisterBaganatorUpgrade()
 		GearBetterBaganatorShow = true
 		pcall(Baganator.CallbackRegistry.RegisterCallback, Baganator.CallbackRegistry, "BagShow", function()
 			QueueRefresh()
-			if C_Timer and C_Timer.After then
-				C_Timer.After(0.35, GearBetterMarkBags)
-				C_Timer.After(0.8, GearBetterMarkBags)
-			end
 		end)
 	end
 	if Baganator.API.RequestItemButtonsRefresh then
@@ -922,10 +914,21 @@ BackpackShown = function()
 	local cached = GearBetterBagFrame
 	if cached and cached.IsShown then
 		local ok, shown = pcall(cached.IsShown, cached)
-		if ok and shown then return true end
+		if ok and shown and not IsSecret(shown) then return true end
 	end
-	for name, frame in pairs(_G) do
-		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
+	local names = GearBetterBagFrameNames
+	if not names then
+		names = {}
+		for name, frame in pairs(_G) do
+			if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
+				names[#names + 1] = name
+			end
+		end
+		GearBetterBagFrameNames = names
+	end
+	for i = 1, #names do
+		local frame = _G[names[i]]
+		if frame and frame.IsShown then
 			local ok, shown = pcall(frame.IsShown, frame)
 			if ok and shown and not IsSecret(shown) then
 				GearBetterBagFrame = frame

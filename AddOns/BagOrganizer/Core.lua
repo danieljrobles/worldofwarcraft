@@ -13,6 +13,8 @@ local plan = {}
 local applying = false
 local queued = false
 local scanTip
+local tipCache = {}
+local lastBagKey
 
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff8fd0f0Bag Organizer|r  " .. tostring(msg))
@@ -59,6 +61,7 @@ end
 
 local function TipText(link)
 	if not link then return "" end
+	if tipCache[link] then return tipCache[link] end
 	if not scanTip then
 		scanTip = CreateFrame("GameTooltip", "BagOrganizerScanTip", nil, "GameTooltipTemplate")
 	end
@@ -75,7 +78,9 @@ local function TipText(link)
 		if type(text) == "string" then bits[#bits + 1] = text end
 	end
 	scanTip:Hide()
-	return table.concat(bits, "\n")
+	local text = table.concat(bits, "\n")
+	if text ~= "" then tipCache[link] = text end
+	return text
 end
 
 local function ItemInfo(link, itemID)
@@ -836,6 +841,25 @@ local function Restore()
 	Print("restored the previous categories")
 end
 
+local function BagKey()
+	local bits = {}
+	local last = NUM_BAG_SLOTS or 4
+	for bag = 0, last do
+		local slots = 0
+		if C_Container and C_Container.GetContainerNumSlots then
+			local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+			if ok and type(n) == "number" then slots = n end
+		end
+		for slot = 1, slots do
+			local entry = SlotInfo(bag, slot)
+			if entry then
+				bits[#bits + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(entry.itemID or 0) .. ":" .. tostring(entry.count or 1)
+			end
+		end
+	end
+	return table.concat(bits, ",")
+end
+
 local function QueueApply()
 	EnsureDB()
 	if not db.auto or applying or queued then return end
@@ -843,6 +867,11 @@ local function QueueApply()
 	local function run()
 		queued = false
 		if not db.auto then return end
+		local key = BagKey()
+		if lastBagKey and key == lastBagKey and db.applied then
+			return
+		end
+		lastBagKey = key
 		BuildPlan()
 		if db.applied and db.applied == Signature() then
 			if frame and frame:IsShown() then frame:Refresh() end
@@ -997,6 +1026,7 @@ events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("BAG_UPDATE")
 events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 events:RegisterEvent("QUEST_LOG_UPDATE")
+events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")
 pcall(events.RegisterEvent, events, "QUEST_ACCEPTED")
 pcall(events.RegisterEvent, events, "QUEST_REMOVED")
@@ -1013,7 +1043,10 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		QueueApply()
 		return
 	end
-	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" then
+	if event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "QUEST_LOG_UPDATE" then
+		lastBagKey = nil
+	end
+	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" then
 		QueueApply()
 	end
 end)
