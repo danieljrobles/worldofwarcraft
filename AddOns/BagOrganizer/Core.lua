@@ -91,7 +91,7 @@ local SHORT_WORD = {
 	mining = "Mine", cooking = "Cook", fishing = "Fish", skinning = "Skin",
 	equipment = "Equip", crafting = "Craft", potions = "Pot", potion = "Pot",
 	quests = "Quest", other = "Oth", hearthstone = "Hearth", recipe = "Rec",
-	consumable = "Use", projectile = "Ammo",
+	consumable = "Cons", projectile = "Ammo",
 }
 
 local function ShortTitle(name)
@@ -919,7 +919,7 @@ local function FeedText()
 end
 
 local function Signature()
-	local bits = { "titles:2" }
+	local bits = { "titles:3" }
 	for s = 1, #plan.sections do
 		bits[#bits + 1] = plan.sections[s].name
 		for c = 1, #plan.sections[s].cats do

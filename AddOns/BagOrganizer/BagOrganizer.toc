@@ -2,7 +2,7 @@
 ## Title: Bag Organizer
 ## Notes: Builds bag sections and categories from the items you are carrying.
 ## Author: Burro
-## Version: 1.0.17
+## Version: 1.0.18
 ## Dependencies: BurroSkin
 ## OptionalDeps: QuestRoute, LootValue, ResourceTracker, Baganator, Peddler, Questie
 ## SavedVariables: BagOrganizerDB
