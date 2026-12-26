@@ -420,14 +420,33 @@ local function RestoreTall(bar)
 	ShowDefaultText(bar)
 end
 
+local function TopLevel(bar)
+	local top = (bar and bar.GetFrameLevel and bar:GetFrameLevel()) or 1
+	local function consider(frame)
+		if frame and frame.GetFrameLevel then
+			local level = frame:GetFrameLevel()
+			if type(level) == "number" and level > top then top = level end
+		end
+	end
+	consider(bar and bar.StatusBar)
+	consider(bar and bar.OverlayFrame)
+	local container = bar and bar.GetParent and bar:GetParent()
+	consider(container)
+	if container and type(container.dividers) == "table" then
+		for i = 1, #container.dividers do
+			consider(container.dividers[i])
+		end
+	end
+	return top
+end
+
 local function PlaceStrip(bar)
 	local frame = BuildStrip()
 	frame:ClearAllPoints()
 	frame:SetParent(bar)
-	frame:SetHeight(16)
-	frame:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 1)
-	frame:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, 1)
-	frame:SetFrameLevel((bar:GetFrameLevel() or 1) + 12)
+	frame:SetAllPoints(bar)
+	frame:SetFrameStrata("HIGH")
+	frame:SetFrameLevel(TopLevel(bar) + 20)
 end
 
 local function Refresh()
