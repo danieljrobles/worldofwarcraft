@@ -275,10 +275,18 @@ local function Classify(entry)
 		entry.bucket = "bandage"
 	elseif sub == "Scroll" or TextHas(name, "scroll of") then
 		local effect = (name .. "\n" .. tip):lower()
+		local keys, names = {}, {}
+		for i = 1, #FOOD_STATS do
+			if effect:find(FOOD_STATS[i].bit, 1, true) then
+				keys[#keys + 1] = FOOD_STATS[i].bit
+				names[#names + 1] = FOOD_STATS[i].name
+			end
+		end
 		if effect:find("protection", 1, true) or effect:find("armor", 1, true) or effect:find("defense", 1, true) then
 			entry.bucket = "scrolldef"
-		elseif effect:find("spirit", 1, true) or effect:find("agility", 1, true) or effect:find("strength", 1, true) or effect:find("intellect", 1, true) or effect:find("stamina", 1, true) then
-			entry.bucket = "scrollstat"
+		elseif #keys > 0 then
+			entry.bucket = "scroll:" .. table.concat(keys, "+")
+			entry.scrollLabel = table.concat(names, ", ") .. " scr"
 		elseif effect:find("damage", 1, true) or effect:find("cryoblast", 1, true) or effect:find("fireball", 1, true) or effect:find("frostbolt", 1, true) or effect:find("flame", 1, true) then
 			entry.bucket = "scrolldmg"
 		else
@@ -650,7 +658,6 @@ local CATEGORY = {
 	potion = { key = "bo_potion", name = "Potions", search = "", priority = 3, section = "Use" },
 	bandage = { key = "bo_bandage", name = "Bandages", search = "bandage", priority = 4, section = "Use" },
 	scrolldef = { key = "bo_scroll_def", name = "Defense scrolls", search = "", priority = 4, section = "Use" },
-	scrollstat = { key = "bo_scroll_stat", name = "Stat scrolls", search = "", priority = 4, section = "Use" },
 	scrolldmg = { key = "bo_scroll_dmg", name = "Damage scrolls", search = "", priority = 4, section = "Use" },
 	scroll = { key = "bo_scroll", name = "Other scrolls", search = "", priority = 3, section = "Use" },
 	elixir = { key = "bo_elixir", name = "Elixirs", search = "elixir|flask", priority = 4, section = "Use" },
@@ -716,6 +723,24 @@ local function BuildPlan()
 					name = label,
 					search = "",
 					priority = 3,
+					bucket = bucket,
+				}
+			end
+			local scrolls = {}
+			for bucket in pairs(present) do
+				if type(bucket) == "string" and bucket:sub(1, 7) == "scroll:" then
+					scrolls[#scrolls + 1] = bucket
+				end
+			end
+			table.sort(scrolls)
+			for i = 1, #scrolls do
+				local bucket = scrolls[i]
+				local label = (items[bucket] and items[bucket][1] and items[bucket][1].scrollLabel) or "scr"
+				cats[#cats + 1] = {
+					key = "bo_" .. bucket:gsub("[^%w]+", "_"),
+					name = label,
+					search = "",
+					priority = 4,
 					bucket = bucket,
 				}
 			end
