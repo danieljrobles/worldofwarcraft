@@ -238,12 +238,18 @@ local function Classify(entry)
 	local name = info.name or ""
 	local typ = info.itemType or ""
 	local sub = info.subType or ""
-	local tip = TipText(entry.link, entry.itemID)
-	entry.tip = tip
+	local tip
+	local function Tip()
+		if tip == nil then
+			tip = TipText(entry.link, entry.itemID)
+			entry.tip = tip
+		end
+		return tip
+	end
 	local quality = entry.quality or info.quality
 	if entry.itemID == 6948 or TextHas(name, "hearthstone") then
 		entry.bucket = "hearth"
-	elseif typ == "Quest" or TextHas(tip, "Quest Item") then
+	elseif typ == "Quest" or TextHas(Tip(), "Quest Item") then
 		entry.bucket = "quest"
 	elseif TextHas(name, "mining pick") then
 		entry.bucket = "tool"
@@ -295,7 +301,7 @@ local function Classify(entry)
 	elseif sub == "Bandage" or TextHas(name, "bandage") then
 		entry.bucket = "bandage"
 	elseif sub == "Scroll" or TextHas(name, "scroll of") then
-		local effect = (name .. "\n" .. tip):lower()
+		local effect = (name .. "\n" .. Tip()):lower()
 		local keys, names = {}, {}
 		for i = 1, #FOOD_STATS do
 			if effect:find(FOOD_STATS[i].bit, 1, true) then
@@ -317,15 +323,15 @@ local function Classify(entry)
 		entry.bucket = "elixir"
 	elseif sub == "Item Enhancement" or TextHas(name, "sharpening") or TextHas(name, "weightstone") or TextHas(name, "weapon oil") or TextHas(name, "mana oil") then
 		entry.bucket = "enhance"
-	elseif sub == "Potion" and (TextHas(name, "mana") or (TextHas(tip, "mana") and not TextHas(tip, "health"))) or TextHas(name, "mana potion") then
+	elseif sub == "Potion" and (TextHas(name, "mana") or (TextHas(Tip(), "mana") and not TextHas(Tip(), "health"))) or TextHas(name, "mana potion") then
 		entry.bucket = "mana"
-	elseif sub == "Food & Drink" or sub == "Food" or sub == "Meal" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(tip, "eating") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
-		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(tip, "mana") and not TextHas(tip, "health") then
+	elseif sub == "Food & Drink" or sub == "Food" or sub == "Meal" or typ == "Consumable" and (TextHas(Tip(), "food") or TextHas(Tip(), "eating") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
+		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(Tip(), "mana") and not TextHas(Tip(), "health") then
 			entry.bucket = "drink"
 		else
-			entry.bucket, entry.foodLabel = FoodBucket(tip, name)
+			entry.bucket, entry.foodLabel = FoodBucket(Tip(), name)
 		end
-	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
+	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(Tip(), "Restores") and TextHas(Tip(), "health")) then
 		entry.bucket = "healing"
 	elseif sub == "Potion" then
 		entry.bucket = "potion"
@@ -537,6 +543,9 @@ AssignQuests = function()
 	for s = 1, #scan do
 		local entry = scan[s]
 		local startID = StartQuestId(entry.itemID)
+		if not entry.tip and (entry.bucket == "quest" or entry.bucket == "other" or entry.bucket == "consumable") then
+			entry.tip = TipText(entry.link, entry.itemID)
+		end
 		local begins = TextHas(entry.tip, "begins a quest") or TextHas(entry.tip, "starts a quest")
 		if startID or begins then
 			if startID and QuestDone(startID) and not inLog[startID] then
@@ -948,7 +957,6 @@ end
 local function RefreshBags()
 	if Baganator and Baganator.API then
 		if Baganator.API.RequestLayoutUpdate then pcall(Baganator.API.RequestLayoutUpdate) end
-		if Baganator.API.RequestItemButtonsRefresh then pcall(Baganator.API.RequestItemButtonsRefresh) end
 	end
 end
 

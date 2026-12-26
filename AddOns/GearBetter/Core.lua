@@ -18,6 +18,7 @@ local MoneyText
 local PickMark
 local NoteBagStep
 local BackpackShown
+local FindBagFrame
 local MarkText
 
 local SLOT_OF = {
@@ -778,22 +779,14 @@ function GearBetterMarkBags()
 		return found and buttons > 0
 	end
 
-	local function shownBagFrame()
-		local cached = GearBetterBagFrame
-		if frameShown(cached) then return cached end
-		GearBetterBagFrame = nil
-		for name, frame in pairs(_G) do
-			if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) and frameShown(frame) then
-				GearBetterBagFrame = frame
-				return frame
-			end
-		end
-	end
-
-	local bagFrame = shownBagFrame()
+	local bagFrame = FindBagFrame and FindBagFrame() or nil
 	local layouts = 0
 	if bagFrame then
 		layouts = markLayouts(bagFrame.LiveLayouts)
+		if buttons == 0 then layouts = math.max(layouts, markLayouts(bagFrame.activeLayouts)) end
+		if buttons == 0 and bagFrame.Container then
+			layouts = math.max(layouts, markLayouts(bagFrame.Container.Layouts))
+		end
 		if bagFrame.Container and bagFrame.Container.BagLive then
 			markList(bagFrame.Container.BagLive.buttons)
 		end
@@ -805,7 +798,6 @@ function GearBetterMarkBags()
 			end
 		end
 		if buttons == 0 then markPool(bagFrame.liveItemButtonPool) end
-		if buttons == 0 then walk(bagFrame, 0) end
 	end
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
@@ -934,16 +926,64 @@ local function MarkOpenBags()
 	end
 end
 
+local function BagFrameNames()
+	local names = GearBetterBagFrameNames
+	if names and #names > 0 then return names end
+	names = {}
+	for name, frame in pairs(_G) do
+		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
+			names[#names + 1] = name
+		end
+	end
+	GearBetterBagFrameNames = names
+	return names
+end
+
+local function FrameVisible(frame)
+	if not frame then return false end
+	local fn = frame.IsVisible or frame.IsShown
+	if not fn then return false end
+	local ok, vis = pcall(fn, frame)
+	if not ok or IsSecret(vis) then return false end
+	return vis and true or false
+end
+
+local function FrameScore(frame)
+	if not FrameVisible(frame) then return 0 end
+	local score = 1
+	if type(frame.LiveLayouts) == "table" and #frame.LiveLayouts > 0 then score = score + 4 end
+	if type(frame.activeLayouts) == "table" and #frame.activeLayouts > 0 then score = score + 2 end
+	local bagLive = frame.Container and frame.Container.BagLive
+	if bagLive and type(bagLive.buttons) == "table" and #bagLive.buttons > 0 then score = score + 3 end
+	return score
+end
+
+FindBagFrame = function()
+	local best, bestScore = nil, 0
+	local cached = GearBetterBagFrame
+	local cachedScore = FrameScore(cached)
+	if cachedScore >= 5 then return cached end
+	local names = BagFrameNames()
+	for i = 1, #names do
+		local frame = _G[names[i]]
+		local score = FrameScore(frame)
+		if score > bestScore then
+			best, bestScore = frame, score
+		end
+	end
+	if best then GearBetterBagFrame = best end
+	return best
+end
+
 function WatchBagFrames()
 	local function hook(frame)
 		if not frame or not frame.HookScript or frame.gearBetterBagHook then return end
 		frame.gearBetterBagHook = true
 		pcall(frame.HookScript, frame, "OnShow", MarkOpenBags)
 	end
-	for name, frame in pairs(_G) do
-		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
-			hook(frame)
-		end
+	local names = BagFrameNames()
+	for i = 1, #names do
+		hook(_G[names[i]])
 	end
 	for i = 1, 13 do
 		hook(_G["ContainerFrame" .. i])
@@ -951,31 +991,7 @@ function WatchBagFrames()
 end
 
 BackpackShown = function()
-	local cached = GearBetterBagFrame
-	if cached and cached.IsShown then
-		local ok, shown = pcall(cached.IsShown, cached)
-		if ok and shown and not IsSecret(shown) then return true end
-	end
-	local names = GearBetterBagFrameNames
-	if not names then
-		names = {}
-		for name, frame in pairs(_G) do
-			if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
-				names[#names + 1] = name
-			end
-		end
-		GearBetterBagFrameNames = names
-	end
-	for i = 1, #names do
-		local frame = _G[names[i]]
-		if frame and frame.IsShown then
-			local ok, shown = pcall(frame.IsShown, frame)
-			if ok and shown and not IsSecret(shown) then
-				GearBetterBagFrame = frame
-				return true
-			end
-		end
-	end
+	if FindBagFrame() then return true end
 	for i = 1, 13 do
 		local frame = _G["ContainerFrame" .. i]
 		if frame and frame.IsShown and frame:IsShown() then return true end
@@ -2164,7 +2180,6 @@ events:SetScript("OnEvent", function(_, event, arg1, ...)
 			end
 			GearBetterLogRefresh = true
 		end
-		WatchBagFrames()
 		QueueRefresh()
 		return
 	end
