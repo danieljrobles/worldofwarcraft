@@ -106,27 +106,53 @@ local function ShortTitle(name)
 	return table.concat(words, " ")
 end
 
-local function TipText(link)
-	if not link then return "" end
-	if tipCache[link] then return tipCache[link] end
-	if not scanTip then
-		scanTip = CreateFrame("GameTooltip", "BagOrganizerScanTip", nil, "GameTooltipTemplate")
-	end
-	scanTip:SetOwner(UIParent, "ANCHOR_NONE")
-	local ok = pcall(scanTip.SetHyperlink, scanTip, link)
-	if not ok then
-		scanTip:Hide()
-		return ""
-	end
+local function TipText(link, itemID)
+	local cacheKey = link or (itemID and tostring(itemID)) or ""
+	if cacheKey == "" then return "" end
+	if tipCache[cacheKey] then return tipCache[cacheKey] end
 	local bits = {}
-	for i = 1, scanTip:NumLines() do
-		local line = _G["BagOrganizerScanTipTextLeft" .. i]
-		local text = line and Plain(line:GetText())
-		if type(text) == "string" then bits[#bits + 1] = text end
+	local function add(text)
+		text = Plain(text)
+		if type(text) == "string" and text ~= "" then bits[#bits + 1] = text end
 	end
-	scanTip:Hide()
+	if C_TooltipInfo then
+		local data
+		if link and C_TooltipInfo.GetHyperlink then
+			local ok, info = pcall(C_TooltipInfo.GetHyperlink, link)
+			if ok and type(info) == "table" and not IsSecret(info) then data = info end
+		end
+		if not data and itemID and C_TooltipInfo.GetItemByID then
+			local ok, info = pcall(C_TooltipInfo.GetItemByID, itemID)
+			if ok and type(info) == "table" and not IsSecret(info) then data = info end
+		end
+		if data and type(data.lines) == "table" and not IsSecret(data.lines) then
+			for i = 1, #data.lines do
+				local line = data.lines[i]
+				if type(line) == "table" and not IsSecret(line) then
+					add(line.leftText)
+					add(line.rightText)
+				end
+			end
+		end
+	end
+	if #bits == 0 and link then
+		if not scanTip then
+			scanTip = CreateFrame("GameTooltip", "BagOrganizerScanTip", nil, "GameTooltipTemplate")
+		end
+		scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+		local ok = pcall(scanTip.SetHyperlink, scanTip, link)
+		if ok then
+			for i = 1, scanTip:NumLines() do
+				local left = _G["BagOrganizerScanTipTextLeft" .. i]
+				local right = _G["BagOrganizerScanTipTextRight" .. i]
+				add(left and left:GetText())
+				add(right and right:GetText())
+			end
+		end
+		scanTip:Hide()
+	end
 	local text = table.concat(bits, "\n")
-	if text ~= "" then tipCache[link] = text end
+	if text ~= "" then tipCache[cacheKey] = text end
 	return text
 end
 
@@ -188,11 +214,9 @@ local FOOD_STATS = {
 	{ bit = "strength", name = "Str" },
 }
 
--- A food with no stat buff stays in Food. Two stats share one category.
-local function FoodBucket(tip)
-	local text = type(tip) == "string" and tip:lower() or ""
-	local buff = text:find("well fed", 1, true) or text:find("increase", 1, true) or text:find("gain ", 1, true)
-	if not buff then return "food", "Food" end
+-- Food with a stat buff gets its own category. Food that only restores health stays in Food.
+local function FoodBucket(tip, name)
+	local text = ((type(name) == "string" and name or "") .. "\n" .. (type(tip) == "string" and tip or "")):lower()
 	local keys, names = {}, {}
 	for i = 1, #FOOD_STATS do
 		if text:find(FOOD_STATS[i].bit, 1, true) then
@@ -201,7 +225,7 @@ local function FoodBucket(tip)
 		end
 	end
 	if #keys == 0 then return "food", "Food" end
-	return "food:" .. table.concat(keys, "+"), table.concat(names, ", ")
+	return "food:" .. table.concat(keys, "+"), table.concat(names, ", ") .. " food"
 end
 
 local function Classify(entry)
@@ -215,7 +239,7 @@ local function Classify(entry)
 	local name = info.name or ""
 	local typ = info.itemType or ""
 	local sub = info.subType or ""
-	local tip = TipText(entry.link)
+	local tip = TipText(entry.link, entry.itemID)
 	entry.tip = tip
 	local quality = entry.quality or info.quality
 	if entry.itemID == 6948 or TextHas(name, "hearthstone") then
@@ -298,11 +322,11 @@ local function Classify(entry)
 		entry.bucket = "enhance"
 	elseif sub == "Potion" and (TextHas(name, "mana") or (TextHas(tip, "mana") and not TextHas(tip, "health"))) or TextHas(name, "mana potion") then
 		entry.bucket = "mana"
-	elseif sub == "Food & Drink" or sub == "Food" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
+	elseif sub == "Food & Drink" or sub == "Food" or sub == "Meal" or typ == "Consumable" and (TextHas(tip, "food") or TextHas(tip, "eating") or TextHas(name, "bread") or TextHas(name, "drink") or TextHas(name, "water")) then
 		if TextHas(name, "drink") or TextHas(name, "water") or TextHas(name, "juice") or TextHas(tip, "mana") and not TextHas(tip, "health") then
 			entry.bucket = "drink"
 		else
-			entry.bucket, entry.foodLabel = FoodBucket(tip)
+			entry.bucket, entry.foodLabel = FoodBucket(tip, name)
 		end
 	elseif TextHas(name, "healing") or TextHas(name, "healthstone") or (TextHas(tip, "Restores") and TextHas(tip, "health")) then
 		entry.bucket = "healing"
