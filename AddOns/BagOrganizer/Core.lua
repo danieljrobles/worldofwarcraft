@@ -384,20 +384,98 @@ end
 local AssignQuests
 local AssignProfessions
 
+local function BankIndexes()
+	local ids = {}
+	if Enum and Enum.BagIndex then
+		for i = 1, 12 do
+			local id = Enum.BagIndex["CharacterBankTab_" .. i]
+			if type(id) == "number" then ids[#ids + 1] = id end
+		end
+	end
+	if #ids == 0 then
+		ids[1] = BANK_CONTAINER or -1
+		local bags = NUM_BANKBAGSLOTS or 7
+		for i = 1, bags do
+			ids[#ids + 1] = (NUM_BAG_SLOTS or 4) + i
+		end
+	end
+	return ids
+end
+
+local function ScanIndex(bag)
+	local slots = 0
+	if C_Container and C_Container.GetContainerNumSlots then
+		local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+		if ok and type(n) == "number" then slots = n end
+	end
+	local found = 0
+	for slot = 1, slots do
+		local entry = SlotInfo(bag, slot)
+		if entry then
+			scan[#scan + 1] = Classify(entry)
+			found = found + 1
+		end
+	end
+	return slots, found
+end
+
+local function AddCachedSlots(slots)
+	if type(slots) ~= "table" then return 0 end
+	local found = 0
+	for i = 1, #slots do
+		local slot = slots[i]
+		if type(slot) == "table" then
+			local itemID = Plain(slot.itemID)
+			local link = Plain(slot.itemLink) or Plain(slot.hyperlink)
+			if itemID or link then
+				scan[#scan + 1] = Classify({
+					itemID = itemID,
+					link = link,
+					count = Plain(slot.itemCount) or Plain(slot.stackCount) or 1,
+					quality = Plain(slot.quality),
+				})
+				found = found + 1
+			end
+		end
+	end
+	return found
+end
+
+local function ScanCachedBank()
+	if not Syndicator or not Syndicator.API or not Syndicator.API.GetCurrentCharacter or not Syndicator.API.GetCharacter then return 0 end
+	local okName, name = pcall(Syndicator.API.GetCurrentCharacter)
+	if not okName or type(name) ~= "string" then return 0 end
+	local okData, data = pcall(Syndicator.API.GetCharacter, name)
+	if not okData or type(data) ~= "table" then return 0 end
+	local found = 0
+	if type(data.bankTabs) == "table" then
+		for i = 1, #data.bankTabs do
+			local tab = data.bankTabs[i]
+			if type(tab) == "table" then found = found + AddCachedSlots(tab.slots) end
+		end
+	end
+	if found == 0 and type(data.bank) == "table" then
+		for i = 1, #data.bank do
+			found = found + AddCachedSlots(data.bank[i])
+		end
+	end
+	return found
+end
+
 local function ScanBags()
 	scan = {}
 	local last = NUM_BAG_SLOTS or 4
 	for bag = 0, last do
-		local slots = 0
-		if C_Container and C_Container.GetContainerNumSlots then
-			local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
-			if ok and type(n) == "number" then slots = n end
-		end
-		for slot = 1, slots do
-			local entry = SlotInfo(bag, slot)
-			if entry then scan[#scan + 1] = Classify(entry) end
-		end
+		ScanIndex(bag)
 	end
+	local bankSlots, bankItems = 0, 0
+	local banks = BankIndexes()
+	for i = 1, #banks do
+		local slots, found = ScanIndex(banks[i])
+		bankSlots = bankSlots + slots
+		bankItems = bankItems + found
+	end
+	if bankItems == 0 then ScanCachedBank() end
 	AssignQuests()
 	AssignProfessions()
 	return scan
@@ -1009,6 +1087,19 @@ local function Apply()
 	Place("key", "bo_key", "Key")
 	Place("junk", "bo_junk", "Junk")
 	Place("other", "bo_other", "Other")
+	local fallback = {
+		"default_quest",
+		"default_armor",
+		"default_weapon",
+		"default_tradegoods",
+		"default_consumable",
+		"default_container",
+		"default_junk",
+		"default_other",
+	}
+	for i = 1, #fallback do
+		order[#order + 1] = fallback[i]
+	end
 	order[#order + 1] = "default_special_empty"
 
 	for s = 1, #plan.sections do
@@ -1076,6 +1167,21 @@ local function BagKey()
 			local entry = SlotInfo(bag, slot)
 			if entry then
 				bits[#bits + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(entry.itemID or 0) .. ":" .. tostring(entry.count or 1)
+			end
+		end
+	end
+	local banks = BankIndexes()
+	for i = 1, #banks do
+		local bag = banks[i]
+		local slots = 0
+		if C_Container and C_Container.GetContainerNumSlots then
+			local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+			if ok and type(n) == "number" then slots = n end
+		end
+		for slot = 1, slots do
+			local entry = SlotInfo(bag, slot)
+			if entry then
+				bits[#bits + 1] = "b" .. tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(entry.itemID or 0)
 			end
 		end
 	end
@@ -1253,6 +1359,9 @@ pcall(events.RegisterEvent, events, "SKILL_LINES_CHANGED")
 pcall(events.RegisterEvent, events, "QUEST_ACCEPTED")
 pcall(events.RegisterEvent, events, "QUEST_REMOVED")
 pcall(events.RegisterEvent, events, "QUEST_TURNED_IN")
+pcall(events.RegisterEvent, events, "BANKFRAME_OPENED")
+pcall(events.RegisterEvent, events, "PLAYERBANKSLOTS_CHANGED")
+pcall(events.RegisterEvent, events, "BANKBAGSLOT_CHANGED")
 events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "ADDON_LOADED" and arg1 == ADDON then
 		EnsureDB()
@@ -1268,7 +1377,10 @@ events:SetScript("OnEvent", function(_, event, arg1)
 	if event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "QUEST_LOG_UPDATE" then
 		lastBagKey = nil
 	end
-	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" then
+	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" or event == "BANKBAGSLOT_CHANGED" then
+		if event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" or event == "BANKBAGSLOT_CHANGED" then
+			lastBagKey = nil
+		end
 		QueueApply()
 	end
 end)
