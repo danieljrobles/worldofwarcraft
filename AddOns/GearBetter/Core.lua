@@ -696,8 +696,17 @@ function GearBetterMarkBags()
 		end)
 	end
 
+	local function buttonVisible(button)
+		if not button or not button.IsShown then return false end
+		local ok, shown = pcall(button.IsShown, button)
+		if not ok then return false end
+		-- Forever can hide the shown flag. A listed bag button still gets marked.
+		if IsSecret(shown) then return true end
+		return shown and true or false
+	end
+
 	local function consider(button)
-		if not button or seen[button] or not isBagButton(button) or not frameShown(button) then return end
+		if not button or seen[button] or not isBagButton(button) or not buttonVisible(button) then return end
 		seen[button] = true
 		hookButton(button)
 		local bag, slot = bagSlot(button)
@@ -706,6 +715,24 @@ function GearBetterMarkBags()
 		if MarkBagButton(button, buttonLink(button, bag, slot), itemId) then
 			marked = marked + 1
 		end
+	end
+
+	local function markList(list)
+		if type(list) ~= "table" then return end
+		for i = 1, #list do consider(list[i]) end
+	end
+
+	local function markLayouts(layouts)
+		if type(layouts) ~= "table" then return 0 end
+		local count = 0
+		for i = 1, #layouts do
+			local layout = layouts[i]
+			if layout then
+				count = count + 1
+				markList(layout.buttons)
+			end
+		end
+		return count
 	end
 
 	local function walk(frame, depth)
@@ -764,8 +791,20 @@ function GearBetterMarkBags()
 	end
 
 	local bagFrame = shownBagFrame()
+	local layouts = 0
 	if bagFrame then
-		markPool(bagFrame.liveItemButtonPool)
+		layouts = markLayouts(bagFrame.LiveLayouts)
+		if bagFrame.Container and bagFrame.Container.BagLive then
+			markList(bagFrame.Container.BagLive.buttons)
+		end
+		if type(bagFrame.CollapsingBags) == "table" then
+			for _, section in pairs(bagFrame.CollapsingBags) do
+				if type(section) == "table" and section.live then
+					markList(section.live.buttons)
+				end
+			end
+		end
+		if buttons == 0 then markPool(bagFrame.liveItemButtonPool) end
 		if buttons == 0 then walk(bagFrame, 0) end
 	end
 	for i = 1, 13 do
@@ -785,7 +824,7 @@ function GearBetterMarkBags()
 			end
 		end
 	end
-	GearBetterMarkInfo = { buttons = buttons, marked = marked, frame = bagFrame and true or false }
+	GearBetterMarkInfo = { buttons = buttons, marked = marked, frame = bagFrame and true or false, layouts = layouts }
 end
 
 local function RegisterBaganatorUpgrade()
@@ -847,6 +886,7 @@ MarkText = function()
 	local text = string.format("buttons %d  marked %d", info.buttons or 0, info.marked or 0)
 	if (info.buttons or 0) == 0 then
 		text = text .. (info.frame and "  frame yes" or "  frame no")
+		text = text .. "  layouts " .. tostring(info.layouts or 0)
 	end
 	return text
 end
