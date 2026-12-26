@@ -59,6 +59,11 @@ local function TextHas(text, bit)
 	return type(text) == "string" and text:lower():find(bit, 1, true) ~= nil
 end
 
+local function WordHas(text, word)
+	if type(text) ~= "string" or type(word) ~= "string" then return false end
+	return text:lower():find("%f[%a]" .. word:lower() .. "%f[%A]") ~= nil
+end
+
 local SHORT_PHRASE = {
 	["first aid"] = "FA",
 	["trade goods"] = "Trade",
@@ -330,7 +335,7 @@ local function Classify(entry)
 		entry.bucket = "herb"
 	elseif sub == "Metal & Stone" and TextHas(name, "bar") then
 		entry.bucket = "bar"
-	elseif sub == "Metal & Stone" or TextHas(name, "ore") or TextHas(name, "rough stone") or TextHas(name, "coarse stone") or TextHas(name, "heavy stone") or TextHas(name, "solid stone") or TextHas(name, "dense stone") then
+	elseif sub == "Metal & Stone" or WordHas(name, "ore") or TextHas(name, "rough stone") or TextHas(name, "coarse stone") or TextHas(name, "heavy stone") or TextHas(name, "solid stone") or TextHas(name, "dense stone") then
 		entry.bucket = "ore"
 	elseif sub == "Cloth" and typ == "Trade Goods" then
 		entry.bucket = "cloth"
