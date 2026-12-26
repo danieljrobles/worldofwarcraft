@@ -272,9 +272,6 @@ local function BuildStrip()
 	strip = CreateFrame("Frame", "BurroXpBarStrip", UIParent)
 	strip:SetFrameStrata("HIGH")
 	strip:EnableMouse(false)
-	strip.track = strip:CreateTexture(nil, "BACKGROUND")
-	strip.track:SetAllPoints()
-	strip.track:SetColorTexture(0.01, 0.01, 0.02, 0.55)
 	strip.plate = strip:CreateTexture(nil, "BORDER")
 	strip.plate:SetPoint("CENTER")
 	strip.plate:SetHeight(18)
@@ -386,7 +383,7 @@ local function MakeTall(bar)
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
 			if bar.StatusBar.SetStatusBarColor then
-				bar.StatusBar:SetStatusBarColor(0.38, 0.16, 0.62, 1)
+				bar.StatusBar:SetStatusBarColor(0.98, 0.74, 0.12, 1)
 			end
 		end
 		if container and container.dividers then
