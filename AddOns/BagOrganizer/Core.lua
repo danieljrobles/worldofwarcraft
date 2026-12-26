@@ -200,12 +200,6 @@ local function SlotInfo(bag, slot)
 	}
 end
 
-local function IsUpgrade(link)
-	if type(GearBetterIsUpgrade) ~= "function" or type(link) ~= "string" then return false end
-	local ok, better = pcall(GearBetterIsUpgrade, link)
-	return ok and better == true
-end
-
 local FOOD_STATS = {
 	{ bit = "agility", name = "Agi" },
 	{ bit = "intellect", name = "Int" },
@@ -244,8 +238,6 @@ local function Classify(entry)
 	local quality = entry.quality or info.quality
 	if entry.itemID == 6948 or TextHas(name, "hearthstone") then
 		entry.bucket = "hearth"
-	elseif IsUpgrade(entry.link) then
-		entry.bucket = "upgrade"
 	elseif typ == "Quest" or TextHas(tip, "Quest Item") then
 		entry.bucket = "quest"
 	elseif TextHas(name, "mining pick") then
@@ -676,7 +668,6 @@ AssignProfessions = function()
 end
 
 local CATEGORY = {
-	upgrade = { key = "bo_upgrade", name = "Upgrades", search = "", priority = 6, section = "Use" },
 	healing = { key = "bo_healing", name = "Healing", search = "healing potion|healthstone", priority = 4, section = "Use" },
 	mana = { key = "bo_mana", name = "Mana", search = "mana potion", priority = 4, section = "Use" },
 	potion = { key = "bo_potion", name = "Potions", search = "", priority = 3, section = "Use" },
