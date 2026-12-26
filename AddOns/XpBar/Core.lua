@@ -6,8 +6,8 @@ XpBarDB = XpBarDB or {}
 local db
 local strip
 local tipOwner
-local TALL = 54
-local INSET = 42
+local TALL = 28
+local INSET = 28
 local lastXP, lastMax, lastLevel
 local lastGain = 0
 local sessionXP = 0
@@ -272,26 +272,22 @@ local function BuildStrip()
 	strip = CreateFrame("Frame", "BurroXpBarStrip", UIParent)
 	strip:SetFrameStrata("HIGH")
 	strip:EnableMouse(false)
-	strip.plate = strip:CreateTexture(nil, "BACKGROUND")
-	strip.plate:SetPoint("TOPLEFT")
-	strip.plate:SetPoint("TOPRIGHT")
-	strip.plate:SetHeight(36)
-	strip.plate:SetColorTexture(0.05, 0.04, 0.07, 0.94)
-	strip.edge = strip:CreateTexture(nil, "BORDER")
-	strip.edge:SetPoint("TOPLEFT", strip.plate, "BOTTOMLEFT")
-	strip.edge:SetPoint("TOPRIGHT", strip.plate, "BOTTOMRIGHT")
-	strip.edge:SetHeight(1)
-	strip.edge:SetColorTexture(0.78, 0.60, 0.24, 0.95)
-	strip.level = MakeText(strip, 18)
-	strip.xp = MakeText(strip, 16)
-	strip.pct = MakeText(strip, 18)
-	strip.remain = MakeText(strip, 15)
-	strip.rested = MakeText(strip, 15)
-	strip.last = MakeText(strip, 15)
-	strip.rate = MakeText(strip, 15)
-	strip.ttl = MakeText(strip, 15)
-	strip.quest = MakeText(strip, 15)
-	strip.fillPct = MakeText(strip, 13)
+	strip.track = strip:CreateTexture(nil, "BACKGROUND")
+	strip.track:SetAllPoints()
+	strip.track:SetColorTexture(0.01, 0.01, 0.02, 0.55)
+	strip.plate = strip:CreateTexture(nil, "BORDER")
+	strip.plate:SetPoint("CENTER")
+	strip.plate:SetHeight(18)
+	strip.plate:SetColorTexture(0.02, 0.02, 0.03, 0.92)
+	strip.level = MakeText(strip, 12)
+	strip.xp = MakeText(strip, 12)
+	strip.pct = MakeText(strip, 12)
+	strip.remain = MakeText(strip, 12)
+	strip.rested = MakeText(strip, 12)
+	strip.last = MakeText(strip, 12)
+	strip.rate = MakeText(strip, 12)
+	strip.ttl = MakeText(strip, 12)
+	strip.quest = MakeText(strip, 12)
 	strip:Hide()
 	return strip
 end
@@ -318,7 +314,7 @@ local function PlaceGroup(list, side, y)
 		end
 	end
 	if #shown == 0 then return end
-	local gap = 22
+	local gap = 14
 	width = width + gap * (#shown - 1)
 	local cursor = 0
 	for i = 1, #shown do
@@ -336,20 +332,24 @@ local function PlaceGroup(list, side, y)
 end
 
 local function PaintStrip(s)
-	ShowStat(strip.level, Paint("ffd36a", "Lv " .. tostring(s.level)))
-	ShowStat(strip.xp, Paint("ffffff", Comma(s.xp)) .. Paint("b7b1c4", " / ") .. Paint("ffffff", Comma(s.max)))
-	ShowStat(strip.pct, Paint("7af0ff", string.format("%.1f%%", s.pct)))
-	ShowStat(strip.remain, Paint("c8c4d4", "left ") .. Paint("ffffff", Comma(s.remain)))
-	ShowStat(strip.rested, s.rested > 0 and (Paint("c8c4d4", "rested ") .. Paint("9ec0ff", Comma(s.rested))) or nil)
-	ShowStat(strip.last, s.last > 0 and Paint("62ff86", "+" .. Comma(s.last)) or nil)
-	ShowStat(strip.rate, s.rate > 0 and (Paint("c8c4d4", "xp/h ") .. Paint("ffd36a", RateText(s.rate))) or nil)
-	ShowStat(strip.ttl, s.ttl and (Paint("c8c4d4", "to level ") .. Paint("ffffff", Clock(s.ttl))) or nil)
-	ShowStat(strip.quest, s.quest and s.quest > 0 and (Paint("c8c4d4", "quests ") .. Paint("ffe27a", Comma(s.quest))) or nil)
-	ShowStat(strip.fillPct, Paint("ffffff", string.format("%.1f%%", s.pct)))
-	PlaceGroup({ strip.level, strip.xp, strip.pct, strip.remain }, "LEFT", 12)
-	PlaceGroup({ strip.rested, strip.last, strip.rate, strip.ttl, strip.quest }, "RIGHT", -1)
-	strip.fillPct:ClearAllPoints()
-	strip.fillPct:SetPoint("BOTTOM", strip, "BOTTOM", 0, 2)
+	ShowStat(strip.level, Paint("ffcc33", "Lv " .. tostring(s.level)))
+	ShowStat(strip.xp, Paint("ffffff", Comma(s.xp)) .. Paint("8d8d98", " / ") .. Paint("ffffff", Comma(s.max)))
+	ShowStat(strip.pct, Paint("3df0ff", string.format("%.1f%%", s.pct)))
+	ShowStat(strip.remain, Paint("d7d7de", "left ") .. Paint("ffffff", Comma(s.remain)))
+	ShowStat(strip.rested, s.rested > 0 and (Paint("d7d7de", "rested ") .. Paint("6eb6ff", Comma(s.rested))) or nil)
+	ShowStat(strip.last, s.last > 0 and Paint("3dff6a", "+" .. Comma(s.last)) or nil)
+	ShowStat(strip.rate, s.rate > 0 and (Paint("d7d7de", "xp/h ") .. Paint("ffcc33", RateText(s.rate))) or nil)
+	ShowStat(strip.ttl, s.ttl and (Paint("d7d7de", "to level ") .. Paint("ffffff", Clock(s.ttl))) or nil)
+	ShowStat(strip.quest, s.quest and s.quest > 0 and (Paint("d7d7de", "quests ") .. Paint("ffd24a", Comma(s.quest))) or nil)
+	PlaceGroup({ strip.level, strip.xp, strip.pct, strip.remain, strip.rested, strip.last, strip.rate, strip.ttl, strip.quest }, "CENTER", 0)
+	local width = 16
+	local texts = { strip.level, strip.xp, strip.pct, strip.remain, strip.rested, strip.last, strip.rate, strip.ttl, strip.quest }
+	for i = 1, #texts do
+		if texts[i]:IsShown() then
+			width = width + (texts[i]:GetStringWidth() or 0) + 14
+		end
+	end
+	strip.plate:SetWidth(width)
 end
 
 local function HideDefaultText(bar)
@@ -386,7 +386,7 @@ local function MakeTall(bar)
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
 			if bar.StatusBar.SetStatusBarColor then
-				bar.StatusBar:SetStatusBarColor(0.55, 0.28, 0.78, 1)
+				bar.StatusBar:SetStatusBarColor(0.38, 0.16, 0.62, 1)
 			end
 		end
 		if container and container.dividers then
