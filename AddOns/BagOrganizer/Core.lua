@@ -177,12 +177,53 @@ local function Classify(entry)
 		entry.bucket = "upgrade"
 	elseif typ == "Quest" or TextHas(tip, "Quest Item") then
 		entry.bucket = "quest"
+	elseif TextHas(name, "mining pick") then
+		entry.bucket = "tool"
+		entry.profession = "Mining"
+	elseif TextHas(name, "blacksmith hammer") or TextHas(name, "smithing hammer") then
+		entry.bucket = "tool"
+		entry.profession = "Blacksmithing"
+	elseif TextHas(name, "fishing pole") or TextHas(name, "fishing rod") then
+		entry.bucket = "tool"
+		entry.profession = "Fishing"
+	elseif TextHas(name, "skinning knife") then
+		entry.bucket = "tool"
+		entry.profession = "Skinning"
+	elseif TextHas(name, "arclight spanner") or TextHas(name, "gyromatic") then
+		entry.bucket = "tool"
+		entry.profession = "Engineering"
 	elseif typ == "Weapon" then
-		entry.bucket = "weapon"
+		local loc = info.equipLoc or ""
+		if loc == "INVTYPE_2HWEAPON" then
+			entry.bucket = "weapon2h"
+		elseif loc == "INVTYPE_RANGED" or loc == "INVTYPE_RANGEDRIGHT" or loc == "INVTYPE_THROWN" then
+			entry.bucket = "weaponranged"
+		else
+			entry.bucket = "weapon"
+		end
 	elseif info.equipLoc == "INVTYPE_TRINKET" then
 		entry.bucket = "trinket"
 	elseif typ == "Armor" then
-		entry.bucket = "armor"
+		local loc = info.equipLoc or ""
+		local slot = ({
+			INVTYPE_HEAD = "head",
+			INVTYPE_SHOULDER = "shoulder",
+			INVTYPE_CHEST = "chest",
+			INVTYPE_ROBE = "chest",
+			INVTYPE_WRIST = "wrist",
+			INVTYPE_HAND = "hands",
+			INVTYPE_WAIST = "waist",
+			INVTYPE_LEGS = "legs",
+			INVTYPE_FEET = "feet",
+			INVTYPE_CLOAK = "cloak",
+			INVTYPE_SHIELD = "shield",
+			INVTYPE_HOLDABLE = "offhand",
+			INVTYPE_BODY = "shirt",
+			INVTYPE_TABARD = "tabard",
+			INVTYPE_NECK = "neck",
+			INVTYPE_FINGER = "finger",
+		})[loc]
+		entry.bucket = slot and ("armor:" .. slot) or "armor"
 	elseif sub == "Bandage" or TextHas(name, "bandage") then
 		entry.bucket = "bandage"
 	elseif sub == "Scroll" or TextHas(name, "scroll of") then
@@ -212,13 +253,13 @@ local function Classify(entry)
 		entry.bucket = "healing"
 	elseif sub == "Potion" then
 		entry.bucket = "potion"
-	elseif TextHas(name, "tent") or TextHas(name, "campfire") or TextHas(name, "torch") or TextHas(name, "bedroll") then
+	elseif TextHas(name, "tent") or TextHas(name, "campfire") or TextHas(name, "torch") or TextHas(name, "bedroll") or TextHas(name, "flint and tinder") then
 		entry.bucket = "camping"
 	elseif sub == "Herb" then
 		entry.bucket = "herb"
 	elseif sub == "Metal & Stone" and TextHas(name, "bar") then
 		entry.bucket = "bar"
-	elseif sub == "Metal & Stone" or TextHas(name, "ore") then
+	elseif sub == "Metal & Stone" or TextHas(name, "ore") or TextHas(name, "rough stone") or TextHas(name, "coarse stone") or TextHas(name, "heavy stone") or TextHas(name, "solid stone") or TextHas(name, "dense stone") then
 		entry.bucket = "ore"
 	elseif sub == "Cloth" and typ == "Trade Goods" then
 		entry.bucket = "cloth"
@@ -228,12 +269,18 @@ local function Classify(entry)
 		entry.bucket = "enchanting"
 	elseif sub == "Elemental" then
 		entry.bucket = "elemental"
-	elseif sub == "Cooking" or sub == "Meat" then
+	elseif sub == "Cooking" or sub == "Meat" or TextHas(name, "egg") or TextHas(name, "hops") or TextHas(name, "okra") or TextHas(name, "snout") or TextHas(name, "intestines") or TextHas(name, "flask of oil") then
 		entry.bucket = "cooking"
 	elseif TextHas(name, "fish") or sub == "Fish" then
 		entry.bucket = "fish"
 	elseif typ == "Recipe" then
 		entry.bucket = "recipe"
+	elseif sub == "Gem" or info.classID == 3 or TextHas(name, "malachite") or TextHas(name, "pyrite") or TextHas(name, "tigerseye") or TextHas(name, "shadowgem") or TextHas(name, "moss agate") then
+		entry.bucket = "gem"
+	elseif TextHas(name, "copper tube") or TextHas(name, "copper bolt") or TextHas(name, "handful of copper bolts") or TextHas(name, "blasting powder") or TextHas(name, "rough blasting") or sub == "Explosives" or sub == "Devices" or sub == "Parts" then
+		entry.bucket = "parts"
+	elseif TextHas(name, "feather") or TextHas(name, "shiny bauble") or TextHas(name, "nightcrawlers") then
+		entry.bucket = "fishingbait"
 	elseif typ == "Trade Goods" or typ == "Tradeskill" then
 		entry.bucket = "trade"
 	elseif typ == "Container" then
@@ -439,12 +486,37 @@ AssignQuests = function()
 					break
 				end
 			end
+			if not matched and itemName ~= "" then
+				for i = 1, #quests do
+					local title = type(quests[i].title) == "string" and quests[i].title:lower() or ""
+					if title ~= "" and (title:find(itemName, 1, true) or itemName:find(title, 1, true)) then
+						matched = quests[i]
+						break
+					end
+				end
+			end
 			if matched then
 				local bucket, region = ZoneBucket(QuestRegion(matched.id, matched.region))
 				entry.bucket = bucket
 				entry.questRegion = region
 			elseif entry.bucket == "quest" then
-				entry.bucket = "quest"
+				local region = QuestRegion(nil, nil)
+				if entry.itemID and QuestieDB and type(QuestieDB.QueryItemSingle) == "function" then
+					local ok, zone = pcall(QuestieDB.QueryItemSingle, entry.itemID, "zoneOrSort")
+					zone = ok and tonumber(Plain(zone)) or nil
+					if zone and zone > 0 and C_Map and C_Map.GetAreaInfo then
+						local nameOk, zoneName = pcall(C_Map.GetAreaInfo, zone)
+						zoneName = nameOk and Plain(zoneName) or nil
+						if type(zoneName) == "string" and zoneName ~= "" then region = zoneName end
+					end
+				end
+				if region and region ~= "Quest" then
+					local bucket, label = ZoneBucket(region)
+					entry.bucket = bucket
+					entry.questRegion = label
+				else
+					entry.bucket = "quest"
+				end
 			end
 		end
 	end
@@ -460,12 +532,15 @@ local PROF_FOR = {
 	elemental = { "Alchemy", "Enchanting" },
 	cooking = { "Cooking" },
 	fish = { "Cooking", "Fishing" },
+	gem = { "Mining", "Blacksmithing", "Engineering" },
+	parts = { "Engineering", "Blacksmithing" },
+	fishingbait = { "Fishing", "Cooking" },
 }
 
 local PROF_NAME = {
 	Alchemy = true, Blacksmithing = true, Enchanting = true, Engineering = true,
 	Herbalism = true, Leatherworking = true, Mining = true, Tailoring = true,
-	Cooking = true, ["First Aid"] = true, Fishing = true,
+	Cooking = true, ["First Aid"] = true, Fishing = true, Skinning = true,
 }
 
 function KnownProfessions()
@@ -508,7 +583,9 @@ AssignProfessions = function()
 	for i = 1, #scan do
 		local entry = scan[i]
 		local choices = PROF_FOR[entry.bucket or ""]
-		if not choices and entry.bucket == "recipe" and entry.info and PROF_NAME[entry.info.subType] then
+		if entry.bucket == "tool" and entry.profession then
+			choices = { entry.profession }
+		elseif not choices and entry.bucket == "recipe" and entry.info and PROF_NAME[entry.info.subType] then
 			choices = { entry.info.subType }
 		end
 		local prof = PickProfession(choices, known)
@@ -598,8 +675,40 @@ local function BuildPlan()
 		end
 		table.sort(cats, function(a, b) return a.name < b.name end)
 		if sectionName == "Equipment" then
-			if present.weapon then cats[#cats + 1] = { key = "default_weapon", name = "Weapon", builtin = true } end
-			if present.armor then cats[#cats + 1] = { key = "default_armor", name = "Armor", builtin = true } end
+			local gear = {
+				weapon = "One-hand",
+				weapon2h = "Two-hand",
+				weaponranged = "Ranged",
+				armor = "Armor",
+			}
+			local slots = {
+				["armor:head"] = "Head",
+				["armor:shoulder"] = "Shoulder",
+				["armor:chest"] = "Chest",
+				["armor:wrist"] = "Wrist",
+				["armor:hands"] = "Hands",
+				["armor:waist"] = "Waist",
+				["armor:legs"] = "Legs",
+				["armor:feet"] = "Feet",
+				["armor:cloak"] = "Cloak",
+				["armor:shield"] = "Shield",
+				["armor:offhand"] = "Off-hand",
+				["armor:shirt"] = "Shirt",
+				["armor:tabard"] = "Tabard",
+				["armor:neck"] = "Neck",
+				["armor:finger"] = "Ring",
+			}
+			for bucket, label in pairs(gear) do
+				if present[bucket] then
+					cats[#cats + 1] = { key = "bo_" .. bucket, name = label, search = "", priority = 3, bucket = bucket }
+				end
+			end
+			for bucket, label in pairs(slots) do
+				if present[bucket] then
+					cats[#cats + 1] = { key = "bo_" .. bucket:gsub(":", "_"), name = label, search = "", priority = 3, bucket = bucket }
+				end
+			end
+			table.sort(cats, function(a, b) return a.name < b.name end)
 		elseif sectionName == "Crafting" then
 			cats = {}
 			local known = KnownProfessions()
@@ -724,9 +833,7 @@ local function Signature()
 	end
 	for i = 1, #scan do
 		local entry = scan[i]
-		if entry.bucket == "upgrade" or entry.bucket == "healing" or entry.bucket == "mana" or (type(entry.bucket) == "string" and entry.bucket:sub(1, 5) == "quest") then
-			bits[#bits + 1] = tostring(entry.itemID) .. tostring(entry.bucket)
-		end
+		bits[#bits + 1] = tostring(entry.itemID) .. ":" .. tostring(entry.bucket)
 	end
 	table.sort(bits)
 	return table.concat(bits, "|")
@@ -799,7 +906,7 @@ local function Apply()
 				end
 			end
 			local rows = bucket and plan.items[bucket] or {}
-			if mods[cat.key] and (cat.search == "" or bucket == "healing" or bucket == "mana" or bucket == "potion" or bucket == "bandage" or bucket == "scroll" or bucket == "scrolldef" or bucket == "scrollstat" or bucket == "scrolldmg" or bucket == "elixir" or bucket == "enhance" or bucket == "food" or bucket == "drink" or bucket == "upgrade" or (type(bucket) == "string" and (bucket:sub(1, 5) == "quest" or bucket:sub(1, 5) == "prof:"))) then
+			if mods[cat.key] then
 				for i = 1, #rows do
 					if rows[i].itemID then
 						mods[cat.key].addedItems["i:" .. tostring(rows[i].itemID)] = true
