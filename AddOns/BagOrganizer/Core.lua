@@ -388,7 +388,7 @@ local function Classify(entry)
 		entry.bucket = "projectile"
 	elseif typ == "Key" then
 		entry.bucket = "key"
-	elseif quality == 0 or entry.hasNoValue then
+	elseif quality == 0 then
 		entry.bucket = "junk"
 	elseif typ == "Consumable" then
 		entry.bucket = "consumable"
@@ -644,8 +644,11 @@ AssignQuests = function()
 	for s = 1, #scan do
 		local entry = scan[s]
 		local startID = StartQuestId(entry.itemID)
-		if not entry.tip and (entry.bucket == "quest" or entry.bucket == "other" or entry.bucket == "consumable") then
+		if not entry.tip and (entry.bucket == "quest" or entry.bucket == "junk" or entry.bucket == "trade" or entry.bucket == "other" or entry.bucket == "consumable" or entry.bucket == "key") then
 			entry.tip = TipText(entry.link, entry.itemID)
+		end
+		if TextHas(entry.tip, "Quest Item") and entry.bucket ~= "quest" and entry.bucket ~= "queststart" and entry.bucket ~= "questdone" then
+			entry.bucket = "quest"
 		end
 		local begins = TextHas(entry.tip, "begins a quest") or TextHas(entry.tip, "starts a quest")
 		if startID or begins then
@@ -704,6 +707,14 @@ AssignQuests = function()
 				else
 					entry.bucket = "quest"
 				end
+			end
+		end
+		if entry.bucket ~= "queststart" and entry.bucket ~= "questdone" and not entry.questActive then
+			if not entry.tip then entry.tip = TipText(entry.link, entry.itemID) end
+			local tip = entry.tip or ""
+			local name = entry.name or ""
+			if TextHas(tip, "reputation") or TextHas(name, "scourgestone") or TextHas(tip, "Argent Dawn") or TextHas(tip, "Timbermaw") or TextHas(tip, "Cenarion") or TextHas(tip, "Thorium Brotherhood") or TextHas(tip, "Hydraxian") or TextHas(tip, "Zandalar") then
+				entry.bucket = "reputation"
 			end
 		end
 	end
@@ -799,10 +810,11 @@ local CATEGORY = {
 	queststart = { key = "bo_quest_start", name = "Starts a quest", search = "", priority = 7, section = "Quests" },
 	quest = { key = "bo_quest", name = "Quest", search = "#quest", priority = 4, section = "Quests" },
 	questdone = { key = "bo_quest_done", name = "Done", search = "", priority = 5, section = "Quests" },
+	reputation = { key = "bo_reputation", name = "Reputation", search = "", priority = 6, section = "Reputation" },
 	trinket = { key = "bo_trinket", name = "Trinkets", search = "trinket", priority = 3, section = "Equipment" },
 }
 
-local SECTION_ORDER = { "Space", "Use", "Quests", "Equipment", "Crafting" }
+local SECTION_ORDER = { "Quests", "Reputation", "Use", "Equipment", "Crafting", "Space" }
 
 local DEFAULT_IN = {
 	hearth = "default_hearthstone",
@@ -1041,27 +1053,21 @@ AssignSpace = function()
 			local bound = Bound(entry)
 			local minLevel = info.minLevel or 0
 			local gear = info.itemType == "Armor" or info.itemType == "Weapon"
-			local needsTip = gear or bucket == "food" or (type(bucket) == "string" and (bucket:sub(1, 5) == "food:" or bucket:sub(1, 7) == "scroll:"))
+			local needsTip = gear or bucket == "food" or bucket == "junk" or bucket == "other" or bucket == "trade" or bucket == "key" or (type(bucket) == "string" and (bucket:sub(1, 5) == "food:" or bucket:sub(1, 7) == "scroll:" or bucket:sub(1, 5) == "quest" or bucket:sub(1, 10) == "questzone:"))
 			if needsTip and not entry.tip then entry.tip = TipText(entry.link, entry.itemID) end
-			local questish = bucket == "quest" or bucket == "queststart" or bucket == "questdone" or (type(bucket) == "string" and bucket:sub(1, 10) == "questzone:")
+			local questish = bucket == "quest" or bucket == "queststart" or bucket == "questdone" or bucket == "reputation" or bucket == "key" or TextHas(entry.tip, "Quest Item") or (type(bucket) == "string" and bucket:sub(1, 10) == "questzone:")
 			local upgrade = false
 			if gear and entry.link and type(GearBetterIsUpgrade) == "function" then
 				local ok, yes = pcall(GearBetterIsUpgrade, entry.link)
 				upgrade = ok and yes == true
 			end
 
-			if entry.hasLoot or TextHas(name, "crate") or TextHas(name, "clam") and not TextHas(name, "meat") and not TextHas(name, "chowder") and not TextHas(name, "surprise") then
+			if questish then
+				-- Keep quest, reputation, and key items in their own groups.
+			elseif entry.hasLoot or TextHas(name, "crate") or TextHas(name, "clam") and not TextHas(name, "meat") and not TextHas(name, "chowder") and not TextHas(name, "surprise") then
 				MarkSpace(entry, "open", "Open this to free the slot")
-			elseif quality == 0 or entry.hasNoValue or bucket == "junk" then
+			elseif quality == 0 and (info.sell or 0) >= 0 then
 				MarkSpace(entry, "sell", "Gray item")
-			elseif bucket == "questdone" then
-				MarkSpace(entry, "destroy", "That quest is already done")
-			elseif questish and not entry.questActive then
-				if bucket == "queststart" and minLevel <= level + 2 then
-					-- Keep a quest starter this character can use soon.
-				else
-					MarkSpace(entry, "bank", "Quest item for later")
-				end
 			elseif gear and upgrade then
 				-- Keep an upgrade in the bags.
 			elseif gear and not ClassCanUse(classFile, level, entry) then
@@ -1378,7 +1384,7 @@ local function FeedText()
 end
 
 local function Signature()
-	local bits = { "titles:4" }
+	local bits = { "titles:5" }
 	for s = 1, #plan.sections do
 		bits[#bits + 1] = plan.sections[s].name
 		for c = 1, #plan.sections[s].cats do
