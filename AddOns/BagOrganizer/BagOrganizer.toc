@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Bag Organizer
-## Notes: Builds bag sections and categories from the items you are carrying.
+## Notes: Files bags by what to keep, bank, mail, or clear for space.
 ## Author: Burro
-## Version: 1.0.20
+## Version: 1.0.21
 ## Dependencies: BurroSkin
 ## OptionalDeps: QuestRoute, LootValue, ResourceTracker, Baganator, Peddler, Questie, Syndicator
 ## SavedVariables: BagOrganizerDB
