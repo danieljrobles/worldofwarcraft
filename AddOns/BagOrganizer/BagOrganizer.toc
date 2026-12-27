@@ -2,7 +2,7 @@
 ## Title: Bag Organizer
 ## Notes: Files bags by region, reputation, and what can safely leave the bags.
 ## Author: Burro
-## Version: 1.0.22
+## Version: 1.0.23
 ## Dependencies: BurroSkin
 ## OptionalDeps: QuestRoute, LootValue, ResourceTracker, Baganator, Peddler, Questie, Syndicator
 ## SavedVariables: BagOrganizerDB

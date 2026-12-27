@@ -208,8 +208,8 @@ local function SlotInfo(bag, slot)
 		count = Plain(info.stackCount) or 1,
 		quality = Plain(info.quality),
 		hasNoValue = info.hasNoValue == true,
-		bound = info.isBound == true,
-		hasLoot = info.hasLoot == true,
+		bound = Plain(info.isBound) == true,
+		hasLoot = Plain(info.hasLoot) == true,
 	}
 end
 
@@ -490,6 +490,9 @@ local function ScanBags()
 	for bag = 0, last do
 		ScanIndex(bag, "bag")
 	end
+	if Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag then
+		ScanIndex(Enum.BagIndex.ReagentBag, "bag")
+	end
 	local bankSlots, bankItems = 0, 0
 	local banks = BankIndexes()
 	for i = 1, #banks do
@@ -750,7 +753,8 @@ function KnownProfessions()
 			for i = 1, count do
 				local infoOk, info = pcall(C_SkillInfo.GetSkillLineInfo, i)
 				local name = infoOk and type(info) == "table" and Plain(info.name) or nil
-				if PROF_NAME[name] and not Plain(info.isHeader) and (Plain(info.skillRank) or 0) > 0 then
+				local rank = Plain(info.skillRank)
+				if PROF_NAME[name] and not Plain(info.isHeader) and (rank == nil or rank > 0) then
 					known[name] = true
 				end
 			end
@@ -760,7 +764,8 @@ function KnownProfessions()
 		for i = 1, GetNumSkillLines() do
 			local name, header, _, rank = GetSkillLineInfo(i)
 			name = Plain(name)
-			if PROF_NAME[name] and not header and (Plain(rank) or 0) > 0 then
+			local plainRank = Plain(rank)
+			if PROF_NAME[name] and not header and (plainRank == nil or plainRank > 0) then
 				known[name] = true
 			end
 		end
@@ -1131,14 +1136,8 @@ AssignSpace = function()
 					if (entry.count or 1) > reagent then
 						MarkSpace(entry, "bank", "Extra class reagent")
 					end
-				elseif not known[prof] then
-					if not bound then
-						MarkSpace(entry, "mail", "Material for " .. prof)
-					else
-						MarkSpace(entry, "bank", "Bound material")
-					end
-				else
-					MarkSpace(entry, "bank", prof .. " material")
+				elseif bound then
+					MarkSpace(entry, "bank", "Bound material")
 				end
 			elseif bucket == "recipe" then
 				local prof = info.subType
@@ -1384,7 +1383,7 @@ local function FeedText()
 end
 
 local function Signature()
-	local bits = { "titles:5" }
+	local bits = { "titles:6" }
 	for s = 1, #plan.sections do
 		bits[#bits + 1] = plan.sections[s].name
 		for c = 1, #plan.sections[s].cats do
@@ -1545,6 +1544,20 @@ local function BagKey()
 			local entry = SlotInfo(bag, slot)
 			if entry then
 				bits[#bits + 1] = tostring(bag) .. ":" .. tostring(slot) .. ":" .. tostring(entry.itemID or 0) .. ":" .. tostring(entry.count or 1)
+			end
+		end
+	end
+	if Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag then
+		local bag = Enum.BagIndex.ReagentBag
+		local slots = 0
+		if C_Container and C_Container.GetContainerNumSlots then
+			local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+			if ok and type(n) == "number" then slots = n end
+		end
+		for slot = 1, slots do
+			local entry = SlotInfo(bag, slot)
+			if entry then
+				bits[#bits + 1] = "r:" .. tostring(slot) .. ":" .. tostring(entry.itemID or 0) .. ":" .. tostring(entry.count or 1)
 			end
 		end
 	end
@@ -1752,7 +1765,7 @@ events:SetScript("OnEvent", function(_, event, arg1)
 		QueueApply()
 		return
 	end
-	if event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "QUEST_LOG_UPDATE" then
+	if event == "PLAYER_EQUIPMENT_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "QUEST_LOG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" then
 		lastBagKey = nil
 	end
 	if event == "BAG_UPDATE" or event == "GET_ITEM_INFO_RECEIVED" or event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED" or event == "QUEST_TURNED_IN" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" or event == "BANKBAGSLOT_CHANGED" then
