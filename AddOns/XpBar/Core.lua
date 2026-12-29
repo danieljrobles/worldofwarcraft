@@ -349,15 +349,36 @@ local function PaintStrip(s)
 	strip.plate:SetWidth(width)
 end
 
+-- Alpha 0 keeps the game's text invisible even when the game shows it again.
 local function HideDefaultText(bar)
 	local text = bar and bar.OverlayFrame and bar.OverlayFrame.Text
-	if text and text.Hide then text:Hide() end
+	if text and text.Hide then
+		if text.SetAlpha then text:SetAlpha(0) end
+		text:Hide()
+	end
 	if bar and bar.Text and bar.Text.Hide then bar.Text:Hide() end
 end
 
 local function ShowDefaultText(bar)
 	local text = bar and bar.OverlayFrame and bar.OverlayFrame.Text
-	if text and text.Show then text:Show() end
+	if text and text.Show then
+		if text.SetAlpha then text:SetAlpha(1) end
+		text:Show()
+	end
+end
+
+local function PaintFill(bar)
+	local status = bar and bar.StatusBar
+	if not status then return end
+	if status.SetStatusBarTexture then
+		status:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+	end
+	if status.SetStatusBarColor then
+		status:SetStatusBarColor(1, 0.86, 0.12, 1)
+	end
+	local fill = status.GetStatusBarTexture and status:GetStatusBarTexture()
+	if fill and fill.SetVertexColor then fill:SetVertexColor(1, 0.86, 0.12, 1) end
+	if fill and fill.SetAlpha then fill:SetAlpha(1) end
 end
 
 local function MakeTall(bar)
@@ -382,15 +403,7 @@ local function MakeTall(bar)
 		if bar.StatusBar and bar.StatusBar.SetHeight then
 			bar.StatusBar:SetHeight(TALL)
 			if bar.StatusBar.SetAllPoints then bar.StatusBar:SetAllPoints(bar) end
-			if bar.StatusBar.SetStatusBarTexture then
-				bar.StatusBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
-			end
-			if bar.StatusBar.SetStatusBarColor then
-				bar.StatusBar:SetStatusBarColor(1, 0.86, 0.12, 1)
-			end
-			local fill = bar.StatusBar.GetStatusBarTexture and bar.StatusBar:GetStatusBarTexture()
-			if fill and fill.SetVertexColor then fill:SetVertexColor(1, 0.86, 0.12, 1) end
-			if fill and fill.SetAlpha then fill:SetAlpha(1) end
+			PaintFill(bar)
 		end
 		if container and container.dividers then
 			for i = 1, #container.dividers do
@@ -442,11 +455,15 @@ end
 
 local function PlaceStrip(bar)
 	local frame = BuildStrip()
-	frame:ClearAllPoints()
-	frame:SetParent(bar)
-	frame:SetAllPoints(bar)
-	frame:SetFrameStrata("HIGH")
-	frame:SetFrameLevel(TopLevel(bar) + 20)
+	if frame.bar ~= bar then
+		frame.bar = bar
+		frame:ClearAllPoints()
+		frame:SetParent(bar)
+		frame:SetAllPoints(bar)
+		frame:SetFrameStrata("HIGH")
+	end
+	local level = TopLevel(bar) + 20
+	if frame:GetFrameLevel() ~= level then frame:SetFrameLevel(level) end
 end
 
 local function Refresh()
@@ -472,6 +489,25 @@ end
 local function HookBar(bar)
 	if not bar or bar.burroXpHook or not bar.HookScript then return end
 	bar.burroXpHook = true
+	-- The game puts its own fill back whenever rested XP, a zone, or a setting
+	-- changes. Repaint in the same frame so that fill is never drawn.
+	local function KeepLook()
+		if db and db.shown and strip and strip.bar == bar and strip:IsShown() then
+			pcall(PaintFill, bar)
+			pcall(HideDefaultText, bar)
+		end
+	end
+	if hooksecurefunc then
+		local function After(owner, method)
+			if owner and type(owner[method]) == "function" then
+				pcall(hooksecurefunc, owner, method, KeepLook)
+			end
+		end
+		After(bar.StatusBar, "SetBarTexture")
+		After(bar, "UpdateStatusBarTextures")
+		After(bar, "UpdateTextVisibility")
+		After(bar, "UpdateAll")
+	end
 	local container = bar.GetParent and bar:GetParent()
 	if container and container.SetContainerWidth and hooksecurefunc and not container.burroXpLayoutHook then
 		container.burroXpLayoutHook = true
