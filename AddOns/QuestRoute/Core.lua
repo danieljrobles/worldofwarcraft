@@ -4513,7 +4513,7 @@ local function RefreshUI(mode)
 			PaintRow(ui.rows[i], i, i <= n and visible[i] or nil)
 		end
 	end
-	local height = 66 + HEADER_H + (n * ROW_H) + 36
+	local height = 76 + HEADER_H + (n * ROW_H) + 36
 	ui:Show()
 	UpdatePinChrome()
 	UpdateCombatFocusUI()
@@ -4630,8 +4630,8 @@ function COL.Pod.Limits(mode)
 	if mode == "mini" then
 		return 300, 1600, 30, 96
 	end
-	local minH = 66 + HEADER_H + ROW_H + 36
-	local maxH = 66 + HEADER_H + (MAX_ROWS * ROW_H) + 36
+	local minH = 76 + HEADER_H + ROW_H + 36
+	local maxH = 76 + HEADER_H + (MAX_ROWS * ROW_H) + 36
 	local cols = FrameWidthForCols()
 	return 420, math.max(cols + 520, 1600), minH, maxH
 end
@@ -4647,8 +4647,20 @@ function COL.Pod.Clamp(mode, w, h)
 	return w, h
 end
 
+-- Saved heights grow once with the taller header, so no row drops off.
+function COL.Pod.GrowSaved()
+	if db.podGap == 10 then return end
+	db.podGap = 10
+	if type(db.podSize) ~= "table" then return end
+	for _, mode in ipairs({ "route", "table" }) do
+		local saved = db.podSize[mode]
+		if type(saved) == "table" and tonumber(saved.h) then saved.h = tonumber(saved.h) + 10 end
+	end
+end
+
 function COL.Pod.Get(mode)
 	EnsureDB()
+	COL.Pod.GrowSaved()
 	local bag = db.podSize
 	local saved = type(bag) == "table" and bag[mode]
 	if type(saved) ~= "table" then return nil end
@@ -4658,6 +4670,7 @@ end
 
 function COL.Pod.Set(mode, w, h)
 	EnsureDB()
+	COL.Pod.GrowSaved()
 	if type(db.podSize) ~= "table" then db.podSize = {} end
 	w, h = COL.Pod.Clamp(mode, w, h)
 	db.podSize[mode] = { w = w, h = h }
@@ -4665,7 +4678,7 @@ function COL.Pod.Set(mode, w, h)
 end
 
 function COL.Pod.RowsFor(height)
-	local fit = math.floor(((tonumber(height) or 0) - 66 - HEADER_H - 36) / ROW_H + 0.001)
+	local fit = math.floor(((tonumber(height) or 0) - 76 - HEADER_H - 36) / ROW_H + 0.001)
 	if fit < 1 then fit = 1 end
 	if fit > MAX_ROWS then fit = MAX_ROWS end
 	return fit
@@ -5060,9 +5073,26 @@ function COL.Pod.SyncChrome(width)
 		if compact and btn then
 			ui.sub:SetPoint("RIGHT", btn, "LEFT", -8, 0)
 		elseif ui.viewBtn and not mini then
-			ui.sub:SetPoint("RIGHT", ui.viewBtn, "LEFT", -8, 0)
+			-- Same row as the filters, centered on them.
+			ui.sub:ClearAllPoints()
+			ui.sub:SetPoint("LEFT", ui, "TOPLEFT", 14, -50)
+			ui.sub:SetPoint("RIGHT", ui.viewBtn, "LEFT", -12, 0)
 		else
 			ui.sub:SetPoint("RIGHT", -8, 0)
+		end
+		if ui.focusBanner then
+			ui.focusBanner:ClearAllPoints()
+			if ui.viewBtn and not mini and not compact then
+				-- Beside the title, left of the header buttons.
+				-- The title box spans the row, so measure its text. Buttons take 86 on the right.
+				ui.focusBanner:SetPoint("LEFT", ui, "TOPLEFT", 30 + (ui.title:GetStringWidth() or 100), -19)
+				ui.focusBanner:SetPoint("RIGHT", ui, "TOPRIGHT", -98, -19)
+				ui.focusBanner:SetWordWrap(false)
+			else
+				ui.focusBanner:SetPoint("TOPLEFT", ui.sub, "BOTTOMLEFT", 0, -2)
+				ui.focusBanner:SetPoint("RIGHT", -80, 0)
+				ui.focusBanner:SetWordWrap(true)
+			end
 		end
 	end
 	local tableOn = COL.Table and COL.Table.Active and COL.Table.Active()
@@ -5089,7 +5119,7 @@ function COL.Pod.SyncChrome(width)
 		end
 		if COL.Table.panel then
 			COL.Table.panel:ClearAllPoints()
-			COL.Table.panel:SetPoint("TOPLEFT", ui, "TOPLEFT", 8, -56)
+			COL.Table.panel:SetPoint("TOPLEFT", ui, "TOPLEFT", 8, -66)
 			COL.Table.panel:SetPoint("BOTTOMRIGHT", ui, "BOTTOMRIGHT", -8, (compact and not mini) and 16 or 36)
 		end
 	end
@@ -6936,7 +6966,8 @@ function combatFocus.BuildRank(f)
 		x = x + def.w
 	end
 	host:SetWidth(x + 1)
-	host:SetPoint("TOPRIGHT", -8, -30)
+	-- Header buttons end 30 down. Leave a 10 gap above the filters.
+	host:SetPoint("TOPRIGHT", -8, -40)
 	if f.sub and f.title then
 		f.sub:ClearAllPoints()
 		f.sub:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -1)
@@ -7589,7 +7620,7 @@ function COL.Table.Build(f)
 	if f.rankHost then
 		view:SetPoint("RIGHT", f.rankHost, "LEFT", -8, 0)
 	else
-		view:SetPoint("TOPRIGHT", -168, -30)
+		view:SetPoint("TOPRIGHT", -168, -40)
 	end
 	view:SetFrameLevel((f:GetFrameLevel() or 1) + 12)
 	view:SetText("Table")
@@ -7624,7 +7655,7 @@ function COL.Table.Build(f)
 	end
 
 	local panel = CreateFrame("Frame", nil, f)
-	panel:SetPoint("TOPLEFT", 8, -56)
+	panel:SetPoint("TOPLEFT", 8, -66)
 	panel:SetPoint("BOTTOMRIGHT", -8, 36)
 	panel:EnableMouseWheel(true)
 	panel:SetScript("OnMouseWheel", function(_, delta) COL.Table.Wheel(delta) end)
@@ -8104,8 +8135,8 @@ BuildUI = function()
 
 	local header = CreateFrame("Frame", nil, f)
 	header:EnableMouse(true)
-	header:SetPoint("TOPLEFT", 10, -58)
-	header:SetPoint("TOPRIGHT", -10, -58)
+	header:SetPoint("TOPLEFT", 10, -68)
+	header:SetPoint("TOPRIGHT", -10, -68)
 	header:SetHeight(HEADER_H)
 	local hBg = header:CreateTexture(nil, "BACKGROUND")
 	hBg:SetAllPoints()
@@ -8139,8 +8170,8 @@ BuildUI = function()
 		local btn = CreateFrame("Button", nil, f)
 		btn:HookScript("OnMouseDown", function() COL.BringUp(f) end)
 		btn:SetHeight(ROW_H - 1)
-		btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
-		btn:SetPoint("TOPRIGHT", -10, -58 - HEADER_H - (i - 1) * ROW_H)
+		btn:SetPoint("TOPLEFT", 10, -68 - HEADER_H - (i - 1) * ROW_H)
+		btn:SetPoint("TOPRIGHT", -10, -68 - HEADER_H - (i - 1) * ROW_H)
 
 		local bg = btn:CreateTexture(nil, "BACKGROUND")
 		bg:SetAllPoints()
@@ -8616,8 +8647,8 @@ BuildUI = function()
 					btn:Hide()
 				else
 					btn:SetHeight(ROW_H - 1)
-					btn:SetPoint("TOPLEFT", 10, -58 - HEADER_H - (i - 1) * ROW_H)
-					btn:SetPoint("TOPRIGHT", -10, -58 - HEADER_H - (i - 1) * ROW_H)
+					btn:SetPoint("TOPLEFT", 10, -68 - HEADER_H - (i - 1) * ROW_H)
+					btn:SetPoint("TOPRIGHT", -10, -68 - HEADER_H - (i - 1) * ROW_H)
 				end
 			end
 		end
@@ -8650,7 +8681,7 @@ BuildUI = function()
 			if close then close:SetFrameLevel(above) end
 		elseif tableOn then
 			if ui.header then ui.header:Hide() end
-			COL.Pod.Use("table", 740, 524)
+			COL.Pod.Use("table", 740, 534)
 			if COL.Table and COL.Table.Refresh then COL.Table.Refresh() end
 		elseif fullHeight then
 			if ui.header then ui.header:Show() end
