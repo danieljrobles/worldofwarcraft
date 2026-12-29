@@ -1,0 +1,25 @@
+---
+description: How several AI agents share this repo and the live AddOns folder.
+alwaysApply: true
+---
+
+# Shared agents
+
+More than one AI agent edits these addons. `main` on GitHub is the shared copy.
+
+- Fetch and pull `origin/main` before starting an edit, and again before pushing.
+- Before copying a repo file over the live AddOns folder, compare the two. If the live file has changes that are missing from `main`, bring those changes into `main` first.
+- After an edit, copy only the files you changed into the live folder.
+- Bump `## Version` in the TOC when an addon's behavior changes.
+- Keep `CLAUDE.md` and these rules in step. If a rule here changes, check that `CLAUDE.md` still points to it.
+
+## Settled decisions
+
+- Loot Value is the master tooltip. It gathers lines from other addons into readable sections. Keep every piece of tooltip information.
+- Hovered and equipped tooltips sit side by side, with the hovered one nearest the cursor. Bag and action-bar tooltips follow the cursor. World tooltips use the Edit Mode anchor and still show in combat.
+- Bag Organizer groups quest items by region, food and scrolls by stat, and gear by slot. Quest, reputation, and key items never go in the sell pile.
+- XP Bar keeps its height. Its text draws in front of the tick marks, on a bright flat fill.
+- Sparklines speed is the live rate and reads 0 when sitting still.
+- Pivot is a companion to All The Things. Its GPS button filters the table and leaves the world map closed.
+- Resource Tracker replaced the old `Regions` addon. Do not install `Regions` beside it.
+- Write original code and data. Do not copy MapGenie art, GearQuest data, or Baganator and ForeverPlus code.

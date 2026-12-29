@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Loot Stack Total
+## Notes: Appends how many you now hold when you loot a stackable item (e.g. Silk Cloth x2 (47 total)).
+## Author: Burro
+## Version: 1.0.0
+## SavedVariables: LootStackTotalDB
+
+Core.lua
