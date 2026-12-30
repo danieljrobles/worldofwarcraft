@@ -2,7 +2,7 @@
 ## Title: Irritants
 ## Notes: Keep a list of irritating players. Marks their chat and shows a note on mouseover.
 ## Author: Burro
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariables: IrritantsDB
 
 Core.lua

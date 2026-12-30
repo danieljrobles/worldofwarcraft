@@ -1,10 +1,9 @@
 ## Interface: 16001
 ## Title: Gear Better
-## Notes: Marks bag upgrades and the quest reward to select.
+## Notes: Finds gear in your bags that beats what you wear. BagSmith shows the arrows.
 ## Author: Burro
-## Version: 1.0.34
-## Dependencies: BurroSkin
-## OptionalDeps: GearQuestForever, GearQuestForever_ItemStats, Baganator
+## Version: 1.1.0
+## OptionalDeps: BagSmith
 ## SavedVariables: GearBetterDB
 ## SavedVariablesPerCharacter: GearBetterCharDB
 
