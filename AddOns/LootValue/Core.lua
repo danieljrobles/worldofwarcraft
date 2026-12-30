@@ -1333,9 +1333,16 @@ end
 
 local function TipSignature(tip, rows)
 	local parts = { tostring(#rows), tostring(ItemIdFromTooltip(tip) or "") }
+	if rows.secret then
+		-- Secret text can change without a new line. A new size means lay it out again.
+		local okW, w = pcall(tip.GetWidth, tip)
+		local okH, h = pcall(tip.GetHeight, tip)
+		if okW and not IsSecret(w) and type(w) == "number" then parts[#parts + 1] = math.floor(w) end
+		if okH and not IsSecret(h) and type(h) == "number" then parts[#parts + 1] = math.floor(h) end
+	end
 	for i = 1, #rows do
 		if rows[i].secret or IsSecret(rows[i].l) or IsSecret(rows[i].r) then
-			parts[#parts + 1] = "secret"
+			parts[#parts + 1] = "secret" .. (rows[i].h and math.floor(rows[i].h) or "")
 		else
 			parts[#parts + 1] = rows[i].l or ""
 			parts[#parts + 1] = rows[i].r or ""
@@ -1487,10 +1494,14 @@ local function EnrichMinimapRows(rows)
 	local data = MinimapMouseoverData()
 	if not data then return rows end
 	if #rows == 0 and type(data.lines) == "table" and not IsSecret(data.lines) and data.lines[1] then
-		local left = data.lines[1].leftText
-		if left ~= nil then
-			rows[1] = { l = left, r = "", lr = 1, lg = 0.82, lb = 0, rr = 1, rg = 1, rb = 1, secret = IsSecret(left) or nil }
-			if rows[1].secret then rows.secret = true end
+		for i = 1, #data.lines do
+			local line = data.lines[i]
+			local left = type(line) == "table" and not IsSecret(line) and line.leftText or nil
+			if left ~= nil then
+				local row = { l = left, r = "", lr = 1, lg = 0.82, lb = 0, rr = 1, rg = 1, rb = 1, secret = IsSecret(left) or nil }
+				rows[#rows + 1] = row
+				if row.secret then rows.secret = true end
+			end
 		end
 	end
 	local itemId = MinimapItemId(data, rows)
@@ -2409,6 +2420,14 @@ local function PaintPanel(panel)
 	if panel.sig ~= sig then panel.laidOut = nil end
 	-- The first paint can measure a line before it has wrapped. Paint once more.
 	if panel.sig == sig and panel:IsShown() and panel.laidOut then
+		-- Secret text all looks alike here. Moving from a quest area onto a herb inside it
+		-- keeps one line, so copy the current text over every time.
+		local slots = panel.secretSlots
+		if slots then
+			for i = 1, #rows do
+				if slots[i] then slots[i]:SetText(rows[i].l) end
+			end
+		end
 		SetTipFace(tip, 0)
 		SetEquipTab(panel, tip)
 		if tip == ItemRefTooltip then PlacePanel(panel, tip) else LayoutTips() end
@@ -2417,10 +2436,12 @@ local function PaintPanel(panel)
 	end
 	if panel.sig == sig and panel:IsShown() then panel.laidOut = true end
 	panel.sig = sig
+	panel.secretSlots = nil
 
 	local buckets = {}
 	local current = "Item"
 	for i = 1, #rows do
+		if rows[i].secret then rows[i].src = i end
 				local plain = rows[i].secret and "" or PlainTip(rows[i].l)
 		if plain == "" and not rows[i].secret then plain = PlainTip(rows[i].r) end
 		current = SectionOf(plain, current)
@@ -2639,6 +2660,10 @@ local function PaintPanel(panel)
 				end
 				if titleRow and left.SetFontObject then left:SetFontObject(GameFontNormalLarge) end
 				left:SetText(shown)
+				if row.secret and row.src then
+					panel.secretSlots = panel.secretSlots or {}
+					panel.secretSlots[row.src] = left
+				end
 				if spellLabel and spellValue then
 					left:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 				else
@@ -2666,6 +2691,11 @@ local function PaintPanel(panel)
 					local lines = math.ceil(stringW / math.max(40, wrapW - 16))
 					rowH = math.max(rowH, lines * 18 + 4)
 					if measuredH then rowH = math.max(rowH, measuredH + 4) end
+				elseif row.secret and measuredH and measuredH > 18 then
+					-- The minimap stacks a quest and the herb under it in one secret line.
+					rowH = measuredH + 4
+				elseif row.secret and not measuredH and row.h and row.h > 18 then
+					rowH = row.h + 4
 				elseif manual and measuredH and measuredH > 18 then
 					rowH = measuredH + 4
 				elseif manual then
@@ -2755,8 +2785,16 @@ local function PaintPanel(panel)
 	end
 	-- Keep the game width only when a line could not be measured.
 	if missed and tipW > needed then needed = tipW end
+	local height = -y + 18
+	if missed and tip == GameTooltip and CursorOnMinimap() then
+		-- Unmeasured minimap text: make room for a quest name and the lines stacked under it.
+		local okH, tipH = pcall(tip.GetHeight, tip)
+		if okH and not IsSecret(tipH) and type(tipH) == "number" then height = math.max(height, tipH + 8) end
+		if tipW == 0 then needed = math.max(needed, 280) end
+		for _, line in pairs(panel.secretSlots or {}) do line:SetWidth(math.min(needed, 620) - 20) end
+	end
 	width = math.min(needed, 620)
-	panel:SetSize(width, -y + 18)
+	panel:SetSize(width, height)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
 	panel:SetAlpha(1)
