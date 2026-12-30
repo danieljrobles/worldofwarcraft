@@ -2441,6 +2441,24 @@ local function PaintPanel(panel)
 	local wrapFull = 400
 	if tipWide > 120 then wrapFull = math.max(320, math.min(560, tipWide - 28)) end
 	local wrapSide = math.max(220, wrapFull - 140)
+	local needW = 160
+	local function placeRight(line, y, inset)
+		line:SetWordWrap(false)
+		line:SetJustifyH("RIGHT")
+		local wide = 24
+		if line.GetStringWidth then
+			local ok, measured = pcall(line.GetStringWidth, line)
+			if ok and not IsSecret(measured) and type(measured) == "number" and measured > 0 then
+				wide = math.ceil(measured) + 2
+			end
+		end
+		local plain = line.GetText and PlainTip(line:GetText()) or ""
+		if #plain > 2 then wide = math.max(wide, #plain * 7) end
+		if line.SetWidth then line:SetWidth(wide) end
+		line:ClearAllPoints()
+		line:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -(inset or 16), y)
+		return wide
+	end
 	local function take()
 		used = used + 1
 		local line = panel.lines[used]
@@ -2494,8 +2512,16 @@ local function PaintPanel(panel)
 					local cols = take()
 					cols:ClearAllPoints()
 					cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-					cols:SetText("Where                         Chance    Loots")
+					cols:SetText("Where")
 					cols:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+					local chanceHead = take()
+					chanceHead:SetText("Chance")
+					chanceHead:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+					placeRight(chanceHead, y, 72)
+					local lootHead = take()
+					lootHead:SetText("Loots")
+					lootHead:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+					placeRight(lootHead, y, 16)
 					y = y - 16
 					for d = 1, #drops do
 						local line = take()
@@ -2505,15 +2531,12 @@ local function PaintPanel(panel)
 						line:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 						local chance = take()
 						chance:ClearAllPoints()
-						chance:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -70, y)
-						chance:SetJustifyH("RIGHT")
 						chance:SetText(string.format("%.1f%%", drops[d].chance))
 						chance:SetTextColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3])
+						placeRight(chance, y, 72)
 						local loots = take()
-						loots:ClearAllPoints()
-						loots:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
-						loots:SetJustifyH("RIGHT")
 						loots:SetText(tostring(drops[d].samples))
+						placeRight(loots, y, 16)
 						loots:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 						y = y - 16
 					end
@@ -2522,8 +2545,12 @@ local function PaintPanel(panel)
 				local cols = take()
 				cols:ClearAllPoints()
 				cols:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				cols:SetText(key == "Worth" and "Price                         Amount" or "Material                      Chance")
+				cols:SetText(key == "Worth" and "Price" or "Material")
 				cols:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+				local amount = take()
+				amount:SetText(key == "Worth" and "Amount" or "Chance")
+				amount:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+				placeRight(amount, y, 16)
 				y = y - 16
 			end
 			for i = 1, #list do
@@ -2670,13 +2697,13 @@ local function PaintPanel(panel)
 					rowH = math.max(rowH, valueH)
 				elseif not row.secret and row.r ~= "" then
 					local right = take()
-					right:ClearAllPoints()
-					right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
-					right:SetJustifyH("RIGHT")
-					right:SetWordWrap(false)
 					right:SetText(row.r)
 					right:SetTextColor(row.rr, row.rg, row.rb)
+					local rightW = placeRight(right, y, 16)
+					local rowNeed = 32 + (stringW or 0) + 16 + rightW
+					if rowNeed > needW then needW = rowNeed end
 				end
+				if stringW and (32 + stringW) > needW then needW = 32 + stringW end
 				y = y - rowH
 				local plainLeft = row.secret and "" or PlainTip(row.l)
 				local nextPlain = ""
@@ -2711,6 +2738,7 @@ local function PaintPanel(panel)
 	if hasRight then needed = 360 end
 	if spellTip then needed = math.max(needed, 360) end
 	if scaleTip then needed = math.max(needed, 440) end
+	needed = math.max(needed, needW)
 	for i = 1, used do
 		local line = panel.lines[i]
 		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
@@ -2727,7 +2755,7 @@ local function PaintPanel(panel)
 	-- Keep the game width only when a line could not be measured.
 	if missed and tipW > needed then needed = tipW end
 	width = math.min(needed, 620)
-	panel:SetSize(width, -y + 10)
+	panel:SetSize(width, -y + 18)
 	panel:SetFrameStrata("TOOLTIP")
 	panel:SetFrameLevel((tip.GetFrameLevel and tip:GetFrameLevel() or 1) + 20)
 	panel:SetAlpha(1)
