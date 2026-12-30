@@ -2,9 +2,9 @@
 ## Title: Bag Organizer
 ## Notes: Shows what is filling your bags, which quest items are done with, and what can go.
 ## Author: Burro
-## Version: 1.1.0
+## Version: 1.1.1
 ## Dependencies: BurroSkin
-## OptionalDeps: BagSmith, ItemTree, GearBetter
+## OptionalDeps: BagSmith, ItemTree, GearBetter, Questie
 ## SavedVariables: BagOrganizerDB
 
 Core.lua

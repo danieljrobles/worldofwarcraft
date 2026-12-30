@@ -16,6 +16,7 @@ local marksKey = ""
 local byLink = {}        -- link -> entry, for tooltips
 local usage = { order = {}, slots = {} }
 local facts = {}         -- link -> ItemTree's answer
+local tips = {}          -- link -> tooltip text in lower case
 local queued, dirty = false, false
 local scanRun = 0
 local hookedTree = false
@@ -74,10 +75,15 @@ end
 ------------------------------------------------------------------------
 local function QuestLog()
 	local quests = { list = {}, byId = {} }
+	local region
+	local function header(title)
+		title = Plain(title)
+		if type(title) == "string" and title ~= "" then region = title end
+	end
 	local function add(id, title, index)
 		id, title = tonumber(Plain(id)), Plain(title)
 		if not id or type(title) ~= "string" or title == "" then return end
-		local quest = { id = id, title = title, index = index, needs = {}, ids = {} }
+		local quest = { id = id, title = title, index = index, region = region, needs = {}, ids = {} }
 		quests.list[#quests.list + 1] = quest
 		quests.byId[id] = quest
 	end
@@ -85,14 +91,19 @@ local function QuestLog()
 		local ok, count = pcall(C_QuestLog.GetNumQuestLogEntries)
 		for i = 1, ok and tonumber(Plain(count)) or 0 do
 			local okInfo, info = pcall(C_QuestLog.GetInfo, i)
-			if okInfo and type(info) == "table" and not Plain(info.isHeader) then add(info.questID, info.title, i) end
+			if okInfo and type(info) == "table" then
+				if Plain(info.isHeader) then header(info.title) else add(info.questID, info.title, i) end
+			end
 		end
 	end
+	if #quests.list == 0 then region = nil end
 	if #quests.list == 0 and GetNumQuestLogEntries and GetQuestLogTitle then
 		local ok, count = pcall(GetNumQuestLogEntries)
 		for i = 1, ok and tonumber(Plain(count)) or 0 do
 			local okTitle, title, _, _, isHeader, _, _, _, questID = pcall(GetQuestLogTitle, i)
-			if okTitle and not Plain(isHeader) then add(questID, title, i) end
+			if okTitle then
+				if Plain(isHeader) then header(title) else add(questID, title, i) end
+			end
 		end
 	end
 	for _, quest in ipairs(quests.list) do
@@ -184,6 +195,8 @@ local function ReadSlot(bag, slot)
 		entry.quality = entry.quality or Plain(data[4])
 		entry.stack = Plain(data[9]) or 1
 		entry.sell = Plain(data[12]) or 0
+		entry.equipLoc = Plain(data[10])
+		entry.subType = Plain(data[8])
 		entry.classID = Plain(data[13])
 		entry.quest = entry.classID == 12 or Plain(data[15]) == 4
 	end
@@ -244,21 +257,89 @@ local function FactsFor(entry)
 	end
 end
 
-local function Reputation(entry)
-	local text = entry.name:lower()
+local function TipText(link)
+	if tips[link] then return tips[link] end
+	local bits = {}
 	if C_TooltipInfo and C_TooltipInfo.GetHyperlink then
-		local ok, data = pcall(C_TooltipInfo.GetHyperlink, entry.link)
+		local ok, data = pcall(C_TooltipInfo.GetHyperlink, link)
 		if ok and type(data) == "table" and not IsSecret(data) and type(data.lines) == "table" then
 			for _, line in ipairs(data.lines) do
 				local left = type(line) == "table" and Plain(line.leftText)
-				if type(left) == "string" then text = text .. "\n" .. left:lower() end
+				if type(left) == "string" then bits[#bits + 1] = left:lower() end
 			end
 		end
 	end
+	local text = table.concat(bits, "\n")
+	if text ~= "" then tips[link] = text end
+	return text
+end
+
+local function Reputation(entry)
+	local text = entry.name:lower() .. "\n" .. TipText(entry.link)
 	for i = 1, #REPUTATION do
 		if text:find(REPUTATION[i], 1, true) then return true end
 	end
 	return false
+end
+
+------------------------------------------------------------------------
+-- The heading an item sits under: quest items by region, food and scrolls by stat, gear by slot.
+------------------------------------------------------------------------
+local GEAR_SLOT = {
+	INVTYPE_HEAD = "Head", INVTYPE_NECK = "Neck", INVTYPE_SHOULDER = "Shoulder", INVTYPE_CLOAK = "Cloak",
+	INVTYPE_CHEST = "Chest", INVTYPE_ROBE = "Chest", INVTYPE_BODY = "Shirt", INVTYPE_TABARD = "Tabard",
+	INVTYPE_WRIST = "Wrist", INVTYPE_HAND = "Hands", INVTYPE_WAIST = "Waist", INVTYPE_LEGS = "Legs",
+	INVTYPE_FEET = "Feet", INVTYPE_FINGER = "Finger", INVTYPE_TRINKET = "Trinket",
+	INVTYPE_WEAPON = "One-hand weapon", INVTYPE_WEAPONMAINHAND = "One-hand weapon",
+	INVTYPE_WEAPONOFFHAND = "Off hand", INVTYPE_HOLDABLE = "Off hand", INVTYPE_SHIELD = "Shield",
+	INVTYPE_2HWEAPON = "Two-hand weapon", INVTYPE_RANGED = "Ranged", INVTYPE_RANGEDRIGHT = "Ranged",
+	INVTYPE_THROWN = "Ranged", INVTYPE_RELIC = "Relic",
+}
+local STATS = { "Agility", "Intellect", "Spirit", "Stamina", "Strength" }
+
+local function StatNames(text)
+	local names = {}
+	for _, stat in ipairs(STATS) do
+		if text:find(stat:lower(), 1, true) then names[#names + 1] = stat end
+	end
+	return #names > 0 and table.concat(names, ", ") or nil
+end
+
+-- Quests in the log carry their region. Questie knows it for the others.
+local function QuestRegion(id, log)
+	if not id then return nil end
+	if log.byId[id] and log.byId[id].region then return log.byId[id].region end
+	local loader = rawget(_G, "QuestieLoader")
+	if type(loader) ~= "table" or type(loader.ImportModule) ~= "function" then return nil end
+	local ok, questie = pcall(loader.ImportModule, loader, "QuestieDB")
+	if not ok or type(questie) ~= "table" or type(questie.QueryQuestSingle) ~= "function" then return nil end
+	local okZone, zone = pcall(questie.QueryQuestSingle, id, "zoneOrSort")
+	zone = okZone and tonumber(Plain(zone)) or nil
+	if not zone or zone <= 0 or not (C_Map and C_Map.GetAreaInfo) then return nil end
+	local okName, name = pcall(C_Map.GetAreaInfo, zone)
+	name = okName and Plain(name) or nil
+	return type(name) == "string" and name ~= "" and name or nil
+end
+
+local function Section(entry, log)
+	if entry.quest or entry.questId then
+		if entry.why == "Reputation turn-in" then return "Quest: Reputation" end
+		return "Quest: " .. (QuestRegion(entry.questId, log) or "Region not known")
+	end
+	if entry.kind == "Gear" then return "Gear: " .. (GEAR_SLOT[entry.equipLoc or ""] or "Other") end
+	if entry.kind == "Consumables" then
+		local name = entry.name:lower()
+		local text = name .. "\n" .. TipText(entry.link)
+		if entry.subType == "Scroll" or name:find("scroll of", 1, true) then
+			if text:find("protection", 1, true) or text:find("armor", 1, true) then return "Scrolls: Defense" end
+			return "Scrolls: " .. (StatNames(text) or "Other")
+		end
+		if text:find("remain seated", 1, true) or text:find("well fed", 1, true)
+			or entry.subType == "Food & Drink" or entry.subType == "Food" then
+			return "Food: " .. (StatNames(text) or "No stat")
+		end
+	end
+	return entry.kind
 end
 
 local function Titles(quests, ids)
@@ -283,6 +364,7 @@ local function QuestVerdict(entry, fact, log, held)
 		end
 	end
 	if active then
+		entry.questId = active.id
 		local why = "For " .. active.title
 		local need = type(quests.counts) == "table" and quests.counts[active.id]
 		if type(need) == "number" and held > need and #(quests.needs or {}) <= 1 then
@@ -291,19 +373,28 @@ local function QuestVerdict(entry, fact, log, held)
 		return "quest", why
 	end
 	if entry.starts then
+		entry.questId = entry.starts
 		if log.byId[entry.starts] then return "quest", "For " .. log.byId[entry.starts].title end
 		if QuestDone(entry.starts) then return "go", "Starts a quest you have done" end
 		return "quest", "Starts a quest"
 	end
 	if not entry.quest then return nil end
 	if not fact then return "check", "No quest in your log asks for it" end
-	if type(quests.starts) == "table" and #quests.starts > 0 then return "quest", "Starts a quest" end
+	if type(quests.starts) == "table" and #quests.starts > 0 then
+		entry.questId = quests.starts[1]
+		return "quest", "Starts a quest"
+	end
 	if type(quests.needs) == "table" and #quests.needs > 0 then
+		entry.questId = quests.needs[1]
 		local title = Titles(quests, quests.needs)
 		return "quest", title and ("Needed later for " .. title) or "Needed for a later quest"
 	end
 	local finished = fact.keep.finished
 	if type(finished) == "table" and not fact.keep.marked then
+		for _, key in ipairs({ "complete", "abandoned", "below" }) do
+			local ids = finished[key]
+			if not entry.questId and type(ids) == "table" then entry.questId = ids[1] end
+		end
 		local title = Titles(finished, finished.complete)
 		if type(finished.complete) == "table" and #finished.complete > 0 then
 			return "go", title and ("Quest done: " .. title) or "Its quest is done"
@@ -467,6 +558,8 @@ local function Scan()
 			local ok, verdict, why = pcall(Judge, entry, log, held[entry.itemID], sets)
 			entry.verdict = ok and verdict or "keep"
 			entry.why = ok and why or "Could not be read"
+			local okSection, section = pcall(Section, entry, log)
+			entry.section = okSection and section or entry.kind
 			done = done + 1
 			if started and debugprofilestop() - started >= BUDGET_MS or not started and done >= 5 then break end
 		end
@@ -575,6 +668,22 @@ local function RowClick(row)
 	end
 end
 
+local function Heading(row, inset, text, color)
+	row.entry, row.group = nil, nil
+	row.icon:Hide()
+	row.why:SetText("")
+	row.name:ClearAllPoints()
+	row.name:SetPoint("LEFT", inset, 0)
+	row.name:SetPoint("RIGHT", -2, 0)
+	row.name:SetText(text)
+	if color then
+		row.name:SetTextColor(color[1], color[2], color[3])
+	else
+		BurroSkin.Ink(row.name, "muted")
+	end
+	row:Show()
+end
+
 local function Row(f, index)
 	local row = f.rows[index]
 	if row then return row end
@@ -585,7 +694,7 @@ local function Row(f, index)
 	row:RegisterForClicks("LeftButtonUp")
 	row.icon = row:CreateTexture(nil, "ARTWORK")
 	row.icon:SetSize(16, 16)
-	row.icon:SetPoint("LEFT", 2, 0)
+	row.icon:SetPoint("LEFT", 12, 0)
 	row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	row.name:SetJustifyH("LEFT")
 	row.name:SetWordWrap(false)
@@ -619,23 +728,22 @@ local function Refresh(self)
 		if list then
 			used = used + 1
 			local head = Row(self, used)
-			head.entry, head.group = nil, group.key
-			head.icon:Hide()
-			head.why:SetText("")
-			head.name:ClearAllPoints()
-			head.name:SetPoint("LEFT", 2, 0)
-			head.name:SetPoint("RIGHT", -2, 0)
-			head.name:SetText(string.format("%s %s  ·  %d", db.closed[group.key] and "+" or "-", group.title, #list))
-			head.name:SetTextColor(group.color[1], group.color[2], group.color[3])
-			head:Show()
+			Heading(head, 2, string.format("%s %s  ·  %d", db.closed[group.key] and "+" or "-", group.title, #list), group.color)
+			head.group = group.key
 			if not db.closed[group.key] then
 				table.sort(list, function(a, b)
-					if a.kind ~= b.kind then return a.kind < b.kind end
+					if a.section ~= b.section then return a.section < b.section end
 					if a.name ~= b.name then return a.name < b.name end
 					if a.bag ~= b.bag then return a.bag < b.bag end
 					return a.slot < b.slot
 				end)
+				local section
 				for _, entry in ipairs(list) do
+					if entry.section ~= section then
+						section = entry.section
+						used = used + 1
+						Heading(Row(self, used), 12, section)
+					end
 					used = used + 1
 					local row = Row(self, used)
 					row.entry, row.group = entry, nil
