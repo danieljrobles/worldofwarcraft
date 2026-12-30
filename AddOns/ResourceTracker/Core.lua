@@ -1,6 +1,6 @@
 --[[
-  Resource Tracker. One filter at a time: Region, Profession, or Cloth.
-  Profession shows the nodes for a gathering skill you know. Click a row to track it.
+  Resource Tracker. One filter at a time: Region or Profession.
+  Profession shows the nodes for a gathering skill you know, and Linen for cloth. Click a row to track it.
   /resources hides or shows the window. Drag the title to move it.
   The icon stays on screen. Click it to open or close the table. Drag it to move it.
 ]]
@@ -277,6 +277,7 @@ local CLOTH = {
 for _, section in ipairs(CLOTH) do
 	for i, item in ipairs(section.items) do item.order = i end
 end
+PROFESSIONS.Linen = { title = "Linen", sections = CLOTH }
 
 local ROW_H = 22
 local GAP = 6
@@ -1027,6 +1028,10 @@ Build = function()
 
 	function frame:Layout()
 		local db = DB()
+		if db.view == "cloth" then
+			db.view = "profession"
+			db.prof = "Linen"
+		end
 		local view = db.view or "profession"
 		if view == "profession" and not PROFESSIONS[db.prof or ""] then
 			db.prof = "Herbalism"
@@ -1035,8 +1040,7 @@ Build = function()
 		self.title:SetText("Resource Tracker")
 		local viewSpecs = {
 			{ pick = "region", text = "Region", tip = "Zone items such as crystals and stones.", apply = function(id) DB().view = id end },
-			{ pick = "profession", text = "Profession", tip = "Nodes from a gathering skill you know.", apply = function(id) DB().view = id end },
-			{ pick = "cloth", text = "Cloth", tip = "Cloth and spider silk for Tailoring.", apply = function(id) DB().view = id end },
+			{ pick = "profession", text = "Profession", tip = "Nodes from a gathering skill you know, and linen.", apply = function(id) DB().view = id end },
 		}
 		self.PlaceChips(self.viewChips, viewSpecs, -28)
 		local subSpecs = {}
@@ -1065,6 +1069,11 @@ Build = function()
 			if #subSpecs == 0 then
 				subSpecs[1] = { pick = "Herbalism", text = "Herbalism", tip = "Show herbalism nodes.", apply = function(id) DB().prof = id end }
 			end
+			subSpecs[#subSpecs + 1] = {
+				pick = "Linen", text = "Linen",
+				tip = "Cloth and spider silk.",
+				apply = function(id) DB().prof = id end,
+			}
 		end
 		self.PlaceChips(self.subChips, subSpecs, -50)
 		self:PaintChips()
@@ -1129,19 +1138,24 @@ Build = function()
 			for s = 1, #region.sections do
 				sections[#sections + 1] = region.sections[s]
 			end
-		elseif view == "cloth" then
-			sections = CLOTH
 		else
 			local prof = db.prof or "Herbalism"
 			if not PROFESSIONS[prof] then prof = "Herbalism" end
 			local known = KnownGathering()
-			if not known[prof] then
+			if prof ~= "Linen" and not known[prof] then
 				for i = 1, #GATHER_ORDER do
 					if known[GATHER_ORDER[i]] then prof = GATHER_ORDER[i] end
 				end
 			end
 			db.prof = prof
-			sections[1] = PROFESSIONS[prof]
+			local chosen = PROFESSIONS[prof]
+			if chosen and chosen.sections then
+				for s = 1, #chosen.sections do
+					sections[#sections + 1] = chosen.sections[s]
+				end
+			else
+				sections[1] = chosen
+			end
 		end
 		for s = 1, #sections do
 			local section = sections[s]

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Resource Tracker
-## Notes: Region items, profession nodes, and cloth. One filter at a time.
+## Notes: Region items and profession nodes, with linen under Profession. One filter at a time.
 ## Author: Burro
-## Version: 1.0.18
+## Version: 1.0.19
 ## Dependencies: BurroSkin
 ## OptionalDeps: Auctionator
 ## SavedVariables: RegionsDB
