@@ -748,7 +748,7 @@ SlashCmdList.LOOTVALUE = function(msg)
 	end
 end
 
-local SECTION_ORDER = { "Item", "Source", "Details", "Disenchant", "Gear", "Uses", "Owned", "Compare", "Worth", "More" }
+local SECTION_ORDER = { "Item", "Scale", "Source", "Details", "Disenchant", "Gear", "Uses", "Owned", "Compare", "Worth", "More" }
 local panels = {}
 
 local function PlainTip(text)
@@ -775,7 +775,8 @@ local function SectionOf(plain, current)
 	if text:find("Item ID", 1, true) or text:find("Added With Patch", 1, true) then return "Details" end
 	if text:find("Inventory", 1, true) or text:find("Total:", 1, true) then return "Owned" end
 	if text:find("If you replace", 1, true) then return "Compare" end
-	if current == "Disenchant" or current == "Gear" or current == "Uses" or current == "Source" or current == "Owned" or current == "Compare" or current == "Worth" or current == "Details" then
+	if text == "Scale" then return "Scale" end
+	if current == "Disenchant" or current == "Gear" or current == "Uses" or current == "Source" or current == "Owned" or current == "Compare" or current == "Worth" or current == "Details" or current == "Scale" then
 		return current
 	end
 	return "Item"
@@ -1652,6 +1653,707 @@ function Effects.Rows(row)
 	return out
 end
 
+local NEXT_RANK = {
+	[53] = 2589,
+	[72] = 1671,
+	[78] = 284,
+	[99] = 1735,
+	[100] = 6178,
+	[284] = 285,
+	[285] = 1608,
+	[408] = 8643,
+	[465] = 10290,
+	[633] = 2800,
+	[643] = 10291,
+	[694] = 7400,
+	[703] = 8631,
+	[769] = 9754,
+	[772] = 6546,
+	[779] = 780,
+	[780] = 769,
+	[845] = 7369,
+	[1032] = 10292,
+	[1079] = 9492,
+	[1082] = 3029,
+	[1160] = 6190,
+	[1464] = 8820,
+	[1608] = 11564,
+	[1671] = 1672,
+	[1715] = 7372,
+	[1735] = 9490,
+	[1742] = 1753,
+	[1752] = 1757,
+	[1753] = 1754,
+	[1754] = 1755,
+	[1755] = 1756,
+	[1756] = 16697,
+	[1757] = 1758,
+	[1758] = 1759,
+	[1759] = 1760,
+	[1760] = 8621,
+	[1766] = 1767,
+	[1767] = 1768,
+	[1768] = 1769,
+	[1776] = 1777,
+	[1777] = 8629,
+	[1784] = 1785,
+	[1785] = 1786,
+	[1786] = 1787,
+	[1822] = 1823,
+	[1823] = 1824,
+	[1824] = 9904,
+	[1850] = 9821,
+	[1856] = 1857,
+	[1943] = 8639,
+	[1966] = 6768,
+	[2018] = 3100,
+	[2070] = 11297,
+	[2098] = 6760,
+	[2108] = 3104,
+	[2259] = 3101,
+	[2366] = 2368,
+	[2383] = 8387,
+	[2550] = 3102,
+	[2575] = 2576,
+	[2577] = 2578,
+	[2578] = 2579,
+	[2580] = 8388,
+	[2589] = 2590,
+	[2590] = 2591,
+	[2591] = 8721,
+	[2649] = 14916,
+	[2800] = 10310,
+	[2947] = 8316,
+	[2983] = 8696,
+	[3010] = 3009,
+	[3029] = 5201,
+	[3100] = 3538,
+	[3101] = 3464,
+	[3102] = 3413,
+	[3104] = 3811,
+	[3110] = 7799,
+	[3273] = 3274,
+	[3274] = 7924,
+	[3413] = 18260,
+	[3464] = 11611,
+	[3538] = 9785,
+	[3564] = 10248,
+	[3570] = 11993,
+	[3716] = 7809,
+	[3811] = 10662,
+	[3908] = 3909,
+	[3909] = 3910,
+	[3910] = 12180,
+	[4036] = 4037,
+	[4037] = 4038,
+	[4038] = 12656,
+	[4187] = 4188,
+	[4188] = 4189,
+	[4189] = 4190,
+	[4190] = 4191,
+	[4191] = 4192,
+	[4192] = 4193,
+	[4193] = 4194,
+	[4194] = 5041,
+	[5041] = 5042,
+	[5171] = 6774,
+	[5201] = 9849,
+	[5211] = 6798,
+	[5215] = 6783,
+	[5217] = 6793,
+	[5221] = 6800,
+	[5242] = 6192,
+	[5308] = 20658,
+	[5487] = 9634,
+	[6178] = 11578,
+	[6190] = 11554,
+	[6192] = 11549,
+	[6280] = 6281,
+	[6281] = 6282,
+	[6282] = 6283,
+	[6283] = 6286,
+	[6307] = 7804,
+	[6311] = 6314,
+	[6314] = 6315,
+	[6315] = 6316,
+	[6316] = 6317,
+	[6328] = 6331,
+	[6331] = 6332,
+	[6332] = 6333,
+	[6333] = 6334,
+	[6343] = 8198,
+	[6360] = 7813,
+	[6443] = 6444,
+	[6444] = 6445,
+	[6445] = 6446,
+	[6446] = 6447,
+	[6546] = 6547,
+	[6547] = 6548,
+	[6548] = 11572,
+	[6552] = 6554,
+	[6572] = 6574,
+	[6574] = 7379,
+	[6673] = 5242,
+	[6760] = 6761,
+	[6761] = 6762,
+	[6762] = 8623,
+	[6768] = 8637,
+	[6770] = 2070,
+	[6783] = 9913,
+	[6785] = 6787,
+	[6787] = 9866,
+	[6793] = 9845,
+	[6798] = 8983,
+	[6800] = 8992,
+	[6807] = 6808,
+	[6808] = 6809,
+	[6809] = 8972,
+	[7294] = 10298,
+	[7369] = 11608,
+	[7371] = 26177,
+	[7372] = 7373,
+	[7379] = 11600,
+	[7384] = 7887,
+	[7386] = 7405,
+	[7400] = 7402,
+	[7402] = 20559,
+	[7405] = 8380,
+	[7411] = 7412,
+	[7412] = 7413,
+	[7413] = 13920,
+	[7620] = 7731,
+	[7731] = 7732,
+	[7732] = 18248,
+	[7799] = 7800,
+	[7800] = 7801,
+	[7801] = 7802,
+	[7802] = 11762,
+	[7804] = 7805,
+	[7805] = 11766,
+	[7809] = 7810,
+	[7810] = 7811,
+	[7811] = 11774,
+	[7812] = 19438,
+	[7813] = 11784,
+	[7814] = 7815,
+	[7815] = 7816,
+	[7816] = 11778,
+	[7887] = 11584,
+	[7924] = 10846,
+	[8198] = 8204,
+	[8204] = 8205,
+	[8205] = 11580,
+	[8316] = 8317,
+	[8317] = 11770,
+	[8380] = 11596,
+	[8613] = 8617,
+	[8617] = 8618,
+	[8618] = 10768,
+	[8621] = 11293,
+	[8623] = 8624,
+	[8624] = 11299,
+	[8629] = 11285,
+	[8631] = 8632,
+	[8632] = 8633,
+	[8633] = 11289,
+	[8637] = 11303,
+	[8639] = 8640,
+	[8640] = 11273,
+	[8647] = 8649,
+	[8649] = 8650,
+	[8650] = 11197,
+	[8676] = 8724,
+	[8696] = 11305,
+	[8721] = 11279,
+	[8724] = 8725,
+	[8725] = 11267,
+	[8820] = 11604,
+	[8972] = 9745,
+	[8992] = 9829,
+	[8998] = 9000,
+	[9000] = 9892,
+	[9005] = 9823,
+	[9007] = 9824,
+	[9490] = 9747,
+	[9492] = 9493,
+	[9493] = 9752,
+	[9745] = 9880,
+	[9747] = 9898,
+	[9752] = 9894,
+	[9823] = 9827,
+	[9824] = 9826,
+	[9829] = 9830,
+	[9845] = 9846,
+	[9849] = 9850,
+	[9866] = 9867,
+	[9880] = 9881,
+	[9894] = 9896,
+	[10290] = 643,
+	[10291] = 1032,
+	[10292] = 10293,
+	[10298] = 10299,
+	[10299] = 10300,
+	[10300] = 10301,
+	[11197] = 11198,
+	[11267] = 11268,
+	[11268] = 11269,
+	[11273] = 11274,
+	[11274] = 11275,
+	[11279] = 11280,
+	[11280] = 11281,
+	[11281] = 25300,
+	[11285] = 11286,
+	[11289] = 11290,
+	[11293] = 11294,
+	[11299] = 11300,
+	[11300] = 31016,
+	[11303] = 25302,
+	[11549] = 11550,
+	[11550] = 11551,
+	[11551] = 25289,
+	[11554] = 11555,
+	[11555] = 11556,
+	[11564] = 11565,
+	[11565] = 11566,
+	[11566] = 11567,
+	[11567] = 25286,
+	[11572] = 11573,
+	[11573] = 11574,
+	[11580] = 11581,
+	[11584] = 11585,
+	[11596] = 11597,
+	[11600] = 11601,
+	[11601] = 25288,
+	[11604] = 11605,
+	[11608] = 11609,
+	[11609] = 20569,
+	[11762] = 11763,
+	[11766] = 11767,
+	[11770] = 11771,
+	[11774] = 11775,
+	[11778] = 11779,
+	[11779] = 11780,
+	[11784] = 11785,
+	[12294] = 21551,
+	[14916] = 14917,
+	[14917] = 14918,
+	[14918] = 14919,
+	[14919] = 14920,
+	[14920] = 14921,
+	[16827] = 16828,
+	[16828] = 16829,
+	[16829] = 16830,
+	[16830] = 16831,
+	[16831] = 16832,
+	[16832] = 3010,
+	[17253] = 17255,
+	[17255] = 17256,
+	[17256] = 17257,
+	[17257] = 17258,
+	[17258] = 17259,
+	[17259] = 17260,
+	[17260] = 17261,
+	[17735] = 17750,
+	[17750] = 17751,
+	[17751] = 17752,
+	[17767] = 17850,
+	[17850] = 17851,
+	[17851] = 17852,
+	[17852] = 17853,
+	[17853] = 17854,
+	[19244] = 19647,
+	[19438] = 19440,
+	[19440] = 19441,
+	[19441] = 19442,
+	[19442] = 19443,
+	[19478] = 19655,
+	[19505] = 19731,
+	[19655] = 19656,
+	[19656] = 19660,
+	[19731] = 19734,
+	[19734] = 19736,
+	[19876] = 19895,
+	[19888] = 19897,
+	[19891] = 19899,
+	[19895] = 19896,
+	[19897] = 19898,
+	[19899] = 19900,
+	[20154] = 21084,
+	[20252] = 20616,
+	[20559] = 20560,
+	[20616] = 20617,
+	[20658] = 20660,
+	[20660] = 20661,
+	[20661] = 20662,
+	[21551] = 21552,
+	[21552] = 21553,
+	[22568] = 22827,
+	[22571] = 1238074,
+	[22827] = 22828,
+	[22828] = 22829,
+	[22829] = 31018,
+	[22842] = 22895,
+	[22895] = 22896,
+	[23099] = 23109,
+	[23109] = 23110,
+	[23145] = 23147,
+	[23147] = 23148,
+	[23881] = 23892,
+	[23892] = 23893,
+	[23893] = 23894,
+	[23922] = 23923,
+	[23923] = 23924,
+	[23924] = 23925,
+	[23992] = 24439,
+	[24423] = 24577,
+	[24439] = 24444,
+	[24444] = 24445,
+	[24446] = 24447,
+	[24447] = 24448,
+	[24448] = 24449,
+	[24450] = 24452,
+	[24452] = 24453,
+	[24488] = 24505,
+	[24492] = 24502,
+	[24493] = 24497,
+	[24497] = 24500,
+	[24500] = 24501,
+	[24502] = 24503,
+	[24503] = 24504,
+	[24505] = 24506,
+	[24506] = 24507,
+	[24545] = 24549,
+	[24549] = 24550,
+	[24550] = 24551,
+	[24551] = 24552,
+	[24552] = 24553,
+	[24553] = 24554,
+	[24554] = 24555,
+	[24555] = 24629,
+	[24577] = 24578,
+	[24578] = 24579,
+	[24583] = 24586,
+	[24586] = 24587,
+	[24603] = 24597,
+	[24604] = 24605,
+	[24605] = 24603,
+	[24629] = 24630,
+	[24640] = 24583,
+	[24844] = 25008,
+	[25008] = 25009,
+	[25009] = 25010,
+	[25010] = 25011,
+	[25011] = 25012,
+	[26090] = 26187,
+	[26177] = 26178,
+	[26178] = 26179,
+	[26179] = 26201,
+	[26187] = 26188,
+	[26188] = 1264455,
+	[33388] = 33391,
+	[399956] = 1241582,
+	[399963] = 1241505,
+	[407995] = 1238069,
+	[414644] = 1235826,
+	[444678] = 444681,
+	[1235826] = 1235827,
+	[1238069] = 1238070,
+	[1238074] = 1238075,
+	[1238075] = 1238077,
+	[1240193] = 1464,
+	[1240365] = 1240366,
+	[1240366] = 1240367,
+	[1240367] = 1240368,
+	[1240927] = 1240928,
+	[1240928] = 1240929,
+	[1240929] = 1240930,
+	[1240943] = 1240954,
+	[1240944] = 1240955,
+	[1240945] = 1240956,
+	[1240946] = 1240957,
+	[1240947] = 1240958,
+	[1240948] = 1240959,
+	[1240949] = 1240960,
+	[1240950] = 1240961,
+	[1240951] = 1240962,
+	[1240952] = 1240963,
+	[1240953] = 1240964,
+	[1240954] = 1240965,
+	[1240955] = 1240966,
+	[1240956] = 1240967,
+	[1240957] = 1240968,
+	[1240959] = 1240970,
+	[1240960] = 1240971,
+	[1240961] = 1240972,
+	[1240962] = 1240973,
+	[1240963] = 1240974,
+	[1240964] = 1240976,
+	[1240965] = 1240977,
+	[1240966] = 1240979,
+	[1240967] = 1240980,
+	[1240968] = 1240981,
+	[1240970] = 1240983,
+	[1240971] = 1240984,
+	[1240972] = 1240985,
+	[1240973] = 1240986,
+	[1240974] = 1240987,
+	[1240976] = 1240988,
+	[1241505] = 1241507,
+	[1241507] = 1241508,
+	[1241508] = 1241509,
+	[1241582] = 1241584,
+	[1263849] = 1263850,
+	[1263850] = 1082,
+	[1264494] = 1264497,
+	[1264497] = 1264498,
+	[1264498] = 1264501,
+	[1264501] = 1264502,
+	[1264735] = 1264736,
+	[1264736] = 1264739,
+	[1264739] = 1264741,
+	[1264741] = 1264742,
+	[1264758] = 1264927,
+	[1264927] = 1264929,
+	[1264929] = 1264930,
+	[1264930] = 1264933,
+	[1265038] = 1265039,
+	[1265039] = 1265040,
+	[1265040] = 1265041,
+	[1265041] = 1265042,
+	[1265054] = 1265055,
+	[1265055] = 1265056,
+	[1265056] = 1265057,
+	[1265057] = 1265058,
+	[1265065] = 1265066,
+	[1265066] = 1265067,
+	[1265067] = 1265068,
+	[1265068] = 1265069,
+	[1265843] = 1265878,
+	[1265878] = 1265880,
+	[1265880] = 1265881,
+	[1265881] = 1265883,
+	[1265899] = 1265901,
+	[1265901] = 1265902,
+	[1265902] = 1265903,
+	[1265903] = 1265904,
+	[1316709] = 1325756,
+	[1325756] = 1325757,
+	[1325757] = 1325758,
+	[1328616] = 414644,
+	[1328617] = 1328616,
+	[1328618] = 22568,
+	[1329283] = 1329549,
+}
+local RANK_FACT = {
+	[1328618] = { rank = 1, level = 24, stepLo = 30, stepHi = 30, energy = 0.7 },
+	[22568] = { rank = 2, level = 32, stepLo = 45, stepHi = 50, energy = 1.2 },
+	[22827] = { rank = 3, level = 40, stepLo = 74, stepHi = 74, energy = 1.8 },
+	[22828] = { rank = 4, level = 48, stepLo = 115, stepHi = 115, energy = 2.5 },
+	[22829] = { rank = 5, level = 56, stepLo = 160, stepHi = 160, energy = 3.1 },
+	[31018] = { rank = 6, level = 60, stepLo = 181, stepHi = 181, energy = 3.3 },
+}
+local scaleCache = {}
+
+local function SpellIdFromTip(tip)
+	if not tip then return nil end
+	if tip.GetTooltipData then
+		local ok, data = pcall(tip.GetTooltipData, tip)
+		if ok and type(data) == "table" and not IsSecret(data) then
+			local link = data.hyperlink
+			if type(link) == "string" and not IsSecret(link) then
+				local id = PublicNumber(tonumber(link:match("spell:(%d+)")))
+				if id and id > 0 then return id end
+			end
+			local id = PublicNumber(data.id)
+			local spellType = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Spell
+			if id and id > 0 and spellType and not IsSecret(data.type) and data.type == spellType then return id end
+		end
+	end
+	if tip.GetSpell then
+		local ok, _name, second, third = pcall(tip.GetSpell, tip)
+		if ok then
+			local id = PublicNumber(third) or PublicNumber(second)
+			if id and id > 0 then return id end
+		end
+	end
+	return nil
+end
+
+local function ComboFromText(text)
+	if type(text) ~= "string" or text == "" or IsSecret(text) then return nil end
+	local hits = {}
+	local plain = PlainTip(text)
+	for n, lo, hi in plain:gmatch("(%d+)%s+points?%s*:?%s*(%d+)%s*%-%s*(%d+)%s+damage") do
+		hits[tonumber(n)] = { tonumber(lo), tonumber(hi) }
+	end
+	return hits
+end
+
+local function ComboFromRows(rows)
+	local hits = {}
+	local blob = ""
+	for i = 1, #rows do
+		local row = rows[i]
+		if row and not row.secret then
+			local left = PlainTip(row.l)
+			local right = PlainTip(row.r)
+			blob = blob .. "\n" .. left .. " " .. right
+			local n = tonumber(left:match("^(%d+)%s+points?"))
+			local lo, hi = (left .. " " .. right):match("(%d+)%s*%-%s*(%d+)%s+damage")
+			if n and lo and hi then hits[n] = { tonumber(lo), tonumber(hi) } end
+		end
+	end
+	local fromText = ComboFromText(blob)
+	if fromText then
+		for n, pair in pairs(fromText) do
+			if not hits[n] then hits[n] = pair end
+		end
+	end
+	return hits, blob
+end
+
+local function StepBounds(hits)
+	if not hits then return nil end
+	local lo, hi
+	for n = 2, 5 do
+		local prev, cur = hits[n - 1], hits[n]
+		if prev and cur then
+			local dlo = cur[1] - prev[1]
+			local dhi = cur[2] - prev[2]
+			if not lo or dlo < lo then lo = dlo end
+			if not lo or dhi < lo then lo = math.min(lo or dhi, dhi) end
+			if not hi or dlo > hi then hi = dlo end
+			if not hi or dhi > hi then hi = math.max(hi or dhi, dhi) end
+		end
+	end
+	return lo, hi
+end
+
+local function StepText(lo, hi)
+	if not lo or not hi then return nil end
+	if lo == hi then return "+" .. lo .. " damage" end
+	return "+" .. lo .. " to +" .. hi .. " damage"
+end
+
+local function EnergyFromText(text)
+	if type(text) ~= "string" or IsSecret(text) then return nil end
+	local energy = PlainTip(text):match("energy into%s+([%d%.]+)")
+	return energy
+end
+
+local function SpellDesc(id)
+	if not id then return nil end
+	if C_Spell and C_Spell.GetSpellDescription then
+		local ok, text = pcall(C_Spell.GetSpellDescription, id)
+		if ok and type(text) == "string" and text ~= "" and not IsSecret(text) then return text end
+	end
+	if GetSpellDescription then
+		local ok, text = pcall(GetSpellDescription, id)
+		if ok and type(text) == "string" and text ~= "" and not IsSecret(text) then return text end
+	end
+	return nil
+end
+
+local function RankFact(id)
+	if not id then return nil end
+	if scaleCache[id] then return scaleCache[id] end
+	local fact = {}
+	local stored = RANK_FACT[id]
+	if stored then
+		fact.rank = stored.rank
+		fact.level = stored.level
+		fact.stepLo = stored.stepLo
+		fact.stepHi = stored.stepHi
+		fact.energy = stored.energy
+	end
+	local text = SpellDesc(id)
+	if text then
+		local lo, hi = StepBounds(ComboFromText(text))
+		if lo and hi then
+			fact.stepLo = lo
+			fact.stepHi = hi
+		end
+		local energy = EnergyFromText(text)
+		if energy then fact.energy = tonumber(energy) or energy end
+	end
+	if C_Spell and C_Spell.GetSpellSubtext then
+		local ok, sub = pcall(C_Spell.GetSpellSubtext, id)
+		if ok and type(sub) == "string" and not IsSecret(sub) then
+			local rank = tonumber(sub:match("Rank%s+(%d+)"))
+			if rank then fact.rank = rank end
+		end
+	end
+	if (not fact.level or fact.level == 0) and C_Spell and C_Spell.GetSpellLevelLearned then
+		local ok, level = pcall(C_Spell.GetSpellLevelLearned, id)
+		if ok and not IsSecret(level) and type(level) == "number" and level > 0 then fact.level = level end
+	end
+	if not fact.stepLo then return nil end
+	scaleCache[id] = fact
+	return fact
+end
+
+local function ScaleRow(rows, left, right)
+	rows[#rows + 1] = {
+		l = left,
+		r = right or "",
+		lr = 0.84, lg = 0.83, lb = 0.79,
+		rr = 1, rg = 0.92, rb = 0.55,
+	}
+end
+
+local function AppendScale(rows, tip)
+	local hits, blob = ComboFromRows(rows)
+	local count = 0
+	for n = 1, 5 do
+		if hits[n] then count = count + 1 end
+	end
+	if count < 2 then return rows end
+	local out = {}
+	for i = 1, #rows do out[i] = rows[i] end
+	ScaleRow(out, "Scale", "")
+	local lo, hi = StepBounds(hits)
+	local step = StepText(lo, hi)
+	if step then ScaleRow(out, "Each extra point", step) end
+	if hits[1] and hits[5] then
+		local dlo = hits[5][1] - hits[1][1]
+		local dhi = hits[5][2] - hits[1][2]
+		local span = dlo == dhi and ("+" .. dlo .. " damage") or ("+" .. dlo .. " to +" .. dhi .. " damage")
+		ScaleRow(out, "5 points vs 1", span)
+	end
+	local energy = EnergyFromText(blob)
+	if energy then ScaleRow(out, "Each extra energy", "+" .. energy .. " damage") end
+	local level = UnitLevel and UnitLevel("player")
+	if level and not IsSecret(level) and type(level) == "number" and level > 0 then
+		ScaleRow(out, "Your level", tostring(level))
+	end
+	local id = SpellIdFromTip(tip)
+	local fact = id and RankFact(id)
+	if fact and fact.rank then
+		local label = "Rank " .. fact.rank
+		if fact.level and fact.level > 0 then label = label .. ", level " .. fact.level end
+		ScaleRow(out, label, (step or StepText(fact.stepLo, fact.stepHi) or "") .. " per point")
+	end
+	local seen = 0
+	local cur = id
+	while cur and seen < 8 do
+		seen = seen + 1
+		local nxt = NEXT_RANK[cur]
+		if not nxt then break end
+		cur = nxt
+		local later = RankFact(cur)
+		if later and later.stepLo then
+			local label = later.rank and ("Rank " .. later.rank) or "Next rank"
+			if later.level and later.level > 0 then label = label .. ", level " .. later.level end
+			local right = (StepText(later.stepLo, later.stepHi) or "") .. " per point"
+			if later.energy and (not energy or tostring(later.energy) ~= tostring(energy)) then
+				right = right .. ", +" .. later.energy .. " per energy"
+			end
+			ScaleRow(out, label, right)
+		end
+	end
+	return out
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -1663,6 +2365,7 @@ local function PaintPanel(panel)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
 	local spellTip = false
+	local scaleTip = false
 	if tip.GetSpell then
 		local okS, spellName = pcall(tip.GetSpell, tip)
 		spellTip = okS and type(spellName) == "string" and spellName ~= "" and not IsSecret(spellName)
@@ -1683,6 +2386,13 @@ local function PaintPanel(panel)
 			kept[#kept + 1] = { l = "Vendor", r = MoneyCol(VendorCopper(itemId)), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
 			kept[#kept + 1] = { l = "Auction", r = AuctionText(itemId, tip), lr = 0.84, lg = 0.83, lb = 0.79, rr = 1, rg = 1, rb = 1 }
 			rows = kept
+		end
+	end
+	if spellTip and not rows.secret then
+		local scaled = AppendScale(rows, tip)
+		if scaled ~= rows then
+			rows = scaled
+			scaleTip = true
 		end
 	end
 	if #rows == 0 then
@@ -1868,7 +2578,8 @@ local function PaintPanel(panel)
 				elseif not row.secret and key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
 					-- The rank table already names the section.
 				elseif (key == "Source" and (plainRow == "Source" or plainRow:find("Forever Drops", 1, true)))
-					or (key == "Worth" and plainRow == "Worth") then
+					or (key == "Worth" and plainRow == "Worth")
+					or (key == "Scale" and plainRow == "Scale") then
 					-- The section header already names this block.
 				else
 				list.fxGroup = nil
@@ -1999,6 +2710,7 @@ local function PaintPanel(panel)
 	end
 	if hasRight then needed = 360 end
 	if spellTip then needed = math.max(needed, 360) end
+	if scaleTip then needed = math.max(needed, 440) end
 	for i = 1, used do
 		local line = panel.lines[i]
 		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
