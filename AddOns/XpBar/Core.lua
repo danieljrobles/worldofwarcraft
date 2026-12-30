@@ -758,59 +758,104 @@ function Split.Compute(source, total, rested, mob, buffs)
 	return { total = total, base = left, parts = parts, missed = missed, missedXP = missedXP }
 end
 
+-- One entry per line: { text, bullet, gap }.
 function Split.Lines(r)
-	local line = Paint("3dff6a", Comma(r.total) .. " XP") .. Paint("d7d7de", " = ") .. Paint("ffffff", Comma(r.base) .. " base")
+	local list = { { text = Paint("3dff6a", Comma(r.total) .. " XP") } }
+	local function bullet(text) list[#list + 1] = { text = text, bullet = true } end
+	bullet(Paint("ffffff", Comma(r.base) .. " base"))
 	for _, p in ipairs(r.parts) do
-		line = line .. " " .. Paint(p.rested and "6eb6ff" or "ffcc33", "+" .. Split.Pct(p.pct) .. " from " .. p.name) .. Paint("d7d7de", " (" .. Comma(p.xp) .. ")")
+		bullet(Paint(p.rested and "6eb6ff" or "ffcc33", "+" .. Split.Pct(p.pct) .. " from " .. p.name) .. Paint("d7d7de", " (" .. Comma(p.xp) .. ")"))
 	end
-	local miss
 	if #r.missed > 0 then
-		local bits = {}
+		list[#list + 1] = { text = Paint("ff5050", "Missed XP"), gap = 6 }
 		for _, m in ipairs(r.missed) do
-			bits[#bits + 1] = Split.Amount(m.xp) .. " from " .. m.name .. " (" .. Split.Pct(m.pct) .. ")"
+			bullet(Paint("ff5050", Split.Amount(m.xp) .. " from " .. m.name .. " (" .. Split.Pct(m.pct) .. ")"))
 		end
-		miss = Paint("ff4040", "Missed XP: " .. table.concat(bits, ", "))
 	end
-	return line, miss
+	return list
 end
 
 function Split.Frame()
 	if Split.frame then return Split.frame end
 	local f = CreateFrame("Frame", "BurroXpSplit", UIParent)
 	f:SetFrameStrata("HIGH")
-	f:SetSize(10, 36)
+	f:SetClampedToScreen(true)
+	f:SetMovable(true)
 	f:EnableMouse(false)
-	f.line = MakeText(f, 13)
-	f.miss = MakeText(f, 13)
-	f.line:SetPoint("BOTTOM", f, "BOTTOM", 0, 0)
-	f.miss:SetPoint("BOTTOM", f.line, "TOP", 0, 3)
+	f:RegisterForDrag("LeftButton")
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0, 0, 0, 0.85)
+	f.rows = {}
+	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+	f:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		local x, y = self:GetLeft(), self:GetBottom()
+		if x and y then db.splitX, db.splitY = x, y end
+		Split.Place(self)
+	end)
 	f:SetScript("OnUpdate", function(self)
+		if self.moving then return end
 		local age = GetTime() - (self.at or 0)
-		if age > 6 then self:Hide() return end
-		self:SetAlpha(age > 5 and (6 - age) or 1)
+		if age > 8 then self:Hide() return end
+		self:SetAlpha(age > 7 and (8 - age) or 1)
 	end)
 	f:Hide()
 	Split.frame = f
 	return f
 end
 
+-- Lower left. Sits just above the chat tabs when chat fills that corner.
+function Split.Place(f)
+	local x, y = 16, 16
+	if type(db.splitX) == "number" and type(db.splitY) == "number" then
+		x, y = db.splitX, db.splitY
+	else
+		local chat = _G.ChatFrame1
+		if chat and chat.IsShown and chat:IsShown() then
+			local left, top = CallNum(chat.GetLeft, chat), CallNum(chat.GetTop, chat)
+			local k = (CallNum(chat.GetEffectiveScale, chat) or 1) / (UIParent:GetEffectiveScale() or 1)
+			if left and top and left * k < 200 and top * k < (UIParent:GetHeight() or 768) * 0.6 then
+				x, y = math.max(8, left * k), top * k + 36
+			end
+		end
+	end
+	f:ClearAllPoints()
+	f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x, y)
+end
+
 function Split.Show(r)
 	local f = Split.Frame()
-	local line, miss = Split.Lines(r)
-	f.line:SetText(line)
-	ShowStat(f.miss, miss)
-	f:ClearAllPoints()
-	local bar = FindXpBar()
-	local top = bar and bar.GetTop and CallNum(bar.GetTop, bar)
-	local scale = bar and bar.GetEffectiveScale and CallNum(bar.GetEffectiveScale, bar) or 1
-	local screen = (UIParent:GetHeight() or 768) * (UIParent:GetEffectiveScale() or 1)
-	if bar and top and top * scale > screen - 60 then
-		f:SetPoint("TOP", bar, "BOTTOM", 0, -6)
-	elseif bar then
-		f:SetPoint("BOTTOM", bar, "TOP", 0, 6)
-	else
-		f:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 140)
+	local list = Split.Lines(r)
+	if f.moving then list[#list + 1] = { text = Paint("d7d7de", "Drag to move. /xpbar move to lock."), gap = 6 } end
+	local pad, step, indent = 10, 18, 14
+	local y, width = pad, 0
+	for i, item in ipairs(list) do
+		local row = f.rows[i]
+		if not row then
+			row = { dot = MakeText(f, 14), text = MakeText(f, 14) }
+			row.dot:SetText("\226\128\162")
+			row.text:SetJustifyH("LEFT")
+			f.rows[i] = row
+		end
+		y = y + (item.gap or 0)
+		local x = pad + (item.bullet and indent or 0)
+		row.dot:ClearAllPoints()
+		row.dot:SetPoint("TOPLEFT", f, "TOPLEFT", pad, -y)
+		row.dot:SetShown(item.bullet and true or false)
+		row.text:ClearAllPoints()
+		row.text:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
+		row.text:SetText(item.text)
+		row.text:Show()
+		width = math.max(width, x + (row.text:GetStringWidth() or 0))
+		y = y + step
 	end
+	for i = #list + 1, #f.rows do
+		f.rows[i].dot:Hide()
+		f.rows[i].text:Hide()
+	end
+	f:SetSize(math.ceil(width + pad), y + pad - 3)
+	Split.Place(f)
 	f.at = GetTime()
 	f:SetAlpha(1)
 	f:Show()
@@ -953,7 +998,17 @@ function Split.Command(msg)
 		db.split = db.split == false
 		if not db.split and Split.frame then Split.frame:Hide() end
 		Split.Say("XP breakdown " .. (db.split and "on" or "off"))
-	elseif msg == "test" then
+	elseif msg == "reset" then
+		db.splitX, db.splitY = nil, nil
+		if Split.frame then Split.Place(Split.frame) end
+		Split.Say("XP breakdown is back in the lower left")
+	elseif msg == "test" or msg == "move" then
+		if msg == "move" then
+			local f = Split.Frame()
+			f.moving = not f.moving
+			f:EnableMouse(f.moving)
+			Split.Say(f.moving and "Drag the XP breakdown, then /xpbar move again" or "XP breakdown locked")
+		end
 		local known = Split.known
 		Split.known = true
 		local r = Split.Compute("kill", 103, 0, nil, { { key = "bag", name = "Sleeping Bag", pct = 3, kill = true } })
