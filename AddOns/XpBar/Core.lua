@@ -758,18 +758,20 @@ function Split.Compute(source, total, rested, mob, buffs)
 	return { total = total, base = left, parts = parts, missed = missed, missedXP = missedXP }
 end
 
--- One entry per line: { text, bullet, gap }.
+-- Table rows: { source, bonus, xp, rule = line above, gap }.
 function Split.Lines(r)
-	local list = { { text = Paint("3dff6a", Comma(r.total) .. " XP") } }
-	local function bullet(text) list[#list + 1] = { text = text, bullet = true } end
-	bullet(Paint("ffffff", Comma(r.base) .. " base"))
-	for _, p in ipairs(r.parts) do
-		bullet(Paint(p.rested and "6eb6ff" or "ffcc33", "+" .. Split.Pct(p.pct) .. " from " .. p.name) .. Paint("d7d7de", " (" .. Comma(p.xp) .. ")"))
+	local function row(hex, a, b, c, rule, gap)
+		return { Paint(hex, a), Paint(hex, b), Paint(hex, c), rule = rule, gap = gap }
 	end
+	local list = { row("a8a8b3", "Source", "Bonus", "XP"), row("ffffff", "Base", "", Comma(r.base), true) }
+	for _, p in ipairs(r.parts) do
+		list[#list + 1] = row(p.rested and "6eb6ff" or "ffcc33", p.name, "+" .. Split.Pct(p.pct), "+" .. Comma(p.xp))
+	end
+	list[#list + 1] = row("3dff6a", "Total", "", Comma(r.total), true)
 	if #r.missed > 0 then
-		list[#list + 1] = { text = Paint("ff5050", "Missed XP"), gap = 6 }
-		for _, m in ipairs(r.missed) do
-			bullet(Paint("ff5050", Split.Amount(m.xp) .. " from " .. m.name .. " (" .. Split.Pct(m.pct) .. ")"))
+		list[#list + 1] = row("ff5050", "Missed XP", "", "", false, 8)
+		for i, m in ipairs(r.missed) do
+			list[#list + 1] = row("ff5050", m.name, Split.Pct(m.pct), Split.Amount(m.xp), i == 1)
 		end
 	end
 	return list
@@ -827,34 +829,66 @@ end
 function Split.Show(r)
 	local f = Split.Frame()
 	local list = Split.Lines(r)
-	if f.moving then list[#list + 1] = { text = Paint("d7d7de", "Drag to move. /xpbar move to lock."), gap = 6 } end
-	local pad, step, indent = 10, 18, 14
-	local y, width = pad, 0
+	local pad, step, space = 10, 19, 18
+	local cols = { 90, 44, 40 }
 	for i, item in ipairs(list) do
 		local row = f.rows[i]
 		if not row then
-			row = { dot = MakeText(f, 14), text = MakeText(f, 14) }
-			row.dot:SetText("\226\128\162")
-			row.text:SetJustifyH("LEFT")
+			row = {}
+			for c = 1, 3 do
+				row[c] = MakeText(f, 14)
+				row[c]:SetJustifyH(c == 1 and "LEFT" or "RIGHT")
+			end
+			row.rule = f:CreateTexture(nil, "ARTWORK")
+			row.rule:SetColorTexture(1, 1, 1, 0.25)
+			row.rule:SetHeight(1)
 			f.rows[i] = row
 		end
+		for c = 1, 3 do
+			local cell = row[c]
+			cell:SetWidth(0)
+			cell:SetText(item[c])
+			local w = cell.GetUnboundedStringWidth and cell:GetUnboundedStringWidth() or cell:GetStringWidth()
+			cols[c] = math.max(cols[c], math.ceil(w or 0) + 2)
+		end
+	end
+	local inner = cols[1] + cols[2] + cols[3] + space * 2
+	local y = pad
+	for i, item in ipairs(list) do
+		local row = f.rows[i]
 		y = y + (item.gap or 0)
-		local x = pad + (item.bullet and indent or 0)
-		row.dot:ClearAllPoints()
-		row.dot:SetPoint("TOPLEFT", f, "TOPLEFT", pad, -y)
-		row.dot:SetShown(item.bullet and true or false)
-		row.text:ClearAllPoints()
-		row.text:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
-		row.text:SetText(item.text)
-		row.text:Show()
-		width = math.max(width, x + (row.text:GetStringWidth() or 0))
+		if item.rule then
+			row.rule:ClearAllPoints()
+			row.rule:SetPoint("TOPLEFT", f, "TOPLEFT", pad, -y)
+			row.rule:SetWidth(inner)
+			y = y + 5
+		end
+		row.rule:SetShown(item.rule and true or false)
+		local x = pad
+		for c = 1, 3 do
+			row[c]:ClearAllPoints()
+			row[c]:SetWidth(cols[c])
+			row[c]:SetPoint("TOPLEFT", f, "TOPLEFT", x, -y)
+			row[c]:Show()
+			x = x + cols[c] + space
+		end
 		y = y + step
 	end
 	for i = #list + 1, #f.rows do
-		f.rows[i].dot:Hide()
-		f.rows[i].text:Hide()
+		for c = 1, 3 do f.rows[i][c]:Hide() end
+		f.rows[i].rule:Hide()
 	end
-	f:SetSize(math.ceil(width + pad), y + pad - 3)
+	if f.moving then
+		if not f.hint then f.hint = MakeText(f, 12) end
+		f.hint:SetText(Paint("d7d7de", "Drag to move"))
+		f.hint:ClearAllPoints()
+		f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", pad, -(y + 4))
+		f.hint:Show()
+		y = y + 20
+	elseif f.hint then
+		f.hint:Hide()
+	end
+	f:SetSize(inner + pad * 2, y + pad - 4)
 	Split.Place(f)
 	f.at = GetTime()
 	f:SetAlpha(1)
