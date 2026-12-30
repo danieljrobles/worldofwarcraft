@@ -235,6 +235,8 @@ local function RateText(n)
 	return Comma(n)
 end
 
+local Split = { buffs = {}, kinds = {}, missedTotal = 0, ignore = {} }
+
 local function FillTip(s)
 	GameTooltip:SetText("Experience", 0.55, 0.82, 1)
 	GameTooltip:AddDoubleLine("Level", tostring(s.level), 0.8, 0.8, 0.8, 1, 1, 1)
@@ -254,6 +256,7 @@ local function FillTip(s)
 			GameTooltip:AddDoubleLine("After turn-in", after >= s.max and "level up" or (Comma(after) .. " / " .. Comma(s.max)), 0.8, 0.8, 0.8, 1, 1, 1)
 		end
 	end
+	if Split.FillTip then Split.FillTip() end
 	GameTooltip:Show()
 end
 
@@ -565,10 +568,416 @@ ticker:SetScript("OnUpdate", function(_, elapsed)
 	Refresh()
 end)
 
+-- Breakdown of each XP gain. The game reports only the total, so the split
+-- is worked back from the buffs that were up. Measured in play: percent
+-- bonuses add together on the base, rested then doubles that, and the rested
+-- pool drops by twice the rested bonus.
+
+Split.BAG_ITEM, Split.BAG_AURA, Split.FOOD_AURA = 211527, 429959, 1243969
+Split.FOOD_PLAIN = { [1294007] = true } -- Well Fed that grants the bonus without saying so
+Split.EXPECT = {
+	{ key = "bag", name = "Sleeping Bag", pct = 3, kill = true, quest = true },
+	{ key = "food", name = "Well Fed", pct = 5, kill = true },
+}
+
+function Split.Text(v)
+	if Secret(v) or type(v) ~= "string" then return nil end
+	return v
+end
+
+function Split.Round(n) return math.floor(n + 0.5) end
+
+function Split.Pct(n)
+	if math.abs(n - Split.Round(n)) < 0.05 then return Split.Round(n) .. "%" end
+	return string.format("%.1f%%", n)
+end
+
+function Split.Amount(n)
+	if n > 0 and n < 0.95 then return string.format("%.1f", n) end
+	return Comma(n)
+end
+
+function Split.Hidden()
+	if InCombatLockdown and InCombatLockdown() then return true end
+	if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+		local ok, hidden = pcall(C_Secrets.ShouldAurasBeSecret)
+		if not ok or Secret(hidden) or hidden then return true end
+	end
+	return false
+end
+
+function Split.AuraText(aura)
+	local get = C_TooltipInfo and C_TooltipInfo.GetUnitBuffByAuraInstanceID
+	local id = Num(aura.auraInstanceID)
+	if not get or not id then return nil end
+	local ok, data = pcall(get, "player", id)
+	if not ok or Secret(data) or type(data) ~= "table" or Secret(data.lines) or type(data.lines) ~= "table" then return nil end
+	local bits = {}
+	for i = 2, #data.lines do
+		local line = data.lines[i]
+		local text = not Secret(line) and type(line) == "table" and Split.Text(line.leftText)
+		if text then bits[#bits + 1] = text end
+	end
+	return (table.concat(bits, " "):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+
+-- Reads "Experience gained from kills increased by 5%." and its variants.
+function Split.Parse(text)
+	if not text then return nil end
+	local low = text:lower()
+	local at = low:find("experience", 1, true)
+	if not at then return nil end
+	local from = low:sub(math.max(1, at - 20), at)
+	if from:find("rested", 1, true) then return nil end
+	local tail = low:sub(at):match("^(.-%%)")
+	if not tail or not (tail:find("increas", 1, true) or from:find("increas", 1, true)) then return nil end
+	local pct = tonumber(tail:match("(%d+%.?%d*)%%$"))
+	if not pct or pct <= 0 then return nil end
+	local what = tail:match("from (.-) by ") or tail:match("from (.-) increased") or ""
+	what = what:gsub(" is$", ""):gsub("^slaying ", ""):gsub("^killing ", "")
+	if what == "" then
+		if from:find("quest", 1, true) then return { pct = pct, quest = true } end
+		return { pct = pct, kill = true, quest = true }
+	end
+	if what:find("quest", 1, true) then return { pct = pct, quest = true } end
+	if what:find("kill", 1, true) or what:find("monster", 1, true) or what:find("creature", 1, true) or what:find("enem", 1, true) then
+		return { pct = pct, kill = true }
+	end
+	return { pct = pct, kill = true, kind = (what:gsub("s$", "")) }
+end
+
+function Split.Read(aura)
+	local id = Num(aura.spellId)
+	local name = Split.Text(aura.name) or "Buff"
+	local b
+	if id == Split.BAG_AURA then
+		local stacks = math.max(1, Num(aura.applications) or 1)
+		b = { key = "bag", name = "Sleeping Bag", pct = stacks, kill = true, quest = true }
+	elseif id == Split.FOOD_AURA or Split.FOOD_PLAIN[id] then
+		b = { key = "food", name = "Well Fed", pct = 5, kill = true }
+	else
+		b = Split.Parse(Split.AuraText(aura))
+		if not b then return nil end
+		b.name = name
+		if name:lower() == "well fed" then b.key, b.name = "food", "Well Fed" end
+	end
+	local ends = Num(aura.expirationTime)
+	b.ends = ends and ends > 0 and ends or nil
+	return b
+end
+
+function Split.Char()
+	local ok, who = pcall(UnitName, "player")
+	who = ok and Split.Text(who) or "?"
+	if type(db.chars) ~= "table" then db.chars = {} end
+	if type(db.chars[who]) ~= "table" then db.chars[who] = {} end
+	return db.chars[who]
+end
+
+function Split.Scan()
+	if Split.Hidden() or not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return end
+	local found, seen = {}, {}
+	local function add(b)
+		if not b then return end
+		local key = b.key or b.name
+		if seen[key] then return end
+		seen[key] = true
+		found[#found + 1] = b
+	end
+	for i = 1, 40 do
+		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+		if not ok or Secret(aura) then return end
+		if not aura then break end
+		if Secret(aura.spellId) or Secret(aura.name) then return end
+		add(Split.Read(aura))
+	end
+	if not seen.food and C_UnitAuras.GetPlayerAuraBySpellID then
+		local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, Split.FOOD_AURA)
+		if ok and not Secret(aura) and aura then add(Split.Read(aura)) end
+	end
+	Split.buffs, Split.known = found, true
+	if seen.bag then Split.Char().bag = true end
+end
+
+function Split.Active()
+	local now, list = GetTime(), {}
+	for _, b in ipairs(Split.buffs) do
+		if not b.ends or b.ends > now then list[#list + 1] = b end
+	end
+	return list
+end
+
+function Split.OwnsBag()
+	local get = (C_Item and C_Item.GetItemCount) or GetItemCount
+	if (CallNum(get, Split.BAG_ITEM, true) or 0) > 0 then return true end
+	return Split.Char().bag and true or false
+end
+
+function Split.NoteUnit(unit)
+	if not (UnitCreatureType and UnitName) then return end
+	local ok, kind = pcall(UnitCreatureType, unit)
+	kind = ok and Split.Text(kind)
+	if not kind then return end
+	local okName, name = pcall(UnitName, unit)
+	name = okName and Split.Text(name)
+	if name then Split.kinds[name] = kind:lower() end
+end
+
+-- source: "kill", "quest" or "explore"
+function Split.Compute(source, total, rested, mob, buffs)
+	rested = math.max(0, math.min(rested or 0, total))
+	local boosted = total - rested
+	local parts, have, sum = {}, {}, 0
+	for _, b in ipairs(buffs) do
+		if b[source] and (not b.kind or (mob and Split.kinds[mob] == b.kind)) then
+			parts[#parts + 1] = { name = b.name, pct = b.pct }
+			sum = sum + b.pct
+			if b.key then have[b.key] = b.pct end
+		end
+	end
+	local exact = boosted / (1 + sum / 100)
+	local left = boosted
+	for _, p in ipairs(parts) do
+		p.xp = Split.Round(exact * p.pct / 100)
+		left = left - p.xp
+	end
+	if rested > 0 then
+		parts[#parts + 1] = { name = "Rested", pct = boosted > 0 and Split.Round(rested / boosted * 100) or 100, xp = rested, rested = true }
+	end
+	local missed, missedXP = {}, 0
+	if Split.known then
+		for _, e in ipairs(Split.EXPECT) do
+			local gap = e.pct - (have[e.key] or 0)
+			if e[source] and gap > 0 and not Split.ignore[e.key] and (e.key ~= "bag" or Split.OwnsBag()) then
+				local xp = exact * gap / 100
+				missed[#missed + 1] = { name = e.name, pct = gap, xp = xp }
+				missedXP = missedXP + xp
+			end
+		end
+	end
+	return { total = total, base = left, parts = parts, missed = missed, missedXP = missedXP }
+end
+
+function Split.Lines(r)
+	local line = Paint("3dff6a", Comma(r.total) .. " XP") .. Paint("d7d7de", " = ") .. Paint("ffffff", Comma(r.base) .. " base")
+	for _, p in ipairs(r.parts) do
+		line = line .. " " .. Paint(p.rested and "6eb6ff" or "ffcc33", "+" .. Split.Pct(p.pct) .. " from " .. p.name) .. Paint("d7d7de", " (" .. Comma(p.xp) .. ")")
+	end
+	local miss
+	if #r.missed > 0 then
+		local bits = {}
+		for _, m in ipairs(r.missed) do
+			bits[#bits + 1] = Split.Amount(m.xp) .. " from " .. m.name .. " (" .. Split.Pct(m.pct) .. ")"
+		end
+		miss = Paint("ff4040", "Missed XP: " .. table.concat(bits, ", "))
+	end
+	return line, miss
+end
+
+function Split.Frame()
+	if Split.frame then return Split.frame end
+	local f = CreateFrame("Frame", "BurroXpSplit", UIParent)
+	f:SetFrameStrata("HIGH")
+	f:SetSize(10, 36)
+	f:EnableMouse(false)
+	f.line = MakeText(f, 13)
+	f.miss = MakeText(f, 13)
+	f.line:SetPoint("BOTTOM", f, "BOTTOM", 0, 0)
+	f.miss:SetPoint("BOTTOM", f.line, "TOP", 0, 3)
+	f:SetScript("OnUpdate", function(self)
+		local age = GetTime() - (self.at or 0)
+		if age > 6 then self:Hide() return end
+		self:SetAlpha(age > 5 and (6 - age) or 1)
+	end)
+	f:Hide()
+	Split.frame = f
+	return f
+end
+
+function Split.Show(r)
+	local f = Split.Frame()
+	local line, miss = Split.Lines(r)
+	f.line:SetText(line)
+	ShowStat(f.miss, miss)
+	f:ClearAllPoints()
+	local bar = FindXpBar()
+	local top = bar and bar.GetTop and CallNum(bar.GetTop, bar)
+	local scale = bar and bar.GetEffectiveScale and CallNum(bar.GetEffectiveScale, bar) or 1
+	local screen = (UIParent:GetHeight() or 768) * (UIParent:GetEffectiveScale() or 1)
+	if bar and top and top * scale > screen - 60 then
+		f:SetPoint("TOP", bar, "BOTTOM", 0, -6)
+	elseif bar then
+		f:SetPoint("BOTTOM", bar, "TOP", 0, 6)
+	else
+		f:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 140)
+	end
+	f.at = GetTime()
+	f:SetAlpha(1)
+	f:Show()
+end
+
+function Split.FillTip()
+	if db and db.split == false then return end
+	local r = Split.last
+	if r then
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddDoubleLine("Last gain breakdown", Comma(r.total), 0.55, 0.82, 1, 1, 1, 1)
+		GameTooltip:AddDoubleLine("  Base", Comma(r.base), 0.8, 0.8, 0.8, 1, 1, 1)
+		for _, p in ipairs(r.parts) do
+			GameTooltip:AddDoubleLine("  +" .. Split.Pct(p.pct) .. " from " .. p.name, Comma(p.xp), 1, 0.8, 0.2, 1, 1, 1)
+		end
+		for _, m in ipairs(r.missed) do
+			GameTooltip:AddDoubleLine("  Missed " .. Split.Pct(m.pct) .. " from " .. m.name, Split.Amount(m.xp), 1, 0.25, 0.25, 1, 0.25, 0.25)
+		end
+	end
+	if Split.missedTotal > 0 then
+		GameTooltip:AddDoubleLine("Missed XP this session", Split.Amount(Split.missedTotal), 1, 0.25, 0.25, 1, 0.25, 0.25)
+	end
+end
+
+function Split.Pool() return CallNum(GetXPExhaustion) or 0 end
+
+function Split.WatchPool()
+	local pool = Split.Pool()
+	if Split.pool and pool < Split.pool then
+		if Split.batch then
+			Split.batch.spent = Split.batch.spent + (Split.pool - pool)
+		else
+			Split.early, Split.earlyAt = Split.pool - pool, GetTime()
+		end
+	end
+	Split.pool = pool
+end
+
+function Split.Flush()
+	Split.WatchPool()
+	local batch = Split.batch
+	Split.batch = nil
+	if not batch then return end
+	local killXP = 0
+	for _, g in ipairs(batch.gains) do
+		if g.source == "kill" then killXP = killXP + g.total end
+	end
+	local restedLeft = math.min(Split.Round(batch.spent / 2), math.floor(killXP / 2))
+	local all = { total = 0, base = 0, parts = {}, missed = {}, missedXP = 0 }
+	local index = {}
+	local function merge(list, item, tag)
+		local key = tag .. item.name
+		local slot = index[key]
+		if slot then slot.xp = slot.xp + item.xp return end
+		slot = { name = item.name, pct = item.pct, xp = item.xp, rested = item.rested }
+		index[key] = slot
+		list[#list + 1] = slot
+	end
+	for _, g in ipairs(batch.gains) do
+		local rested = g.rested or 0
+		if g.source == "kill" and rested == 0 and restedLeft > 0 then
+			rested = math.min(restedLeft, math.floor(g.total / 2))
+			restedLeft = restedLeft - rested
+		end
+		local r = Split.Compute(g.source, g.total, rested, g.mob, batch.buffs)
+		all.total, all.base, all.missedXP = all.total + r.total, all.base + r.base, all.missedXP + r.missedXP
+		for _, p in ipairs(r.parts) do merge(all.parts, p, "p") end
+		for _, m in ipairs(r.missed) do merge(all.missed, m, "m") end
+	end
+	Split.last = all
+	Split.missedTotal = Split.missedTotal + all.missedXP
+	Split.Show(all)
+end
+
+function Split.Gain(source, total, rested, mob)
+	if not total or total <= 0 or db.split == false then return end
+	if not Split.batch then
+		Split.Scan()
+		local early = Split.earlyAt and GetTime() - Split.earlyAt < 0.2 and Split.early or 0
+		Split.early, Split.earlyAt = nil, nil
+		Split.batch = { gains = {}, spent = early, buffs = Split.Active() }
+		-- The rested pool drops up to half a second after the chat line.
+		C_Timer.After(0.8, Split.Flush)
+	end
+	local gains = Split.batch.gains
+	gains[#gains + 1] = { source = source, total = total, rested = rested, mob = mob }
+end
+
+function Split.OnChat(event, text)
+	text = Split.Text(text)
+	if not text then return end
+	if event == "CHAT_MSG_SYSTEM" then
+		local n = text:match("^Discovered .*: (%d+) experience gained")
+		if n then Split.Gain("explore", tonumber(n)) end
+		return
+	end
+	local mob, n = text:match("^(.-) dies, you gain (%d+) experience")
+	local source = "kill"
+	if not n then
+		n = text:match("^You gain (%d+) experience")
+		if not n then return end
+		if not (text:find("group bonus", 1, true) or text:find("raid penalty", 1, true)) then source = "quest" end
+	end
+	local said = tonumber(text:match("%(%+?(%d+) exp .- bonus"))
+	Split.Gain(source, tonumber(n), said, mob)
+end
+
+Split.events = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "CHAT_MSG_COMBAT_XP_GAIN", "CHAT_MSG_SYSTEM", "UPDATE_EXHAUSTION", "PLAYER_XP_UPDATE", "PLAYER_REGEN_ENABLED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do
+	pcall(Split.events.RegisterEvent, Split.events, e)
+end
+pcall(Split.events.RegisterUnitEvent, Split.events, "UNIT_AURA", "player")
+Split.events:SetScript("OnEvent", function(_, event, arg)
+	EnsureDB()
+	if type(db.ignore) ~= "table" then db.ignore = {} end
+	Split.ignore = db.ignore
+	if event == "CHAT_MSG_COMBAT_XP_GAIN" or event == "CHAT_MSG_SYSTEM" then
+		Split.OnChat(event, arg)
+	elseif event == "UPDATE_EXHAUSTION" or event == "PLAYER_XP_UPDATE" then
+		Split.WatchPool()
+	elseif event == "PLAYER_TARGET_CHANGED" then
+		Split.NoteUnit("target")
+	elseif event == "UPDATE_MOUSEOVER_UNIT" then
+		Split.NoteUnit("mouseover")
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		Split.pool = Split.Pool()
+		C_Timer.After(2, function() Split.pool = Split.Pool(); Split.Scan() end)
+	elseif not Split.queued then
+		Split.queued = true
+		C_Timer.After(0.3, function() Split.queued = nil; Split.Scan() end)
+	end
+end)
+
+function Split.Say(text) print("|cff8fd0f0XP Bar|r  " .. text) end
+
+function Split.Command(msg)
+	if type(db.ignore) ~= "table" then db.ignore = {} end
+	Split.ignore = db.ignore
+	if msg == "split" then
+		db.split = db.split == false
+		if not db.split and Split.frame then Split.frame:Hide() end
+		Split.Say("XP breakdown " .. (db.split and "on" or "off"))
+	elseif msg == "test" then
+		local known = Split.known
+		Split.known = true
+		local r = Split.Compute("kill", 103, 0, nil, { { key = "bag", name = "Sleeping Bag", pct = 3, kill = true } })
+		Split.known = known
+		Split.Show(r)
+	elseif msg:match("^ignore") then
+		local key = msg:match("^ignore%s+(%a+)$")
+		if key ~= "food" and key ~= "bag" then
+			Split.Say("/xpbar ignore food  or  /xpbar ignore bag")
+			return true
+		end
+		db.ignore[key] = not db.ignore[key] or nil
+		Split.Say((key == "food" and "Well Fed" or "Sleeping Bag") .. (db.ignore[key] and " is no longer counted as missed" or " counts as missed again"))
+	else
+		return false
+	end
+	return true
+end
+
 SLASH_XPBAR1 = "/xpbar"
 SlashCmdList.XPBAR = function(msg)
 	EnsureDB()
 	msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if Split.Command(msg) then return end
 	if msg == "off" or msg == "hide" then
 		db.shown = false
 	elseif msg == "on" or msg == "show" then
