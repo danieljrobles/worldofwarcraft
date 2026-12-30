@@ -1461,6 +1461,153 @@ local function OwnerStillHovered(tip)
 	return overOK and over and true or false
 end
 
+-- Item stats and effects as short bullets. Anything not understood stays whole.
+local Effects = {}
+
+function Effects.Cap(text)
+	return (text:gsub("^%l", string.upper))
+end
+
+function Effects.Trim(text)
+	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- "1 |4Sec:Sec;" becomes "1 Sec".
+function Effects.Plural(text)
+	return (text:gsub("(%d[%d,]*)(%s*)|4([^:;]*):([^;]*);", function(n, gap, one, many)
+		return n .. gap .. (n == "1" and one or many)
+	end))
+end
+
+function Effects.Sentences(text)
+	local out = {}
+	text = text:gsub("\r", ""):gsub("([%.!%?])%s+(%u)", "%1\n%2"):gsub("([%.!%?])%s+(%d)", "%1\n%2")
+	for part in text:gmatch("[^\n]+") do
+		part = Effects.Trim(part)
+		if part ~= "" then
+			out[#out + 1] = (part:gsub("([^%.])%.$", "%1"))
+		end
+	end
+	return out
+end
+
+-- Split "5 A, 6 B, and 7 C" only when every piece reads on its own.
+function Effects.List(text)
+	local marked = text:gsub(",? and ", "\n"):gsub(", ", "\n")
+	local parts = {}
+	for part in marked:gmatch("[^\n]+") do parts[#parts + 1] = part end
+	if #parts < 2 then return { text } end
+	local numbers, words = true, true
+	for i = 1, #parts do
+		if not parts[i]:find("^%d") then numbers = false end
+		if not parts[i]:find("^%u%l+$") then words = false end
+	end
+	if numbers or words then return parts end
+	return { text }
+end
+
+function Effects.Plus(text)
+	if text:find("^%d") then return "+" .. text end
+	return Effects.Cap(text)
+end
+
+function Effects.Boon(text)
+	local what, amount, rest = text:match("^([%a%s]-) is increased by ([%d%.,]+%%?)(.*)$")
+	if what then
+		what = what:gsub("^experience gained from ", "experience from ")
+		return "+" .. amount .. " " .. what .. rest
+	end
+	amount, rest = text:match("^Restores ([%d,]+) (.+ per %d+ sec)$")
+	if amount then return "+" .. amount .. " " .. rest end
+	what, amount, rest = text:match("^[Ii]ncreases (.-) by ([%d%.,]+%%?)(.*)$")
+	if what and not what:find(" and ") and (rest == "" or rest:find("^ for [%d%.,]+ %a+$")) then
+		what = what:gsub("^your ", ""):gsub("^the ", "")
+		if not what:find("%d") then return "+" .. amount .. " " .. what .. rest end
+	end
+	return Effects.Cap(text)
+end
+
+function Effects.Parse(label, body)
+	local out = {}
+	local function add(kind, text) out[#out + 1] = { kind = kind, text = text } end
+	local cooldown
+	body = Effects.Trim(Effects.Plural(body))
+	local before, cd = body:match("^(.-)%s*%(([^%(%)]-[Cc]ooldown)%)$")
+	if before and before ~= "" then body, cooldown = before, cd end
+	local sentences = Effects.Sentences(body)
+	local changed = false
+	local notes = {}
+	for i = 1, #sentences do
+		local s = sentences[i]
+		local done = false
+		if label == "Use" then
+			local gain, span = s:match("^Restores (%d.-) (over [%d%.,]+ %a+)$")
+			if not gain then gain = s:match("^Restores (%d.-)$") end
+			if gain and not gain:find(" per ") and not gain:find(" every ") and not gain:find(" for ") and not gain:find(" but ") then
+				local parts = Effects.List(gain)
+				for p = 1, #parts do
+					add("bullet", "+" .. parts[p] .. (span and (" " .. span) or ""))
+				end
+				done, changed = true, true
+			elseif s:find("^Must remain seated") or s:find("^Usable only") then
+				notes[#notes + 1] = s
+				done, changed = true, true
+			else
+				local wait, verb, rest = s:match("^If you spend at least ([%d%.,]+ %a+) (%a+),? (.*)$")
+				local state, gains = (rest or ""):match("^you will become (.-) and gain (.+)$")
+				if state then
+					local list, dur = gains:match("^(.-) for ([%d%.,]+ %a+)$")
+					local head = Effects.Cap(state:lower())
+					if dur then head = head .. " for " .. dur else list = gains end
+					add("head", head .. " (after " .. wait .. " " .. verb .. ")")
+					local parts = Effects.List(list)
+					for p = 1, #parts do add("bullet", Effects.Plus(parts[p])) end
+					done, changed = true, true
+				end
+			end
+		end
+		if not done then
+			local extra = s:match("^Additionally, (.+)$") or s:match("^Also (.+)$")
+			local boon = Effects.Boon(extra or s)
+			if boon:find("^%+") then changed = true end
+			add("bullet", boon)
+		end
+	end
+	if #out == 0 and #notes == 0 then return nil end
+	if label == "Use" and not changed and #sentences < 2 then return nil end
+	for i = 1, #notes do add("note", notes[i]) end
+	if cooldown then add("note", cooldown) end
+	table.insert(out, 1, { kind = "head", text = label, first = true })
+	return out
+end
+
+-- Returns replacement rows for one item line, or nil to draw it as is.
+function Effects.Rows(row)
+	if row.secret or row.r ~= "" or type(row.l) ~= "string" then return nil end
+	local text = row.l
+	local r, g, b = row.lr, row.lg, row.lb
+	local hex, inner = text:match("^|c%x%x(%x%x%x%x%x%x)(.*)|r$")
+	if hex then
+		text = inner
+		r = tonumber(hex:sub(1, 2), 16) / 255
+		g = tonumber(hex:sub(3, 4), 16) / 255
+		b = tonumber(hex:sub(5, 6), 16) / 255
+	end
+	text = Effects.Plural(text)
+	if text:find("|", 1, true) then return nil end
+	if text:find("^[%+%-]%d[%d,%.]*%%? %a") and not text:find("\n") then
+		return { { kind = "bullet", text = text, r = r, g = g, b = b } }
+	end
+	local label, body = text:match("^(Use): (.+)$")
+	if not label then label, body = text:match("^(Equip): (.+)$") end
+	if not label then label, body = text:match("^(Chance on hit): (.+)$") end
+	if not label then return nil end
+	local out = Effects.Parse(label, body)
+	if not out then return nil end
+	for i = 1, #out do out[i].r, out[i].g, out[i].b = r, g, b end
+	return out
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -1542,6 +1689,7 @@ local function PaintPanel(panel)
 			panel.lines[used] = line
 		end
 		-- A reused line keeps the last width and justify. Worth then draws on the far side.
+		line.indent = nil
 		line:ClearAllPoints()
 		if line.SetWidth then pcall(line.SetWidth, line, 0) end
 		if line.SetWordWrap then line:SetWordWrap(false) end
@@ -1619,12 +1767,59 @@ local function PaintPanel(panel)
 			for i = 1, #list do
 				local row = list[i]
 				local plainRow = row.secret and "" or PlainTip(row.l)
-				if not row.secret and key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
+				local effects = (key == "Item" and i > 1) and Effects.Rows(row) or nil
+				if effects then
+					local nextFx = list[i + 1] and Effects.Rows(list[i + 1]) or nil
+					local group = effects[1].kind == "head" and effects[1].text or "stat"
+					local nextGroup = nextFx and (nextFx[1].kind == "head" and nextFx[1].text or "stat")
+					for e = 1, #effects do
+						local fx = effects[e]
+						local indent = 0
+						if fx.first and group ~= "Use" and list.fxGroup == group then
+							fx.skip = true
+						elseif fx.kind == "head" then
+							if not fx.first then y = y - 6 elseif i > 2 then y = y - 4 end
+						elseif fx.kind == "bullet" then
+							indent = 14
+							local dot = take()
+							dot:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, y)
+							dot:SetText("\226\128\162")
+							dot:SetTextColor(fx.r, fx.g, fx.b)
+						elseif effects[e - 1] and effects[e - 1].kind ~= "note" then
+							y = y - 4
+						end
+						if not fx.skip then
+									local line = take()
+									line.indent = indent
+									line:SetPoint("TOPLEFT", panel, "TOPLEFT", 10 + indent, y)
+									local fxW = wrapFull - indent
+									line:SetWidth(fxW)
+									line:SetText(fx.text)
+									if fx.kind == "head" then
+										line:SetTextColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3])
+									elseif fx.kind == "note" then
+										line:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+									else
+										line:SetTextColor(fx.r, fx.g, fx.b)
+									end
+									local wide = (line.GetUnboundedStringWidth and line:GetUnboundedStringWidth()) or line:GetStringWidth() or 0
+									line:SetWordWrap(true)
+									local fxH = 17
+									if wide > fxW + 2 then
+										fxH = math.max(math.ceil(wide / math.max(40, fxW - 16)) * 14 + 4, (FontHeight(line) or 0) + 4)
+									end
+									y = y - fxH
+									end
+					end
+					if nextGroup ~= group or group == "Use" then y = y - 6 end
+					list.fxGroup = group
+				elseif not row.secret and key == "Gear" and (plainRow == "GearQuest" or plainRow == "") then
 					-- The rank table already names the section.
 				elseif (key == "Source" and (plainRow == "Source" or plainRow:find("Forever Drops", 1, true)))
 					or (key == "Worth" and plainRow == "Worth") then
 					-- The section header already names this block.
 				else
+				list.fxGroup = nil
 				local left = take()
 				left:ClearAllPoints()
 				left:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
@@ -1719,7 +1914,7 @@ local function PaintPanel(panel)
 			local okS, stringW = pcall(line.GetStringWidth, line)
 			if line.SetWordWrap then line:SetWordWrap(true) end
 			if okS and not IsSecret(stringW) and type(stringW) == "number" then
-				needed = math.max(needed, stringW + 28)
+				needed = math.max(needed, stringW + 28 + (line.indent or 0))
 			else
 				missed = true
 			end
