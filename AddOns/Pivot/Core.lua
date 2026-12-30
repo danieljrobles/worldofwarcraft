@@ -610,6 +610,183 @@ local function SoloOn(bucket)
 	return ok and live and true or false
 end
 
+-- Map dots are drawn by Pivot itself. They never enter TomTom's waypoint
+-- list, so the arrow keeps its target even when TomTom picks the closest one.
+local Dots = { live = {}, spare = {}, count = 0, color = { 0.35, 0.75, 1 } }
+
+function Dots.Lib()
+	if not LibStub then return end
+	local ok, lib = pcall(LibStub, "HereBeDragons-Pins-2.0", true)
+	if ok then return lib end
+end
+
+function Dots.Key(cat, bucket)
+	return tostring(cat and cat.key) .. ":" .. tostring(bucket.id or bucket.name)
+end
+
+function Dots.Disc(parent, layer, size)
+	local tex = parent:CreateTexture(nil, layer)
+	tex:SetSize(size, size)
+	tex:SetPoint("CENTER", 0, 0)
+	tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+	local mask = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+	if parent.CreateMaskTexture and tex.AddMaskTexture then
+		local m = parent:CreateMaskTexture()
+		m:SetTexture(mask, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		m:SetAllPoints(tex)
+		tex:AddMaskTexture(m)
+	elseif tex.SetMask then
+		tex:SetMask(mask)
+	end
+	return tex
+end
+
+function Dots.Repaint()
+	if ui and ui.Refresh then ui.Refresh() end
+end
+
+function Dots.Remove(key)
+	local dot = Dots.live[key]
+	if not dot then return end
+	Dots.live[key] = nil
+	Dots.count = Dots.count - 1
+	local lib = Dots.Lib()
+	if lib then
+		pcall(lib.RemoveWorldMapIcon, lib, "Pivot", dot.world)
+		pcall(lib.RemoveMinimapIcon, lib, "Pivot", dot.mini)
+	end
+	dot.world:Hide()
+	dot.mini:Hide()
+	dot.world.dot, dot.mini.dot = nil, nil
+	dot.ref, dot.cat = nil, nil
+	Dots.spare[#Dots.spare + 1] = dot
+end
+
+function Dots.Icon(size)
+	local icon = CreateFrame("Button", nil, UIParent)
+	icon:Hide()
+	icon:SetSize(size, size)
+	icon:RegisterForClicks("RightButtonUp")
+	Dots.Disc(icon, "ARTWORK", size):SetVertexColor(0, 0, 0, 0.9)
+	local c = Dots.color
+	Dots.Disc(icon, "OVERLAY", size - 4):SetVertexColor(c[1], c[2], c[3], 1)
+	icon:SetScript("OnEnter", function(self)
+		if not self.dot then return end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(self.dot.name, 1, 1, 1)
+		GameTooltip:AddLine("Right-click to remove this dot.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	icon:SetScript("OnClick", function(self)
+		if not self.dot then return end
+		GameTooltip:Hide()
+		Dots.Remove(self.dot.key)
+		Dots.Repaint()
+	end)
+	return icon
+end
+
+function Dots.Add(cat, bucket, point)
+	local lib = Dots.Lib()
+	local key = Dots.Key(cat, bucket)
+	if not lib or Dots.live[key] then return false end
+	local dot = table.remove(Dots.spare) or { world = Dots.Icon(14), mini = Dots.Icon(12) }
+	dot.key, dot.name = key, bucket.name or "Area"
+	dot.cat, dot.ref = cat, bucket.ref
+	dot.pending = cat.refresh and bucket.done < bucket.total or false
+	dot.world.dot, dot.mini.dot = dot, dot
+	local ok, added = pcall(lib.AddWorldMapIconMap, lib, "Pivot", dot.world, point.map, point.x, point.y, 3)
+	if not ok or not added then
+		dot.world.dot, dot.mini.dot = nil, nil
+		Dots.spare[#Dots.spare + 1] = dot
+		return false
+	end
+	pcall(lib.AddMinimapIconWorld, lib, "Pivot", dot.mini, point.instance, point.wx, point.wy, false)
+	Dots.live[key] = dot
+	Dots.count = Dots.count + 1
+	return true
+end
+
+function Dots.Ready()
+	local hbd = Dragons()
+	if hbd and Dots.Lib() then return hbd end
+	Say("The map library is not loaded. Enable TomTom to place dots.")
+end
+
+function Dots.Toggle(bucket)
+	local cat = Current()
+	local key = Dots.Key(cat, bucket)
+	if Dots.live[key] then
+		Dots.Remove(key)
+		Dots.Repaint()
+		return
+	end
+	local hbd = Dots.Ready()
+	if not hbd then return end
+	local point = PointOf(bucket, hbd)
+	if not point or not Dots.Add(cat, bucket, point) then
+		Say("No map point for " .. (bucket.name or "that place"))
+		return
+	end
+	Dots.Repaint()
+end
+
+function Dots.ToggleAll()
+	if Dots.count > 0 then
+		for key in pairs(Dots.live) do Dots.Remove(key) end
+		Say("Map dots cleared.")
+		Dots.Repaint()
+		return
+	end
+	local hbd = Dots.Ready()
+	if not hbd then return end
+	local cat = Current()
+	if not cat or type(cat.cache) ~= "table" then
+		Say(cat and cat.near and "Search for an item first." or "The list is still loading.")
+		return
+	end
+	if not ZoneOpen() and not cat.near then
+		Say("Open one zone first. Marking a whole continent is too many dots.")
+		return
+	end
+	local query = ui and ui.search and ui.search:GetText() or ""
+	local rows = Aggregate(cat.cache, cat.pivots[#cat.pivots].key, query)
+	local pool = {}
+	for i = 1, #rows do
+		local bucket = rows[i]
+		if bucket.done < bucket.total then
+			local point = PointOf(bucket, hbd)
+			if point then pool[#pool + 1] = { bucket = bucket, point = point } end
+		end
+	end
+	local limit = #pool
+	if cat.near and limit > 12 then
+		table.sort(pool, function(a, b)
+			return (a.bucket.yards or 999999) < (b.bucket.yards or 999999)
+		end)
+		limit = 12
+	end
+	for i = 1, limit do Dots.Add(cat, pool[i].bucket, pool[i].point) end
+	if Dots.count == 0 then
+		Say("No unfinished places with a map point in this view.")
+		return
+	end
+	Say(Dots.count .. (Dots.count == 1 and " dot" or " dots") .. " on the map. Your TomTom arrow stays where it is.")
+	Dots.Repaint()
+end
+
+-- Drop a dot once its place is finished.
+function Dots.Sweep()
+	for key, dot in pairs(Dots.live) do
+		if dot.pending and dot.cat.refresh then
+			local leaf = { ref = dot.ref, area = dot.name, done = false }
+			dot.cat.refresh({ leaf })
+			if leaf.done then Dots.Remove(key) end
+		end
+	end
+end
+
 local function Build()
 	if ui then return ui end
 	local db = EnsureDB()
@@ -682,8 +859,32 @@ local function Build()
 	closeLab:SetText("x")
 	closeLab:SetTextColor(INK.text[1], INK.text[2], INK.text[3])
 	close:SetScript("OnClick", function() f:Hide() end)
+
+	local dotsBtn = BurroSkin.Button(f)
+	dotsBtn:SetSize(84, 20)
+	dotsBtn:SetPoint("RIGHT", close, "LEFT", -6, 0)
+	dotsBtn:SetText("Map dots")
+	dotsBtn:SetScript("OnClick", function() Dots.ToggleAll() end)
+	dotsBtn:SetScript("OnEnter", function(self)
+		self:SetBackdropBorderColor(INK.accent[1], INK.accent[2], INK.accent[3], 1)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Map dots", 1, 1, 1)
+		if Dots.count > 0 then
+			GameTooltip:AddLine("Clear all " .. Dots.count .. " map dots.", 0.8, 0.8, 0.8, true)
+		else
+			GameTooltip:AddLine("Put a dot on the map for every unfinished place in this zone. Your TomTom arrow stays where it is.", 0.8, 0.8, 0.8, true)
+		end
+		GameTooltip:Show()
+	end)
+	dotsBtn:SetScript("OnLeave", function(self)
+		GameTooltip:Hide()
+		PaintChip(self, Dots.count > 0)
+	end)
+	f.dotsBtn = dotsBtn
+	sub:SetPoint("RIGHT", -(8 + 22 + 6 + 84 + 8), 0)
+	sub:SetWordWrap(false)
 	if BurroSkin.FitHeader then
-		BurroSkin.FitHeader(f, { title = title, close = close, titleX = 14, titleY = -10, titleMin = 80 })
+		BurroSkin.FitHeader(f, { title = title, close = close, buttons = { dotsBtn }, titleX = 14, titleY = -10, titleMin = 80 })
 	end
 
 	local bar = CreateFrame("Frame", nil, f)
@@ -1129,7 +1330,35 @@ local function Build()
 			GameTooltip:Show()
 		end)
 		row.addBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
+		local dotBtn = CreateFrame("Button", nil, row)
+		dotBtn:SetSize(18, 18)
+		dotBtn:SetPoint("RIGHT", row.addBtn, "LEFT", -2, 0)
+		dotBtn:SetFrameLevel((row:GetFrameLevel() or 1) + 2)
+		dotBtn:RegisterForClicks("LeftButtonUp")
+		dotBtn.ring = Dots.Disc(dotBtn, "ARTWORK", 10)
+		dotBtn.fill = Dots.Disc(dotBtn, "OVERLAY", 6)
+		function dotBtn:Paint(hover)
+			local c = (self.lit or hover) and Dots.color or INK.muted
+			self.ring:SetVertexColor(c[1], c[2], c[3], 1)
+			if self.lit then
+				self.fill:SetVertexColor(c[1], c[2], c[3], 1)
+			else
+				self.fill:SetVertexColor(INK.bg[1], INK.bg[2], INK.bg[3], 1)
+			end
+		end
+		dotBtn:SetScript("OnEnter", function(self)
+			self:Paint(true)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(self.lit and "Remove map dot" or "Add map dot", 1, 1, 1)
+			GameTooltip:AddLine("Marks this place on the map. Your TomTom arrow stays where it is.", 0.8, 0.8, 0.8, true)
+			GameTooltip:Show()
+		end)
+		dotBtn:SetScript("OnLeave", function(self)
+			self:Paint(false)
+			GameTooltip:Hide()
+		end)
+		row.dotBtn = dotBtn
+		row.name:SetPoint("RIGHT", dotBtn, "LEFT", -4, 0)
 		row:SetScript("OnMouseWheel", function(_, delta)
 			local cur = scroll:GetVerticalScroll() or 0
 			local maxv = 0
@@ -1217,6 +1446,8 @@ local function Build()
 		end
 		PaintChip(f.hideBtn, db.hideDone)
 		PaintChip(f.routeBtn, #routePins > 0)
+		f.dotsBtn:SetText(Dots.count > 0 and "Clear dots" or "Map dots")
+		PaintChip(f.dotsBtn, Dots.count > 0)
 		if #routePins == 0 and not ZoneOpen() and not cat.near and f.routeBtn.label then
 			f.routeBtn.label:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
 		end
@@ -1375,7 +1606,14 @@ local function Build()
 				row.name:SetText(bucket.name)
 				if finest then
 					row.addBtn:Show()
-					row.name:SetPoint("RIGHT", row.addBtn, "LEFT", -4, 0)
+					row.dotBtn:Show()
+					row.dotBtn.lit = Dots.live[Dots.Key(cat, bucket)] and true or false
+					row.dotBtn:Paint(false)
+					row.dotBtn:SetScript("OnClick", function()
+						GameTooltip:Hide()
+						Dots.Toggle(bucket)
+					end)
+					row.name:SetPoint("RIGHT", row.dotBtn, "LEFT", -4, 0)
 					local on = SoloOn(bucket)
 					row.addBtn.lit = on
 					row.addBtn.label:SetText(on and "-" or "+")
@@ -1389,6 +1627,7 @@ local function Build()
 					end)
 				else
 					row.addBtn:Hide()
+					row.dotBtn:Hide()
 					row.name:SetPoint("RIGHT", row.done, "LEFT", -8, 0)
 				end
 				if cat.near then
@@ -1603,6 +1842,7 @@ local function TouchShown(onlyName)
 	if cat and cat.refresh and cat.cache then
 		cat.refresh(cat.cache, onlyName)
 	end
+	Dots.Sweep()
 	if ui and ui:IsShown() and ui.Refresh then ui.Refresh() end
 end
 
