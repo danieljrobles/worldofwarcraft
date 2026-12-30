@@ -758,46 +758,97 @@ function Split.Compute(source, total, rested, mob, buffs)
 	return { total = total, base = left, parts = parts, missed = missed, missedXP = missedXP }
 end
 
--- Table rows: { source, bonus, xp, rule = line above, gap }.
+function Split.Hex(c)
+	return string.format("%02x%02x%02x", Split.Round(c[1] * 255), Split.Round(c[2] * 255), Split.Round(c[3] * 255))
+end
+
+-- Table rows: { source, bonus, xp, rule = line above, gap, stripe }.
 function Split.Lines(r)
+	local S = BurroSkin
+	local text, muted, accent, green = Split.Hex(S.text), Split.Hex(S.muted), Split.Hex(S.accent), Split.Hex(S.green)
+	local red = "f06050"
 	local function row(hex, a, b, c, rule, gap)
 		return { Paint(hex, a), Paint(hex, b), Paint(hex, c), rule = rule, gap = gap }
 	end
-	local list = { row("a8a8b3", "Source", "Bonus", "XP"), row("ffffff", "Base", "", Comma(r.base), true) }
-	for _, p in ipairs(r.parts) do
-		list[#list + 1] = row(p.rested and "6eb6ff" or "ffcc33", p.name, "+" .. Split.Pct(p.pct), "+" .. Comma(p.xp))
+	local list = { row(muted, "Source", "Bonus", "XP"), row(text, "Base", "", Comma(r.base), true) }
+	for i, p in ipairs(r.parts) do
+		local item = row(p.rested and "8fb4e0" or accent, p.name, "+" .. Split.Pct(p.pct), "+" .. Comma(p.xp))
+		item.stripe = i % 2 == 1
+		list[#list + 1] = item
 	end
-	list[#list + 1] = row("3dff6a", "Total", "", Comma(r.total), true)
+	list[#list + 1] = row(green, "Total", "", Comma(r.total), true)
 	if #r.missed > 0 then
-		list[#list + 1] = row("ff5050", "Missed XP", "", "", false, 8)
+		list[#list + 1] = row(red, "Missed XP", "", "", false, 8)
 		for i, m in ipairs(r.missed) do
-			list[#list + 1] = row("ff5050", m.name, Split.Pct(m.pct), Split.Amount(m.xp), i == 1)
+			local item = row(red, m.name, Split.Pct(m.pct), Split.Amount(m.xp), i == 1)
+			item.stripe = i % 2 == 0
+			list[#list + 1] = item
 		end
 	end
 	return list
 end
 
+function Split.Label(parent, template)
+	local label = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
+	label:SetTextColor(1, 1, 1)
+	return label
+end
+
+function Split.Save(f)
+	local x, y = f:GetLeft(), f:GetBottom()
+	local k = f:GetScale() or 1
+	if x and y then db.splitX, db.splitY = x * k, y * k end
+end
+
 function Split.Frame()
 	if Split.frame then return Split.frame end
-	local f = CreateFrame("Frame", "BurroXpSplit", UIParent)
+	local S = BurroSkin
+	local f = CreateFrame("Frame", "BurroXpSplit", UIParent, "BackdropTemplate")
 	f:SetFrameStrata("HIGH")
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
 	f:EnableMouse(false)
 	f:RegisterForDrag("LeftButton")
-	local bg = f:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints()
-	bg:SetColorTexture(0, 0, 0, 0.85)
+	S.Paint(f)
+	f:SetScale(tonumber(db.splitScale) or 1)
+	f.title = Split.Label(f, "GameFontNormal")
+	f.title:SetText("XP Gain")
+	S.Ink(f.title, "accent")
+	f.close = S.Mark(f, "x")
+	f.close:SetPoint("TOPRIGHT", -8, -8)
+	f.close:SetScript("OnClick", function()
+		if f.moving then Split.Command("move") end
+		f:Hide()
+	end)
+	S.FitHeader(f, { title = f.title, close = f.close, titleX = 12, titleY = -12, titleMin = 80 })
+	-- The corner grip scales the whole panel so the table stays in proportion.
+	local grip = S.Resize(f, {
+		minW = 120, minH = 60, maxW = 900, maxH = 900,
+		onReset = function() f.resetting = true end,
+		onStop = function(host, w)
+			local k = 1
+			if not host.resetting and host.fitW then
+				k = math.max(0.7, math.min(2, (host:GetScale() or 1) * w / host.fitW))
+			end
+			host.resetting = nil
+			local left, top, old = host:GetLeft(), host:GetTop(), host:GetScale() or 1
+			db.splitScale = k
+			host:SetScale(k)
+			host:SetSize(host.fitW, host.fitH)
+			if left and top then db.splitX, db.splitY = left * old, top * old - host.fitH * k end
+			Split.Place(host)
+		end,
+	})
+	grip:HookScript("OnDragStop", function() f.at = GetTime() end)
 	f.rows = {}
 	f:SetScript("OnDragStart", function(self) self:StartMoving() end)
 	f:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
-		local x, y = self:GetLeft(), self:GetBottom()
-		if x and y then db.splitX, db.splitY = x, y end
+		Split.Save(self)
 		Split.Place(self)
 	end)
 	f:SetScript("OnUpdate", function(self)
-		if self.moving then return end
+		if self.moving or (self.burroGrip and self.burroGrip.drag) then return end
 		local age = GetTime() - (self.at or 0)
 		if age > 8 then self:Hide() return end
 		self:SetAlpha(age > 7 and (8 - age) or 1)
@@ -822,26 +873,32 @@ function Split.Place(f)
 			end
 		end
 	end
+	local k = f:GetScale() or 1
 	f:ClearAllPoints()
-	f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x, y)
+	f:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x / k, y / k)
 end
 
 function Split.Show(r)
+	if not BurroSkin then return end
 	local f = Split.Frame()
+	if f.burroGrip and f.burroGrip.drag then return end
+	local S = BurroSkin
 	local list = Split.Lines(r)
-	local pad, step, space = 10, 19, 18
+	local pad, step, space = 12, 19, 18
 	local cols = { 90, 44, 40 }
 	for i, item in ipairs(list) do
 		local row = f.rows[i]
 		if not row then
 			row = {}
 			for c = 1, 3 do
-				row[c] = MakeText(f, 14)
+				row[c] = Split.Label(f)
 				row[c]:SetJustifyH(c == 1 and "LEFT" or "RIGHT")
 			end
 			row.rule = f:CreateTexture(nil, "ARTWORK")
-			row.rule:SetColorTexture(1, 1, 1, 0.25)
+			row.rule:SetColorTexture(S.edge[1], S.edge[2], S.edge[3], 0.8)
 			row.rule:SetHeight(1)
+			row.stripe = f:CreateTexture(nil, "BORDER")
+			row.stripe:SetColorTexture(S.chip[1], S.chip[2], S.chip[3], 1)
 			f.rows[i] = row
 		end
 		for c = 1, 3 do
@@ -853,7 +910,7 @@ function Split.Show(r)
 		end
 	end
 	local inner = cols[1] + cols[2] + cols[3] + space * 2
-	local y = pad
+	local y = 38
 	for i, item in ipairs(list) do
 		local row = f.rows[i]
 		y = y + (item.gap or 0)
@@ -864,6 +921,10 @@ function Split.Show(r)
 			y = y + 5
 		end
 		row.rule:SetShown(item.rule and true or false)
+		row.stripe:ClearAllPoints()
+		row.stripe:SetPoint("TOPLEFT", f, "TOPLEFT", pad - 4, -(y - 3))
+		row.stripe:SetSize(inner + 8, step)
+		row.stripe:SetShown(item.stripe and true or false)
 		local x = pad
 		for c = 1, 3 do
 			row[c]:ClearAllPoints()
@@ -877,10 +938,11 @@ function Split.Show(r)
 	for i = #list + 1, #f.rows do
 		for c = 1, 3 do f.rows[i][c]:Hide() end
 		f.rows[i].rule:Hide()
+		f.rows[i].stripe:Hide()
 	end
 	if f.moving then
-		if not f.hint then f.hint = MakeText(f, 12) end
-		f.hint:SetText(Paint("d7d7de", "Drag to move"))
+		if not f.hint then f.hint = Split.Label(f, "GameFontHighlightSmall") end
+		f.hint:SetText(Paint(Split.Hex(S.muted), "Drag to move"))
 		f.hint:ClearAllPoints()
 		f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", pad, -(y + 4))
 		f.hint:Show()
@@ -888,7 +950,8 @@ function Split.Show(r)
 	elseif f.hint then
 		f.hint:Hide()
 	end
-	f:SetSize(inner + pad * 2, y + pad - 4)
+	f.fitW, f.fitH = inner + pad * 2, y + pad - 2
+	f:SetSize(f.fitW, f.fitH)
 	Split.Place(f)
 	f.at = GetTime()
 	f:SetAlpha(1)
@@ -1033,8 +1096,8 @@ function Split.Command(msg)
 		if not db.split and Split.frame then Split.frame:Hide() end
 		Split.Say("XP breakdown " .. (db.split and "on" or "off"))
 	elseif msg == "reset" then
-		db.splitX, db.splitY = nil, nil
-		if Split.frame then Split.Place(Split.frame) end
+		db.splitX, db.splitY, db.splitScale = nil, nil, nil
+		if Split.frame then Split.frame:SetScale(1); Split.Place(Split.frame) end
 		Split.Say("XP breakdown is back in the lower left")
 	elseif msg == "test" or msg == "move" then
 		if msg == "move" then
