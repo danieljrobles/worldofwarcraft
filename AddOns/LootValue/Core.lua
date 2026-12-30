@@ -555,9 +555,9 @@ local function ItemIdFromTooltip(tt)
 			local spellTip = false
 			if tt.GetSpell then
 				local okS, spellName = pcall(tt.GetSpell, tt)
-				spellTip = okS and type(spellName) == "string" and spellName ~= "" and not IsSecret(spellName)
+				spellTip = okS and not IsSecret(spellName) and type(spellName) == "string" and spellName ~= ""
 			end
-			local hasItemLink = type(link) == "string" and link:find("item:", 1, true)
+			local hasItemLink = not IsSecret(link) and type(link) == "string" and link:find("item:", 1, true)
 			if hasItemLink or not spellTip then
 				local id = PublicItemId(itemId) or PublicItemId(link)
 				if id then return id end
@@ -569,7 +569,7 @@ local function ItemIdFromTooltip(tt)
 		if ok and type(data) == "table" and not IsSecret(data) then
 			RememberLink(tt, data.hyperlink)
 			-- A spell or aura tooltip stores the spell id in data.id. That is not an item.
-			local linkId = type(data.hyperlink) == "string" and data.hyperlink:find("item:", 1, true) and PublicItemId(data.hyperlink)
+			local linkId = not IsSecret(data.hyperlink) and type(data.hyperlink) == "string" and data.hyperlink:find("item:", 1, true) and PublicItemId(data.hyperlink)
 			if linkId then return linkId end
 			local itemType = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
 			local dtype = data.type
@@ -638,7 +638,7 @@ local function ItemIdFromTooltip(tt)
 				local id = PublicItemId(link)
 				if id then return id end
 			end
-		elseif type(args[1]) == "string" and args[1]:find("item:", 1, true) then
+		elseif not IsSecret(args[1]) and type(args[1]) == "string" and args[1]:find("item:", 1, true) then
 			RememberLink(tt, args[1])
 			local id = PublicItemId(args[1])
 			if id then return id end
@@ -2368,7 +2368,7 @@ local function PaintPanel(panel)
 	local scaleTip = false
 	if tip.GetSpell then
 		local okS, spellName = pcall(tip.GetSpell, tip)
-		spellTip = okS and type(spellName) == "string" and spellName ~= "" and not IsSecret(spellName)
+		spellTip = okS and not IsSecret(spellName) and type(spellName) == "string" and spellName ~= ""
 	end
 	if tip == GameTooltip or tip == ItemRefTooltip then
 		local itemId = ItemIdFromTooltip(tip)
@@ -2660,7 +2660,8 @@ local function PaintPanel(panel)
 					if okW and not IsSecret(wide) and type(wide) == "number" then stringW = wide end
 				end
 				-- A short line stays one row. Extra height is for wrapping or a manual line break.
-				local manual = type(shown) == "string" and (shown:find("\n", 1, true) or shown:find("|n", 1, true))
+				-- Secret text, such as a minimap herb name, can be drawn but not searched.
+				local manual = not row.secret and not IsSecret(shown) and type(shown) == "string" and (shown:find("\n", 1, true) or shown:find("|n", 1, true))
 				if stringW and wrapW > 0 and stringW > wrapW + 2 then
 					local lines = math.ceil(stringW / math.max(40, wrapW - 16))
 					rowH = math.max(rowH, lines * 18 + 4)
