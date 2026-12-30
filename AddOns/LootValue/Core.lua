@@ -552,16 +552,31 @@ local function ItemIdFromTooltip(tt)
 		local ok, _name, link, itemId = pcall(tt.GetItem, tt)
 		if ok then
 			RememberLink(tt, link)
-			local id = PublicItemId(itemId) or PublicItemId(link)
-			if id then return id end
+			local spellTip = false
+			if tt.GetSpell then
+				local okS, spellName = pcall(tt.GetSpell, tt)
+				spellTip = okS and type(spellName) == "string" and spellName ~= "" and not IsSecret(spellName)
+			end
+			local hasItemLink = type(link) == "string" and link:find("item:", 1, true)
+			if hasItemLink or not spellTip then
+				local id = PublicItemId(itemId) or PublicItemId(link)
+				if id then return id end
+			end
 		end
 	end
 	if tt.GetTooltipData then
 		local ok, data = pcall(tt.GetTooltipData, tt)
 		if ok and type(data) == "table" and not IsSecret(data) then
 			RememberLink(tt, data.hyperlink)
-			local id = PublicItemId(data.id) or PublicItemId(data.hyperlink)
-			if id then return id end
+			-- A spell or aura tooltip stores the spell id in data.id. That is not an item.
+			local linkId = type(data.hyperlink) == "string" and data.hyperlink:find("item:", 1, true) and PublicItemId(data.hyperlink)
+			if linkId then return linkId end
+			local itemType = Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item
+			local dtype = data.type
+			if itemType and not IsSecret(dtype) and dtype == itemType then
+				local id = PublicItemId(data.id)
+				if id then return id end
+			end
 		end
 	end
 	if TooltipUtil and TooltipUtil.GetDisplayedItem then
@@ -623,7 +638,7 @@ local function ItemIdFromTooltip(tt)
 				local id = PublicItemId(link)
 				if id then return id end
 			end
-		else
+		elseif type(args[1]) == "string" and args[1]:find("item:", 1, true) then
 			RememberLink(tt, args[1])
 			local id = PublicItemId(args[1])
 			if id then return id end
@@ -844,7 +859,25 @@ local function ReadTipLines(tip)
 					rr, rg, rb = cr or 1, cg or 1, cb or 1
 				end
 			end
-			rows[#rows + 1] = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
+			local row = { l = l or "", r = r or "", lr = lr, lg = lg, lb = lb, rr = rr, rg = rg, rb = rb, h = FontHeight(left) or (tip.lvHeights and tip.lvHeights[i]) }
+			-- Camp Benefits and other spell tips keep several sentences in one line, split by line breaks.
+			if type(row.l) == "string" and (row.l:find("\n", 1, true) or row.l:find("\r", 1, true) or row.l:find("|n", 1, true)) then
+				local normalized = row.l:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("|n", "\n")
+				local first = true
+				for part in (normalized .. "\n"):gmatch("(.-)\n") do
+					if part ~= "" then
+						rows[#rows + 1] = {
+							l = part,
+							r = first and row.r or "",
+							lr = row.lr, lg = row.lg, lb = row.lb,
+							rr = row.rr, rg = row.rg, rb = row.rb,
+						}
+						first = false
+					end
+				end
+			else
+				rows[#rows + 1] = row
+			end
 		end
 	end
 	return rows
@@ -889,7 +922,18 @@ local function SetTipFace(tip, alpha)
 	if tip.GetRegions then
 		local regions = { tip:GetRegions() }
 		for i = 1, #regions do
-			if regions[i] and regions[i].SetAlpha then regions[i]:SetAlpha(alpha) end
+			local region = regions[i]
+			if region and region.SetAlpha then region:SetAlpha(alpha) end
+			-- Spell tips can keep extra font strings past the named lines. Fade alone leaves them readable.
+			if region and region.GetObjectType and region:GetObjectType() == "FontString" then
+				if alpha == 0 then
+					if region.IsShown and region:IsShown() then region.lvFaceHidden = true end
+					if region.Hide then region:Hide() end
+				elseif alpha == 1 then
+					region.lvFaceHidden = nil
+					if region.Show then region:Show() end
+				end
+			end
 		end
 	end
 	-- Minimap hover rebuilds the tooltip every frame. Child widgets come back with it.
@@ -1618,9 +1662,15 @@ local function PaintPanel(panel)
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
+	local spellTip = false
+	if tip.GetSpell then
+		local okS, spellName = pcall(tip.GetSpell, tip)
+		spellTip = okS and type(spellName) == "string" and spellName ~= "" and not IsSecret(spellName)
+	end
 	if tip == GameTooltip or tip == ItemRefTooltip then
 		local itemId = ItemIdFromTooltip(tip)
 		if itemId then
+			spellTip = false
 			-- Rebuild the price block from our own strings. A blank auction amount was dropping the value.
 			local kept = {}
 			for i = 1, #rows do
@@ -1688,9 +1738,10 @@ local function PaintPanel(panel)
 			line = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 			panel.lines[used] = line
 		end
-		-- A reused line keeps the last width and justify. Worth then draws on the far side.
+		-- A reused line keeps the last width, font, and justify. Worth then draws on the far side.
 		line.indent = nil
 		line:ClearAllPoints()
+		if line.SetFontObject then line:SetFontObject(GameFontHighlight) end
 		if line.SetWidth then pcall(line.SetWidth, line, 0) end
 		if line.SetWordWrap then line:SetWordWrap(false) end
 		line:SetJustifyH("LEFT")
@@ -1707,9 +1758,10 @@ local function PaintPanel(panel)
 				local head = take()
 				head:ClearAllPoints()
 				head:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-				head:SetText(key == "Gear" and "Rank" or key)
-				head:SetTextColor(BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3])
-				y = y - 16
+				if head.SetFontObject then head:SetFontObject(GameFontNormal) end
+				head:SetText(string.upper(key == "Gear" and "Rank" or key))
+				head:SetTextColor(0.49, 0.78, 1)
+				y = y - 18
 			end
 			if key == "Gear" then
 				local verdict = take()
@@ -1828,6 +1880,16 @@ local function PaintPanel(panel)
 				left:SetWordWrap(true)
 				left:SetJustifyH("LEFT")
 				local shown = row.l
+				local titleRow = key == "Item" and i == 1
+				local spellLabel, spellValue
+				if spellTip and not titleRow and not row.secret and row.r == "" and type(plainRow) == "string" then
+					spellLabel, spellValue = plainRow:match("^([^:]+):%s+(.+)$")
+				end
+				if spellLabel and spellValue then
+					shown = spellLabel
+					wrapW = 136
+					left:SetWidth(wrapW)
+				end
 				if key == "Gear" then
 					local spec = plainRow:match("^(%S+)")
 					local rank = plainRow:match("Rank #(%d+)")
@@ -1837,9 +1899,14 @@ local function PaintPanel(panel)
 						shown = SpecMark(spec) .. spec .. "    #" .. rank .. "    " .. meaning
 					end
 				end
+				if titleRow and left.SetFontObject then left:SetFontObject(GameFontNormalLarge) end
 				left:SetText(shown)
-				left:SetTextColor(row.lr, row.lg, row.lb)
-				local rowH = 18
+				if spellLabel and spellValue then
+					left:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+				else
+					left:SetTextColor(row.lr, row.lg, row.lb)
+				end
+				local rowH = titleRow and 24 or 18
 				local measuredH
 				if left.GetStringHeight then
 					local ok, height = pcall(left.GetStringHeight, left)
@@ -1854,11 +1921,19 @@ local function PaintPanel(panel)
 					left:SetWordWrap(true)
 					if okW and not IsSecret(wide) and type(wide) == "number" then stringW = wide end
 				end
-				-- A short line stays one row. Extra height is only for text that actually wraps.
+				-- A short line stays one row. Extra height is for wrapping or a manual line break.
+				local manual = type(shown) == "string" and (shown:find("\n", 1, true) or shown:find("|n", 1, true))
 				if stringW and wrapW > 0 and stringW > wrapW + 2 then
 					local lines = math.ceil(stringW / math.max(40, wrapW - 16))
 					rowH = math.max(rowH, lines * 18 + 4)
 					if measuredH then rowH = math.max(rowH, measuredH + 4) end
+				elseif manual and measuredH and measuredH > 18 then
+					rowH = measuredH + 4
+				elseif manual then
+					local breaks = 1
+					for _ in shown:gmatch("\n") do breaks = breaks + 1 end
+					for _ in shown:gmatch("|n") do breaks = breaks + 1 end
+					rowH = breaks * 18
 				elseif stringW then
 					rowH = 18
 				elseif measuredH and measuredH > 24 then
@@ -1866,7 +1941,23 @@ local function PaintPanel(panel)
 				elseif row.h and row.h > 24 then
 					rowH = row.h + 4
 				end
-				if not row.secret and row.r ~= "" then
+				if titleRow then rowH = math.max(rowH, (measuredH or 20) + 6) end
+				if spellLabel and spellValue then
+					local value = take()
+					value:ClearAllPoints()
+					value:SetPoint("TOPLEFT", panel, "TOPLEFT", 150, y)
+					value:SetWidth(math.max(120, wrapFull - 140))
+					value:SetWordWrap(true)
+					value:SetJustifyH("LEFT")
+					value:SetText(spellValue)
+					value:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
+					local valueH = 18
+					if value.GetStringHeight then
+						local okV, vh = pcall(value.GetStringHeight, value)
+						if okV and not IsSecret(vh) and type(vh) == "number" and vh > 0 then valueH = math.max(18, vh + 4) end
+					end
+					rowH = math.max(rowH, valueH)
+				elseif not row.secret and row.r ~= "" then
 					local right = take()
 					right:ClearAllPoints()
 					right:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, y)
@@ -1907,6 +1998,7 @@ local function PaintPanel(panel)
 		if not rows[i].secret and not TipBlank(rows[i].r) then hasRight = true end
 	end
 	if hasRight then needed = 360 end
+	if spellTip then needed = math.max(needed, 360) end
 	for i = 1, used do
 		local line = panel.lines[i]
 		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
@@ -1940,7 +2032,7 @@ local function PanelFor(tip)
 	if panel then return panel end
 	panel = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
 	panel.tip = tip
-	BurroSkin.Paint(panel, 0.96)
+	BurroSkin.Paint(panel, 1)
 	panel:EnableMouse(false)
 	panel:Hide()
 	panel:SetScript("OnUpdate", function(self)
