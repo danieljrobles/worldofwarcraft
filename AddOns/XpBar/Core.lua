@@ -800,6 +800,86 @@ function Split.Save(f)
 	if x and y then db.splitX, db.splitY = x * k, y * k end
 end
 
+function Split.Held(f)
+	if not f then return false end
+	if f.moving or (f.burroGrip and f.burroGrip.drag) then return true end
+	if f.IsMouseOver and f:IsMouseOver() then return true end
+	local opts = Split.opts
+	if opts and opts:IsShown() and opts.IsMouseOver and opts:IsMouseOver() then return true end
+	return false
+end
+
+function Split.PaintOptions()
+	local o = Split.opts
+	if not o then return end
+	EnsureDB()
+	if type(db.ignore) ~= "table" then db.ignore = {} end
+	Split.ignore = db.ignore
+	o.food:SetText(db.ignore.food and "Count Well Fed" or "Ignore Well Fed")
+	o.bag:SetText(db.ignore.bag and "Count Sleeping Bag" or "Ignore Sleeping Bag")
+end
+
+function Split.Options()
+	if Split.opts then return Split.opts end
+	local S = BurroSkin
+	local o = CreateFrame("Frame", "BurroXpSplitOptions", UIParent, "BackdropTemplate")
+	o:SetFrameStrata("DIALOG")
+	o:SetClampedToScreen(true)
+	o:EnableMouse(true)
+	o:SetSize(196, 152)
+	S.Paint(o)
+	o.title = Split.Label(o, "GameFontNormal")
+	o.title:SetText("XP Options")
+	S.Ink(o.title, "accent")
+	o.close = S.Mark(o, "x")
+	o.close:SetPoint("TOPRIGHT", -8, -8)
+	o.close:SetScript("OnClick", function() o:Hide() end)
+	S.FitHeader(o, { title = o.title, close = o.close, titleX = 12, titleY = -12, titleMin = 80 })
+	local function button(y, click)
+		local b = S.Button(o)
+		b:SetSize(172, 22)
+		b:SetPoint("TOPLEFT", 12, y)
+		b:SetScript("OnClick", click)
+		return b
+	end
+	o.reset = button(-40, function()
+		Split.Command("reset")
+	end)
+	o.reset:SetText("Reset position")
+	o.hide = button(-66, function()
+		if db.split ~= false then Split.Command("split") end
+		o:Hide()
+	end)
+	o.hide:SetText("Hide breakdown")
+	o.food = button(-92, function()
+		Split.Command("ignore food")
+		Split.PaintOptions()
+	end)
+	o.bag = button(-118, function()
+		Split.Command("ignore bag")
+		Split.PaintOptions()
+	end)
+	o:Hide()
+	Split.opts = o
+	return o
+end
+
+function Split.ToggleOptions()
+	if not BurroSkin then return end
+	local o = Split.Options()
+	if o:IsShown() then
+		o:Hide()
+		return
+	end
+	Split.PaintOptions()
+	local f = Split.Frame()
+	o:ClearAllPoints()
+	o:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 6)
+	o:Show()
+	f.at = GetTime()
+	f:SetAlpha(1)
+end
+
 function Split.Frame()
 	if Split.frame then return Split.frame end
 	local S = BurroSkin
@@ -807,7 +887,7 @@ function Split.Frame()
 	f:SetFrameStrata("HIGH")
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
-	f:EnableMouse(false)
+	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
 	S.Paint(f)
 	f:SetScale(tonumber(db.splitScale) or 1)
@@ -817,10 +897,23 @@ function Split.Frame()
 	f.close = S.Mark(f, "x")
 	f.close:SetPoint("TOPRIGHT", -8, -8)
 	f.close:SetScript("OnClick", function()
-		if f.moving then Split.Command("move") end
+		if Split.opts then Split.opts:Hide() end
 		f:Hide()
 	end)
-	S.FitHeader(f, { title = f.title, close = f.close, titleX = 12, titleY = -12, titleMin = 80 })
+	f.options = S.Mark(f, "\226\154\153")
+	f.options:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
+	f.options:SetScript("OnClick", function() Split.ToggleOptions() end)
+	f.options:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText("Options", 1, 1, 1)
+		GameTooltip:AddLine("Reset the panel, or choose which missed bonuses to count.", 0.8, 0.8, 0.8, true)
+		GameTooltip:Show()
+	end)
+	f.options:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	S.FitHeader(f, { title = f.title, close = f.close, options = f.options, titleX = 12, titleY = -12, titleMin = 80 })
+	f:SetScript("OnHide", function()
+		if Split.opts then Split.opts:Hide() end
+	end)
 	-- The corner grip scales the whole panel so the table stays in proportion.
 	local grip = S.Resize(f, {
 		minW = 120, minH = 60, maxW = 900, maxH = 900,
@@ -848,7 +941,11 @@ function Split.Frame()
 		Split.Place(self)
 	end)
 	f:SetScript("OnUpdate", function(self)
-		if self.moving or (self.burroGrip and self.burroGrip.drag) then return end
+		if Split.Held(self) then
+			self.at = GetTime()
+			self:SetAlpha(1)
+			return
+		end
 		local age = GetTime() - (self.at or 0)
 		if age > 8 then self:Hide() return end
 		self:SetAlpha(age > 7 and (8 - age) or 1)
@@ -950,7 +1047,7 @@ function Split.Show(r)
 	elseif f.hint then
 		f.hint:Hide()
 	end
-	f.fitW, f.fitH = inner + pad * 2, y + pad - 2
+	f.fitW, f.fitH = math.max(inner + pad * 2, 196), y + pad - 2
 	f:SetSize(f.fitW, f.fitH)
 	Split.Place(f)
 	f.at = GetTime()
@@ -1102,9 +1199,8 @@ function Split.Command(msg)
 	elseif msg == "test" or msg == "move" then
 		if msg == "move" then
 			local f = Split.Frame()
-			f.moving = not f.moving
-			f:EnableMouse(f.moving)
-			Split.Say(f.moving and "Drag the XP breakdown, then /xpbar move again" or "XP breakdown locked")
+			f:EnableMouse(true)
+			Split.Say("Drag the XP breakdown to move it")
 		end
 		local known = Split.known
 		Split.known = true

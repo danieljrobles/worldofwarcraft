@@ -2,7 +2,7 @@
 ## Title: XP Bar
 ## Notes: Experience bar stats: progress, rested, rate, and time to level.
 ## Author: Burro
-## Version: 1.0.13
+## Version: 1.0.14
 ## Dependencies: BurroSkin
 ## OptionalDeps: Bartender4
 ## SavedVariables: XpBarDB
