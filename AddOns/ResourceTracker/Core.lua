@@ -521,37 +521,15 @@ local function Font(fs)
 end
 
 local function Skin(frame, alpha)
-	if not frame or not frame.SetBackdrop then return end
-	frame:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 14,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	frame:SetBackdropColor(SKIN.bg[1], SKIN.bg[2], SKIN.bg[3], alpha or SKIN.bg[4])
-	frame:SetBackdropBorderColor(SKIN.edge[1], SKIN.edge[2], SKIN.edge[3], 1)
+	BurroSkin.Paint(frame, alpha)
 end
 
 local function Chip(b)
-	if not b or not b.SetBackdrop then return end
-	b:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
-	b:SetBackdropColor(SKIN.chip[1], SKIN.chip[2], SKIN.chip[3], 1)
-	b:SetBackdropBorderColor(SKIN.line[1], SKIN.line[2], SKIN.line[3], 1)
-	if b.label then
-		b.label:SetTextColor(SKIN.text[1], SKIN.text[2], SKIN.text[3])
-	end
+	BurroSkin.Chip(b)
 end
 
 local function HoverChip(b, on)
-	if not b or not b.SetBackdropBorderColor then return end
-	local e = on and SKIN.accent or SKIN.line
-	local ink = on and SKIN.accent or SKIN.text
-	b:SetBackdropBorderColor(e[1], e[2], e[3], 1)
-	if b.label then b.label:SetTextColor(ink[1], ink[2], ink[3]) end
+	BurroSkin.Hover(b, on)
 end
 
 local function IconOf(item)
@@ -587,20 +565,9 @@ local function SavePlace()
 end
 
 local function MakeButton(parent, text, tip)
-	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
-	b:SetSize(22, 22)
-	b:RegisterForClicks("LeftButtonUp")
-	local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-	fs:SetPoint("CENTER", 0, 1)
-	fs:SetText(text)
-	b.label = fs
-	b:SetFontString(fs)
-	Chip(b)
-	local hi = b:CreateTexture(nil, "HIGHLIGHT")
-	hi:SetAllPoints()
-	hi:SetColorTexture(SKIN.accent[1], SKIN.accent[2], SKIN.accent[3], 0.12)
+	local b = BurroSkin.Mark(parent, text)
 	b:SetScript("OnEnter", function(self)
-		HoverChip(self, true)
+		BurroSkin.Hover(self, true)
 		if tip then
 			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 			GameTooltip:SetText(tip, 1, 1, 1)
@@ -608,7 +575,7 @@ local function MakeButton(parent, text, tip)
 		end
 	end)
 	b:SetScript("OnLeave", function(self)
-		HoverChip(self, false)
+		BurroSkin.Hover(self, false)
 		GameTooltip:Hide()
 	end)
 	return b
@@ -776,8 +743,7 @@ Build = function()
 	local function EnsureChip(pool, i)
 		local b = pool[i]
 		if b then return b end
-		b = MakeButton(frame, "", nil)
-		b.label:SetFontObject(GameFontHighlightSmall)
+		b = BurroSkin.Button(frame)
 		b:SetHeight(18)
 		b:SetScript("OnClick", function(self)
 			if self.apply then self.apply(self.pick) end
@@ -951,7 +917,7 @@ Build = function()
 	frame.EnsureRow = EnsureRow
 
 	local panel = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-	panel:SetSize(228, 200)
+	panel:SetSize(228, 220)
 	panel:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
 	panel:SetFrameLevel((frame:GetFrameLevel() or 1) + 5)
 	panel:Hide()
@@ -960,6 +926,34 @@ Build = function()
 	ptitle:SetPoint("TOPLEFT", 12, -10)
 	ptitle:SetText("Columns")
 	ptitle:SetTextColor(SKIN.heading[1], SKIN.heading[2], SKIN.heading[3])
+	local panelClose = BurroSkin.Mark(panel, "x")
+	panelClose:SetPoint("TOPRIGHT", -8, -8)
+	panelClose:SetScript("OnClick", function() panel:Hide() end)
+	BurroSkin.FitHeader(panel, {
+		title = ptitle,
+		close = panelClose,
+		titleX = 12,
+		titleY = -10,
+		titleMin = 70,
+	})
+	BurroSkin.Resize(panel, {
+		minW = 200,
+		minH = 180,
+		resetW = 228,
+		resetH = 220,
+		onStop = function(_, w, h)
+			local saved = DB()
+			saved.panelW, saved.panelH = w, h
+		end,
+		onReset = function()
+			local saved = DB()
+			saved.panelW, saved.panelH = nil, nil
+		end,
+	})
+	local savedPanel = DB()
+	if type(savedPanel.panelW) == "number" and type(savedPanel.panelH) == "number" then
+		panel:SetSize(savedPanel.panelW, savedPanel.panelH)
+	end
 	local pline = panel:CreateTexture(nil, "ARTWORK")
 	pline:SetHeight(1)
 	pline:SetPoint("TOPLEFT", 12, -28)
