@@ -250,16 +250,33 @@ local REGIONS = {
 	},
 }
 
--- Shown under whichever region is open. Mageweave is the first cloth.
+-- Tailoring materials. Highest tier first. Click a row to stop tracking it.
 local CLOTH = {
-	title = "Cloth",
-	items = {
-		{
-			id = 4338, name = "Mageweave Cloth", short = "Mageweave",
-			r = 0.75, g = 0.82, b = 0.95, icon = "Interface\\Icons\\INV_Fabric_Mageweave_01",
+	{
+		title = "Cloth",
+		items = {
+			Node(14342, "Mooncloth", "Mooncloth", 132895, 0.82, 0.78, 1),
+			Node(14256, "Felcloth", "Felcloth", 132888, 0.55, 0.9, 0.4),
+			Node(14047, "Runecloth", "Runecloth", 132903, 0.95, 0.72, 0.45),
+			Node(4338, "Mageweave Cloth", "Mageweave", 132892, 0.75, 0.82, 0.95),
+			Node(4306, "Silk Cloth", "Silk", 132905, 0.92, 0.6, 0.6),
+			Node(2592, "Wool Cloth", "Wool", 132911, 0.9, 0.9, 0.88),
+			Node(2589, "Linen Cloth", "Linen", 132889, 0.85, 0.78, 0.62),
+		},
+	},
+	{
+		title = "Spider Silk",
+		items = {
+			Node(14227, "Ironweb Spider Silk", "Ironweb", 136113, 0.7, 0.78, 0.85),
+			Node(10285, "Shadow Silk", "Shadow Silk", 136113, 0.72, 0.58, 0.92),
+			Node(4337, "Thick Spider's Silk", "Thick Spider", 136113, 0.85, 0.85, 0.8),
+			Node(3182, "Spider's Silk", "Spider's Silk", 136113, 0.9, 0.9, 0.88),
 		},
 	},
 }
+for _, section in ipairs(CLOTH) do
+	for i, item in ipairs(section.items) do item.order = i end
+end
 
 local ROW_H = 22
 local GAP = 6
@@ -1025,7 +1042,7 @@ Build = function()
 		local viewSpecs = {
 			{ pick = "region", text = "Region", tip = "Zone items such as crystals and stones.", apply = function(id) DB().view = id end },
 			{ pick = "profession", text = "Profession", tip = "Nodes from a gathering skill you know.", apply = function(id) DB().view = id end },
-			{ pick = "cloth", text = "Cloth", tip = "Cloth you pick up.", apply = function(id) DB().view = id end },
+			{ pick = "cloth", text = "Cloth", tip = "Cloth and spider silk for Tailoring.", apply = function(id) DB().view = id end },
 		}
 		self.PlaceChips(self.viewChips, viewSpecs, -28)
 		local subSpecs = {}
@@ -1119,7 +1136,7 @@ Build = function()
 				sections[#sections + 1] = region.sections[s]
 			end
 		elseif view == "cloth" then
-			sections[1] = CLOTH
+			sections = CLOTH
 		else
 			local prof = db.prof or "Herbalism"
 			if not PROFESSIONS[prof] then prof = "Herbalism" end
