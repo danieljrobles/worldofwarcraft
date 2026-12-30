@@ -2,7 +2,7 @@
 ## Title: Pivot
 ## Notes: Sortable table over All The Things. Exploration areas, and a search for who sells an item nearby.
 ## Author: Burro
-## Version: 1.0.16
+## Version: 1.0.17
 ## Dependencies: BurroSkin
 ## OptionalDeps: AllTheThings, TomTom, ItemTree
 ## SavedVariables: PivotDB

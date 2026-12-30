@@ -731,62 +731,37 @@ local function Build()
 	title:SetText("Sparklines")
 	title:SetTextColor(BurroSkin.heading[1], BurroSkin.heading[2], BurroSkin.heading[3])
 
-	local close = CreateFrame("Button", nil, f, "BackdropTemplate")
-	close:SetSize(22, 22)
+	local close = BurroSkin.Mark(f, "x")
 	close:SetPoint("TOPRIGHT", -8, -8)
-	close:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
-	BurroSkin.Chip(close)
-	PaintRound(close, BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 1, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1, 4)
-	local xlab = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	xlab:SetPoint("CENTER", 0, 0)
-	xlab:SetText("x")
-	xlab:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	close:SetScript("OnClick", function()
 		EnsureDB()
 		db.shown = false
 		f:Hide()
 	end)
 	close:SetScript("OnEnter", function(self)
-		EdgeColor(self, BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
+		BurroSkin.Hover(self, true)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Hide", 1, 1, 1)
 		GameTooltip:AddLine("/sparklines shows it again.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	close:SetScript("OnLeave", function(self)
-		EdgeColor(self, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
+		BurroSkin.Hover(self, false)
 		GameTooltip:Hide()
 	end)
 
-	local optsBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-	optsBtn:SetSize(22, 22)
+	local optsBtn = BurroSkin.Mark(f, "\226\154\153")
 	optsBtn:SetPoint("RIGHT", close, "LEFT", -6, 0)
-	optsBtn:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
-	BurroSkin.Chip(optsBtn)
-	PaintRound(optsBtn, BurroSkin.chip[1], BurroSkin.chip[2], BurroSkin.chip[3], 1, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1, 4)
-	local gear = optsBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	gear:SetPoint("CENTER", 0.5, 0)
-	-- UTF-8 gear (⚙), same idea as Quest Route's cog.
-	gear:SetText("\226\154\153")
-	gear:SetTextColor(BurroSkin.text[1], BurroSkin.text[2], BurroSkin.text[3])
 	optsBtn:SetScript("OnClick", ToggleOpts)
 	optsBtn:SetScript("OnEnter", function(self)
-		EdgeColor(self, BurroSkin.accent[1], BurroSkin.accent[2], BurroSkin.accent[3], 1)
+		BurroSkin.Hover(self, true)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Options", 1, 1, 1)
 		GameTooltip:AddLine("Background, lock, and chart controls.", 0.8, 0.8, 0.8, true)
 		GameTooltip:Show()
 	end)
 	optsBtn:SetScript("OnLeave", function(self)
-		EdgeColor(self, BurroSkin.line[1], BurroSkin.line[2], BurroSkin.line[3], 1)
+		BurroSkin.Hover(self, false)
 		GameTooltip:Hide()
 	end)
 	f.optsBtn = optsBtn

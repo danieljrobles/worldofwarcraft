@@ -793,14 +793,7 @@ local function Build()
 	local f = CreateFrame("Frame", "PivotFrame", UIParent, "BackdropTemplate")
 	f:SetSize(db.w, db.h)
 	f:SetPoint(db.point, UIParent, db.rel, db.x, db.y)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 14,
-		insets = { left = 3, right = 3, top = 3, bottom = 3 },
-	})
-	f:SetBackdropColor(INK.bg[1], INK.bg[2], INK.bg[3], INK.bg[4])
-	f:SetBackdropBorderColor(INK.edge[1], INK.edge[2], INK.edge[3], 1)
+	BurroSkin.Paint(f)
 	f:SetFrameStrata("MEDIUM")
 	f:SetToplevel(true)
 	f:SetClampedToScreen(true)
@@ -844,20 +837,8 @@ local function Build()
 	sub:SetTextColor(INK.muted[1], INK.muted[2], INK.muted[3])
 	f.sub = sub
 
-	local close = CreateFrame("Button", nil, f, "BackdropTemplate")
-	close:SetSize(22, 22)
+	local close = BurroSkin.Mark(f, "x")
 	close:SetPoint("TOPRIGHT", -8, -8)
-	close:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Buttons\\WHITE8X8",
-		edgeSize = 1,
-	})
-	close:SetBackdropColor(INK.chip[1], INK.chip[2], INK.chip[3], 1)
-	close:SetBackdropBorderColor(INK.line[1], INK.line[2], INK.line[3], 1)
-	local closeLab = close:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	closeLab:SetPoint("CENTER", 0, 0)
-	closeLab:SetText("x")
-	closeLab:SetTextColor(INK.text[1], INK.text[2], INK.text[3])
 	close:SetScript("OnClick", function() f:Hide() end)
 
 	local dotsBtn = BurroSkin.Button(f)
@@ -1250,44 +1231,19 @@ local function Build()
 	empty:Hide()
 	f.empty = empty
 
-	local grip = CreateFrame("Button", nil, f)
-	grip:SetSize(16, 16)
-	grip:SetPoint("BOTTOMRIGHT", -2, 2)
-	grip:SetFrameLevel(f:GetFrameLevel() + 8)
-	grip:EnableMouse(true)
-	grip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-	local gripMark = grip:CreateTexture(nil, "OVERLAY")
-	gripMark:SetSize(10, 10)
-	gripMark:SetPoint("BOTTOMRIGHT", -2, 2)
-	gripMark:SetColorTexture(INK.accent[1], INK.accent[2], INK.accent[3], 0.7)
-	grip:SetScript("OnMouseDown", function(self, button)
-		if button == "RightButton" then return end
-		self.drag = true
-		local scale = UIParent:GetEffectiveScale() or 1
-		local cx, cy = GetCursorPosition()
-		self.cx, self.cy = cx / scale, cy / scale
-		self.sw, self.sh = f:GetWidth(), f:GetHeight()
-	end)
-	grip:SetScript("OnMouseUp", function(self, button)
-		if button == "RightButton" then
+	BurroSkin.Resize(f, {
+		minW = 480,
+		minH = 280,
+		resetW = 680,
+		resetH = 520,
+		onStop = function(host, w, h)
+			db.w, db.h = w, h
+			if host.Refresh then host.Refresh() end
+		end,
+		onReset = function()
 			db.w, db.h = 680, 520
-			f:SetSize(db.w, db.h)
-			return
-		end
-		self.drag = false
-		db.w, db.h = f:GetWidth(), f:GetHeight()
-	end)
-	grip:SetScript("OnUpdate", function(self)
-		if not self.drag then return end
-		local scale = UIParent:GetEffectiveScale() or 1
-		local cx, cy = GetCursorPosition()
-		cx, cy = cx / scale, cy / scale
-		local w = self.sw + (cx - self.cx)
-		local h = self.sh + (self.cy - cy)
-		if w < 480 then w = 480 end
-		if h < 280 then h = 280 end
-		f:SetSize(w, h)
-	end)
+		end,
+	})
 
 	local function Acquire(index)
 		local row = f.pool[index]

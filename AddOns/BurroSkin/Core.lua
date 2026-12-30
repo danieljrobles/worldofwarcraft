@@ -311,3 +311,75 @@ function S.Resize(frame, spec)
 	frame.burroGrip = grip
 	return grip
 end
+
+local function ReadyBackdrop(frame)
+	if not frame then return false end
+	if frame.SetBackdrop then return true end
+	if Mixin and BackdropTemplateMixin then
+		Mixin(frame, BackdropTemplateMixin)
+		if frame.OnBackdropLoaded then frame:OnBackdropLoaded() end
+	end
+	return frame.SetBackdrop ~= nil
+end
+
+local function Fade(part)
+	if part and part.SetAlpha then part:SetAlpha(0) end
+end
+
+function S.DressProfession(frame)
+	if not frame or not ReadyBackdrop(frame) then return end
+	S.Paint(frame)
+	Fade(frame.NineSlice)
+	Fade(frame.PortraitContainer)
+	Fade(frame.Portrait)
+	Fade(frame.Bg)
+	Fade(frame.TopTileStreaks)
+	local native = frame.CloseButton
+	if native then
+		native:SetAlpha(0)
+		native:EnableMouse(false)
+	end
+	local close = frame.burroClose
+	if not close then
+		close = S.Mark(frame, "x")
+		close:SetPoint("TOPRIGHT", -8, -8)
+		close:SetFrameLevel((frame:GetFrameLevel() or 1) + 20)
+		close:SetScript("OnClick", function()
+			if native and native.Click then
+				native:EnableMouse(true)
+				native:Click()
+				native:EnableMouse(false)
+			elseif HideUIPanel then
+				HideUIPanel(frame)
+			else
+				frame:Hide()
+			end
+		end)
+		frame.burroClose = close
+	end
+	close:Show()
+end
+
+local function WatchProfession(name)
+	local frame = _G[name]
+	if not frame or frame.burroProfession then return end
+	frame.burroProfession = true
+	frame:HookScript("OnShow", function(self)
+		S.DressProfession(self)
+	end)
+	frame:HookScript("OnUpdate", function(self, elapsed)
+		self.burroDressWait = (self.burroDressWait or 0) + (elapsed or 0)
+		if self.burroDressWait < 0.4 then return end
+		self.burroDressWait = 0
+		if self:IsShown() then S.DressProfession(self) end
+	end)
+	if frame:IsShown() then S.DressProfession(frame) end
+end
+
+local skinBoot = CreateFrame("Frame")
+skinBoot:RegisterEvent("PLAYER_LOGIN")
+skinBoot:RegisterEvent("ADDON_LOADED")
+skinBoot:SetScript("OnEvent", function()
+	WatchProfession("ProfessionsFrame")
+	WatchProfession("TradeSkillFrame")
+end)
