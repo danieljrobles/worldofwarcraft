@@ -12,6 +12,7 @@ Source: https://github.com/danieljrobles/worldofwarcraft
 
 Install these alongside Quest Route.
 
+- **Burro Skin** — required. It draws the window. It is the `BurroSkin` folder in this repo.
 - **Questie** — distances, objectives, and the route. https://www.curseforge.com/wow/addons/questie
 - **QuestieDB** — the database Questie reads. Install it with Questie. https://www.curseforge.com/wow/addons/questiedb
 - **TomTom** — the arrow. The list still works without it. https://www.curseforge.com/wow/addons/tomtom
@@ -19,11 +20,16 @@ Install these alongside Quest Route.
 
 ## Install
 
+A zip of this repo is at https://github.com/danieljrobles/worldofwarcraft/archive/refs/heads/main.zip
+
 1. Close WoW.
-2. Copy the `QuestRoute` folder into:
-   `World of Warcraft\_forever_\Interface\AddOns\`
-3. Enable **Quest Route** on the character select AddOns list.
+2. Copy the `BurroSkin` and `QuestRoute` folders into the AddOns folder:
+   - Mac: `/Applications/World of Warcraft/_forever_/Interface/AddOns/`
+   - Windows: `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\`
+3. Enable **Burro Skin** and **Quest Route** on the character select AddOns list.
 4. Log in and type `/route`.
+
+Each folder must contain its `.toc` file directly. A folder nested inside another folder of the same name will not load.
 
 ## Usage
 
@@ -48,7 +54,7 @@ Slash help: `/route help`
 
 ## Version
 
-1.8.47
+1.9.9
 
 ## Options
 

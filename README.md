@@ -4,6 +4,34 @@ Personal / Forever (`Interface: 16001`) helpers. Drop each folder under:
 
 `World of Warcraft\_forever_\Interface\AddOns\`
 
+## Try Quest Route
+
+Quest Route orders your active quests so nearby work comes first. These steps are for a friend testing it on WoW Forever.
+
+You need the Forever client. Retail and the other Classic clients will not load these addons.
+
+1. Download the zip: [worldofwarcraft main](https://github.com/danieljrobles/worldofwarcraft/archive/refs/heads/main.zip)
+2. Unzip it. The folder is named `worldofwarcraft-main`.
+3. Quit WoW.
+4. Copy these two folders into the AddOns folder:
+   - `worldofwarcraft-main/AddOns/BurroSkin`
+   - `worldofwarcraft-main/AddOns/QuestRoute`
+5. Install [Questie](https://www.curseforge.com/wow/addons/questie) and [QuestieDB](https://www.curseforge.com/wow/addons/questiedb) the same way. Quest Route uses them for distances and objectives.
+6. [TomTom](https://www.curseforge.com/wow/addons/tomtom) is optional. It adds the arrow. The quest list works without it.
+7. On the character screen, open **AddOns** and enable **Burro Skin**, **Quest Route**, **Questie**, and **QuestieDB**.
+8. Log in and type `/route`.
+
+The AddOns folder:
+
+- Mac: `/Applications/World of Warcraft/_forever_/Interface/AddOns/`
+- Windows: `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\`
+
+Each copied folder must contain its `.toc` file directly. `QuestRoute/QuestRoute/QuestRoute.toc` means the folder was nested one level too deep, and the game will not load it.
+
+The first login can say it is waiting for Questie. That clears once Questie finishes loading. If `/route` does nothing, the addon did not load. Check that both Burro Skin and Quest Route are enabled.
+
+More commands are in [AddOns/QuestRoute/README.md](AddOns/QuestRoute/README.md).
+
 ## AddOns
 
 | Folder | What it does |
