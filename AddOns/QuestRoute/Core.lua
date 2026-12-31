@@ -8067,10 +8067,14 @@ BuildUI = function()
 
 	-- Same refresh as the full window. Only the minimized bar shows this mark.
 	local miniRefresh = COL.MarkButton(f, "")
-	if not SetIcon(miniRefresh.label, "cycle", 13) then
-		miniRefresh.label:SetText("R")
+	-- The button font string drops a custom font, and the refresh glyph then draws as a box.
+	miniRefresh.label:SetText("")
+	miniRefresh.icon = miniRefresh:CreateFontString(nil, "OVERLAY")
+	miniRefresh.icon:SetPoint("CENTER", 0, 0)
+	if not SetIcon(miniRefresh.icon, "cycle", 13) then
+		miniRefresh.icon:SetText("R")
 	end
-	miniRefresh.label:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
+	miniRefresh.icon:SetTextColor(COL.text[1], COL.text[2], COL.text[3])
 	miniRefresh:SetPoint("TOPRIGHT", -76, -4)
 	miniRefresh:SetFrameLevel((close:GetFrameLevel() or 1) + 2)
 	miniRefresh:SetScript("OnClick", function()
@@ -8666,6 +8670,13 @@ BuildUI = function()
 		if mini then
 			if ui.focusBanner then ui.focusBanner:Hide() end
 			if ui.loadPanel then ui.loadPanel:Hide() end
+			-- The bar is one row tall. A top anchor drops the buttons onto the bottom edge,
+			-- and the resize grip covers Close.
+			if ui.closeBtn then
+				ui.closeBtn:ClearAllPoints()
+				ui.closeBtn:SetPoint("RIGHT", ui, "RIGHT", -8, 0)
+			end
+			if ui.sizeGrip then ui.sizeGrip:Hide() end
 			if ui.dragBtn then
 				ui.dragBtn:ClearAllPoints()
 				ui.dragBtn:SetPoint("RIGHT", ui.closeBtn, "LEFT", -6, 0)
@@ -8679,8 +8690,16 @@ BuildUI = function()
 				ui.miniRefresh:ClearAllPoints()
 				ui.miniRefresh:SetPoint("RIGHT", ui.minBtn, "LEFT", -6, 0)
 				ui.miniRefresh:Show()
+				if ui.miniRefresh.icon and not SetIcon(ui.miniRefresh.icon, "cycle", 13) then
+					ui.miniRefresh.icon:SetText("R")
+				end
 			end
 		else
+			if ui.closeBtn then
+				ui.closeBtn:ClearAllPoints()
+				ui.closeBtn:SetPoint("TOPRIGHT", -8, -8)
+			end
+			if ui.sizeGrip then ui.sizeGrip:Show() end
 			if ui.dragBtn then ui.dragBtn:Hide() end
 			if ui.miniRefresh then ui.miniRefresh:Hide() end
 			if ui.minBtn then
@@ -8742,6 +8761,23 @@ BuildUI = function()
 		end
 		LayoutColumns()
 		if COL.Pod.SyncChrome then COL.Pod.SyncChrome() end
+		-- FitHeader runs when the bar changes size and moves the minimize button back.
+		if mini and ui.closeBtn then
+			ui.closeBtn:ClearAllPoints()
+			ui.closeBtn:SetPoint("RIGHT", ui, "RIGHT", -8, 0)
+			if ui.dragBtn then
+				ui.dragBtn:ClearAllPoints()
+				ui.dragBtn:SetPoint("RIGHT", ui.closeBtn, "LEFT", -6, 0)
+			end
+			if ui.minBtn and ui.dragBtn then
+				ui.minBtn:ClearAllPoints()
+				ui.minBtn:SetPoint("RIGHT", ui.dragBtn, "LEFT", -6, 0)
+			end
+			if ui.miniRefresh and ui.minBtn then
+				ui.miniRefresh:ClearAllPoints()
+				ui.miniRefresh:SetPoint("RIGHT", ui.minBtn, "LEFT", -6, 0)
+			end
+		end
 	end
 
 	COL.Pod.Attach(f)

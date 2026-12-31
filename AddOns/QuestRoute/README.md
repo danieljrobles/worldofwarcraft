@@ -54,7 +54,7 @@ Slash help: `/route help`
 
 ## Version
 
-1.9.9
+1.9.10
 
 ## Options
 
