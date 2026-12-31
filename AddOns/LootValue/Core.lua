@@ -2615,7 +2615,13 @@ local function PaintPanel(panel)
 									else
 										line:SetTextColor(fx.r, fx.g, fx.b)
 									end
-									local wide = (line.GetUnboundedStringWidth and line:GetUnboundedStringWidth()) or line:GetStringWidth() or 0
+									-- In combat the game can hand back a width addons may not compare.
+									local wide = 0
+									local measure = line.GetUnboundedStringWidth or line.GetStringWidth
+									if measure then
+										local okW, measured = pcall(measure, line)
+										if okW and not IsSecret(measured) and type(measured) == "number" then wide = measured end
+									end
 									line:SetWordWrap(true)
 									local fxH = 17
 									if wide > fxW + 2 then
