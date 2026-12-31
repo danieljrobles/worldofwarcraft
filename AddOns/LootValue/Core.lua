@@ -1509,6 +1509,28 @@ local function EnrichMinimapRows(rows)
 	return rows
 end
 
+-- A tainted tooltip can drop a world object's secret lines, such as a camp
+-- object's boon, and keep only its name. The world cursor data still has them.
+function EnrichWorldRows(rows)
+	if CursorOnMinimap() then return rows end
+	if not (C_TooltipInfo and C_TooltipInfo.GetWorldCursor) then return rows end
+	local ok, data = pcall(C_TooltipInfo.GetWorldCursor)
+	if not ok or type(data) ~= "table" or IsSecret(data) then return rows end
+	local lines = data.lines
+	if type(lines) ~= "table" or IsSecret(lines) or #lines <= #rows then return rows end
+	for i = #rows + 1, #lines do
+		local line = lines[i]
+		if type(line) == "table" and not IsSecret(line) and line.leftText ~= nil then
+			local left, right = line.leftText, line.rightText
+			local secret = IsSecret(left) or IsSecret(right)
+			if IsSecret(right) then right = "" end
+			rows[#rows + 1] = { l = left, r = right or "", lr = 1, lg = 1, lb = 1, rr = 1, rg = 1, rb = 1, secret = secret or nil }
+			if secret then rows.secret = true end
+		end
+	end
+	return rows
+end
+
 local function OwnerStillHovered(tip)
 	if not tip or not tip.GetOwner then return false end
 	local ok, owner = pcall(tip.GetOwner, tip)
@@ -2375,6 +2397,7 @@ local function PaintPanel(panel)
 	EnsureOwnLines(tip)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
+	if tip == GameTooltip then rows = EnrichWorldRows(rows) end
 	local spellTip = false
 	local scaleTip = false
 	if tip.GetSpell then
@@ -2800,8 +2823,8 @@ local function PaintPanel(panel)
 	-- Keep the game width only when a line could not be measured.
 	if missed and tipW > needed then needed = tipW end
 	local height = -y + 18
-	if missed and tip == GameTooltip and CursorOnMinimap() then
-		-- Unmeasured minimap text: make room for a quest name and the lines stacked under it.
+	if missed and tip == GameTooltip then
+		-- Unmeasured text, on the minimap or a world object: make room for every line the game drew.
 		local okH, tipH = pcall(tip.GetHeight, tip)
 		if okH and not IsSecret(tipH) and type(tipH) == "number" then height = math.max(height, tipH + 8) end
 		if tipW == 0 then needed = math.max(needed, 280) end
