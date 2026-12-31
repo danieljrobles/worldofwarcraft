@@ -2475,7 +2475,9 @@ local function PaintPanel(panel)
 		end
 		local plain = line.GetText and PlainTip(line:GetText()) or ""
 		if #plain > 2 then wide = math.max(wide, #plain * 7) end
-		if line.SetWidth then line:SetWidth(wide) end
+		-- The width stays open. A tight width made "30 yd range" wrap and spill past the edge.
+		line.lvRight = true
+		if line.SetWidth then line:SetWidth(0) end
 		line:ClearAllPoints()
 		line:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -(inset or 16), y)
 		return wide
@@ -2494,6 +2496,7 @@ local function PaintPanel(panel)
 		if line.SetWidth then pcall(line.SetWidth, line, 0) end
 		if line.SetWordWrap then line:SetWordWrap(false) end
 		line:SetJustifyH("LEFT")
+		line.lvRight = nil
 		line:Show()
 		return line
 	end
@@ -2775,8 +2778,13 @@ local function PaintPanel(panel)
 		if line and line.IsShown and line:IsShown() and line.GetStringWidth then
 			if line.SetWordWrap then line:SetWordWrap(false) end
 			local okS, stringW = pcall(line.GetStringWidth, line)
-			if line.SetWordWrap then line:SetWordWrap(true) end
-			if okS and not IsSecret(stringW) and type(stringW) == "number" then
+			-- A right-hand value keeps its wrap off, or it stacks one word per line.
+			if line.SetWordWrap and not line.lvRight then line:SetWordWrap(true) end
+			if line.lvRight then
+				if okS and not IsSecret(stringW) and type(stringW) == "number" then
+					needed = math.max(needed, stringW + 48)
+				end
+			elseif okS and not IsSecret(stringW) and type(stringW) == "number" then
 				needed = math.max(needed, stringW + 28 + (line.indent or 0))
 			else
 				missed = true
