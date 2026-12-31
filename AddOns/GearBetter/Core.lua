@@ -900,7 +900,7 @@ local function LogScan()
 end
 
 local function MarkOpenBags()
-	WatchBagFrames()
+	WatchBagFrames(true)
 	if not BackpackShown() then
 		GearBetterBagOpen = nil
 		return
@@ -926,11 +926,23 @@ local function MarkOpenBags()
 	end
 end
 
-local function BagFrameNames()
+-- Walking every global is costly. Only Baganator makes these frames, and an
+-- empty result is kept for a while so the bag watch does not rescan each tick.
+local function BagFrameNames(force)
 	local names = GearBetterBagFrameNames
 	if names and #names > 0 then return names end
-	names = {}
-	for name, frame in pairs(_G) do
+	names = names or {}
+	GearBetterBagFrameNames = names
+	local loaded = _G.Baganator
+	if not loaded then
+		local check = (C_AddOns and C_AddOns.IsAddOnLoaded) or IsAddOnLoaded
+		if check then loaded = check("Baganator") end
+	end
+	if not loaded then return names end
+	local now = GetTime()
+	if not force and GearBetterBagScanAt and now - GearBetterBagScanAt < 5 then return names end
+	GearBetterBagScanAt = now
+	for name in pairs(_G) do
 		if type(name) == "string" and (name:find("Baganator_CategoryViewBackpackViewFrame", 1, true) or name:find("Baganator_SingleViewBackpackViewFrame", 1, true)) then
 			names[#names + 1] = name
 		end
@@ -975,13 +987,13 @@ FindBagFrame = function()
 	return best
 end
 
-function WatchBagFrames()
+function WatchBagFrames(force)
 	local function hook(frame)
 		if not frame or not frame.HookScript or frame.gearBetterBagHook then return end
 		frame.gearBetterBagHook = true
 		pcall(frame.HookScript, frame, "OnShow", MarkOpenBags)
 	end
-	local names = BagFrameNames()
+	local names = BagFrameNames(force)
 	for i = 1, #names do
 		hook(_G[names[i]])
 	end
