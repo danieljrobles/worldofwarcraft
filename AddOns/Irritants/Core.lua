@@ -135,6 +135,12 @@ local function ListAll()
 	end
 end
 
+local function IsSecret(value)
+	if value == nil or type(issecretvalue) ~= "function" then return false end
+	local ok, secret = pcall(issecretvalue, value)
+	return ok and secret == true
+end
+
 local function SenderFromArgs(arg2, arg5)
 	-- arg2 = speaker name on most chat events; arg5 sometimes carries channel speaker variants.
 	return Normalize(arg2) and arg2 or arg5
@@ -150,23 +156,35 @@ local function FilterChat(_, _event, msg, author, ...)
 	return false, MARK .. " " .. msg .. note, author, ...
 end
 
+local function AddNote(tip)
+	if tip ~= GameTooltip or not db or not db.tooltip or not tip.GetUnit then return end
+	local ok, _, unit = pcall(tip.GetUnit, tip)
+	if not ok or not unit or IsSecret(unit) or not UnitIsPlayer then return end
+	local isPlayer = UnitIsPlayer(unit)
+	if IsSecret(isPlayer) or not isPlayer then return end
+	local name = UnitName and UnitName(unit)
+	if IsSecret(name) then return end
+	local entry = GetEntry(name)
+	if not entry then return end
+	local line = "|cffff6a6airritant|r"
+	if entry.note and entry.note ~= "" then
+		line = line .. " |cff9aa0a6— " .. entry.note .. "|r"
+	end
+	tip:AddLine(line)
+	tip:Show()
+end
+
+-- This client has no OnTooltipSetUnit script. Unit tooltips come through TooltipDataProcessor.
+local tooltipHooked = false
 local function HookTooltip()
-	if not GameTooltip or GameTooltip._irritantsHooked then return end
-	GameTooltip._irritantsHooked = true
-	GameTooltip:HookScript("OnTooltipSetUnit", function(tip)
-		if not db or not db.tooltip then return end
-		local _, unit = tip:GetUnit()
-		if not unit or not UnitIsPlayer or not UnitIsPlayer(unit) then return end
-		local name = UnitName and UnitName(unit)
-		local entry = GetEntry(name)
-		if not entry then return end
-		local line = "|cffff6a6airritant|r"
-		if entry.note and entry.note ~= "" then
-			line = line .. " |cff9aa0a6— " .. entry.note .. "|r"
-		end
-		tip:AddLine(line)
-		tip:Show()
-	end)
+	if tooltipHooked or not GameTooltip then return end
+	if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+		tooltipHooked = true
+		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, AddNote)
+	elseif GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetUnit") then
+		tooltipHooked = true
+		GameTooltip:HookScript("OnTooltipSetUnit", AddNote)
+	end
 end
 
 local function Usage()
