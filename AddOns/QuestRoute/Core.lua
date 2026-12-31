@@ -584,6 +584,59 @@ local function EnsureLootStackFilter()
 end
 
 -- ---------------------------------------------------------------------------
+-- Coin loot chat: the purse total under "You loot 3 Silver"
+-- ---------------------------------------------------------------------------
+
+-- Nested and hooked at load, so Core.lua gains no file-scope locals.
+do
+	-- The purse updates a moment after the loot line. Print the total once it has.
+	local function ShowTotal()
+		if type(GetMoney) ~= "function" then return end
+		local ok, money = pcall(GetMoney)
+		if not ok or type(money) ~= "number" then return end
+		if issecretvalue and issecretvalue(money) then return end
+		local chat = DEFAULT_CHAT_FRAME
+		if chat and chat.AddMessage then
+			chat:AddMessage("   " .. CHAT_MARK .. " |cff9aa0a6total|r " .. LootMoneyText(money))
+		end
+	end
+
+	local waiting = false
+
+	local function FilterCoinTotal(_, _event, msg)
+		if type(msg) ~= "string" then return false end
+		if issecretvalue and issecretvalue(msg) then return false end
+		if waiting then return false end
+		waiting = true
+		if C_Timer and C_Timer.After then
+			-- Coin picked up together prints one total.
+			C_Timer.After(0.3, function()
+				if waiting then
+					waiting = false
+					ShowTotal()
+				end
+			end)
+		else
+			waiting = false
+			ShowTotal()
+		end
+		return false
+	end
+
+	local watch = CreateFrame("Frame")
+	watch:SetScript("OnEvent", function()
+		if not waiting then return end
+		waiting = false
+		ShowTotal()
+	end)
+
+	if ChatFrame_AddMessageEventFilter then
+		ChatFrame_AddMessageEventFilter("CHAT_MSG_MONEY", FilterCoinTotal)
+		pcall(watch.RegisterEvent, watch, "PLAYER_MONEY")
+	end
+end
+
+-- ---------------------------------------------------------------------------
 -- Optional rep chat: "...increased by 10. (Friendly 350/3000 — 12%)"
 -- Helpers live in one closure so Core.lua stays under Lua's 200-local limit.
 -- ---------------------------------------------------------------------------
