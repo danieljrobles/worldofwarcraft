@@ -16,8 +16,8 @@ You need the Forever client. Retail and the other Classic clients will not load 
 4. Copy these two folders into the AddOns folder:
    - `worldofwarcraft-main/AddOns/BurroSkin`
    - `worldofwarcraft-main/AddOns/QuestRoute`
-5. Install [Questie](https://www.curseforge.com/wow/addons/questie) and [QuestieDB](https://www.curseforge.com/wow/addons/questiedb) the same way. Quest Route uses them for distances and objectives.
-6. [TomTom](https://www.curseforge.com/wow/addons/tomtom) is optional. It adds the arrow. The quest list works without it.
+5. Install [Questie](https://www.curseforge.com/wow/addons/questie) and [QuestieDB](https://www.curseforge.com/wow/addons/questiedb) from CurseForge. Quest Route uses them for distances and objectives.
+6. [TomTom](https://www.curseforge.com/wow/addons/tomtom) from CurseForge is optional. It adds the arrow. The quest list works without it.
 7. On the character screen, open **AddOns** and enable **Burro Skin**, **Quest Route**, **Questie**, and **QuestieDB**.
 8. Log in and type `/route`.
 
