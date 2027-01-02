@@ -769,11 +769,13 @@ local function SectionOf(plain, current)
 	if text == "" then return current end
 	if text:find("Worth", 1, true) or text == "Vendor" or text == "Auction" then return "Worth" end
 	if text:find("GearQuest", 1, true) or text:find("Rank #", 1, true) then return "Gear" end
-	if text:find("Disenchant", 1, true) or text:find("DE value", 1, true) then return "Disenchant" end
-	if text:find("ItemTree", 1, true) or text:find("Hold Ctrl", 1, true) then return "Uses" end
-	if text == "Source" or text:find("ATT", 1, true) then return "Source" end
+	if text:find("Disenchant", 1, true) or text:find("DE value", 1, true) or text:find("Material auction", 1, true) then return "Disenchant" end
+	if text:find("No rank", 1, true) or text:find("Ranked at", 1, true) then return "Gear" end
+	if text:find("ItemTree", 1, true) or text:find("Hold Ctrl", 1, true) or text == "Keep" or text:find("Changed in Forever", 1, true) then return "Uses" end
+	if text == "Source" or text:find("ATT", 1, true) or text == "Forever Drops" then return "Source" end
 	if text:find("Item ID", 1, true) or text:find("Added With Patch", 1, true) then return "Details" end
 	if text:find("Inventory", 1, true) or text:find("Total:", 1, true) then return "Owned" end
+	if text:find("^AH Price", 1) or text:find("^Sell Price", 1) or text:find("^Seen ", 1) then return "Worth" end
 	if text:find("If you replace", 1, true) then return "Compare" end
 	if text == "Scale" then return "Scale" end
 	if current == "Disenchant" or current == "Gear" or current == "Uses" or current == "Source" or current == "Owned" or current == "Compare" or current == "Worth" or current == "Details" or current == "Scale" then
@@ -2387,6 +2389,138 @@ local function AppendScale(rows, tip)
 	return out
 end
 
+-- Other addons repeat the same item facts. Keep one copy of each, and keep any detail the second copy adds.
+local function CompactItemRows(rows)
+	local function plainOf(row)
+		if not row or row.secret or IsSecret(row.l) or IsSecret(row.r) then return nil end
+		return PlainTip(row.l), PlainTip(row.r)
+	end
+	local function materialName(plain)
+		plain = (plain or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		return (plain:gsub("%s+x[%d%.]+$", ""))
+	end
+	local function quantityOf(plain)
+		return (plain or ""):match("%s+(x[%d%.]+)%s*$")
+	end
+	local function withQuantity(text, qty)
+		if not qty or text:find(qty, 1, true) then return text end
+		if text:find("|r", 1, true) then return (text:gsub("|r$", " " .. qty .. "|r")) end
+		return text .. " " .. qty
+	end
+	local function deHeader(plain)
+		return plain:find("Disenchant possibilities", 1, true) or plain == "Disenchants into" or plain:find("^Disenchants into", 1)
+	end
+	local function deStart(plain)
+		return plain:find("DE value", 1, true) or deHeader(plain) or plain:find("Material auction", 1, true)
+	end
+	local function sectionBreak(plain)
+		return plain == "Inventory" or plain == "Forever Drops" or plain == "Worth" or plain == "Source"
+			or plain:find("^AH Price", 1) or plain:find("ItemTree", 1, true) or plain:find("Hold Ctrl", 1, true)
+			or plain:find("No rank", 1, true) or plain:find("Rank #", 1, true) or plain == "Keep"
+	end
+
+	local kept, seen, seenInv, skipInv = {}, {}, false, false
+	local blocks, block = {}, nil
+	local i = 1
+	while i <= #rows do
+		local row = rows[i]
+		local plain, right = plainOf(row)
+		if not plain then
+			kept[#kept + 1] = row
+			block = nil
+			skipInv = false
+		elseif plain:find("^Sell Price", 1) then
+			-- Worth already shows the vendor price.
+		elseif plain == "Inventory" and seenInv then
+			skipInv = true
+		elseif skipInv then
+			local cont = right:find("Total:", 1, true) or right:find("Bags:", 1, true) or right:find("Bank", 1, true) or right:find("Mail", 1, true)
+			if plain ~= "Inventory" and not cont then
+				skipInv = false
+				i = i - 1
+			end
+		else
+			if plain == "Inventory" then seenInv = true end
+			local key = plain .. "\t" .. right
+			if seen[key] and plain ~= "" then
+				-- Same line already kept.
+			elseif deStart(plain) or block then
+				if deStart(plain) and not block then
+					block = {}
+					blocks[#blocks + 1] = block
+				end
+				if block and (deStart(plain) or not sectionBreak(plain)) then
+					block[#block + 1] = row
+					if sectionBreak(plain) and not deStart(plain) then
+						block[#block] = nil
+						block = nil
+						i = i - 1
+					end
+				else
+					block = nil
+					i = i - 1
+				end
+			else
+				seen[key] = true
+				kept[#kept + 1] = row
+			end
+		end
+		i = i + 1
+	end
+
+	if #blocks > 0 then
+		local merged, materials, notes, values = {}, {}, {}, {}
+		for b = 1, #blocks do
+			for r = 1, #blocks[b] do
+				local row = blocks[b][r]
+				local plain, right = plainOf(row)
+				if not plain then
+					merged[#merged + 1] = row
+				elseif deHeader(plain) then
+					if right ~= "" and not notes[right] then
+						notes[right] = true
+						merged[#merged + 1] = { l = right, r = "", lr = 0.6, lg = 0.6, lb = 0.6, rr = 1, rg = 1, rb = 1 }
+					end
+				elseif plain:find("DE value", 1, true) or plain:find("Value %(Auctionator%)", 1) or plain:find("Value (Auctionator)", 1, true) then
+					local stamp = right ~= "" and right or plain
+					if not values[stamp] then
+						values[stamp] = true
+						merged[#merged + 1] = row
+					end
+				elseif plain:find("Material auction", 1, true) then
+					if not notes[plain] then
+						notes[plain] = true
+						merged[#merged + 1] = row
+					end
+				else
+					local name = materialName(plain)
+					local prev = materials[name]
+					if not prev then
+						materials[name] = #merged + 1
+						merged[#merged + 1] = row
+					else
+						local qty = quantityOf(plain)
+						local keptRow = merged[prev]
+						if qty and not IsSecret(keptRow.l) then keptRow.l = withQuantity(keptRow.l, qty) end
+						if (keptRow.r == nil or keptRow.r == "") and right ~= "" then keptRow.r = row.r end
+					end
+				end
+			end
+		end
+		-- Disenchant sat where the first block started. Put the merged block back there.
+		local insertAt = #kept + 1
+		for n = 1, #kept do
+			local plain = plainOf(kept[n])
+			if plain and (plain == "Inventory" or plain == "Forever Drops" or plain == "Worth" or plain:find("^AH Price", 1)) then
+				insertAt = n
+				break
+			end
+		end
+		for n = #merged, 1, -1 do table.insert(kept, insertAt, merged[n]) end
+	end
+	return kept
+end
+
 local function PaintPanel(panel)
 	local tip = panel.tip
 	if not tip or not tip:IsShown() then
@@ -2398,6 +2532,9 @@ local function PaintPanel(panel)
 	local rows = ReadTipLines(tip)
 	if tip == GameTooltip then rows = EnrichMinimapRows(rows) end
 	if tip == GameTooltip then rows = EnrichWorldRows(rows) end
+	if (tip == GameTooltip or tip == ItemRefTooltip) and ItemIdFromTooltip(tip) then
+		rows = CompactItemRows(rows)
+	end
 	local spellTip = false
 	local scaleTip = false
 	if tip.GetSpell then
@@ -2529,7 +2666,7 @@ local function PaintPanel(panel)
 		local list = buckets[key]
 		if list and #list > 0 then
 			if key ~= "Item" then
-				y = y - 10
+				y = y - 6
 				local head = take()
 				head:ClearAllPoints()
 				head:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
@@ -2697,6 +2834,9 @@ local function PaintPanel(panel)
 					panel.secretSlots[row.src] = left
 				end
 				if spellLabel and spellValue then
+					left:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
+				elseif not row.secret and row.r ~= "" and not titleRow then
+					-- Label on the left, value on the right, like the quest description.
 					left:SetTextColor(BurroSkin.muted[1], BurroSkin.muted[2], BurroSkin.muted[3])
 				else
 					left:SetTextColor(row.lr, row.lg, row.lb)
