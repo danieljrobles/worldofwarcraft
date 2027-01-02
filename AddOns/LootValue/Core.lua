@@ -2536,6 +2536,7 @@ local function PaintPanel(panel)
 		rows = CompactItemRows(rows)
 	end
 	local spellTip = false
+	local itemTip = false
 	local scaleTip = false
 	if tip.GetSpell then
 		local okS, spellName = pcall(tip.GetSpell, tip)
@@ -2544,6 +2545,7 @@ local function PaintPanel(panel)
 	if tip == GameTooltip or tip == ItemRefTooltip then
 		local itemId = ItemIdFromTooltip(tip)
 		if itemId then
+			itemTip = true
 			spellTip = false
 			-- Rebuild the price block from our own strings. A blank auction amount was dropping the value.
 			local kept = {}
@@ -2810,7 +2812,8 @@ local function PaintPanel(panel)
 				local shown = row.l
 				local titleRow = key == "Item" and i == 1
 				local spellLabel, spellValue
-				if spellTip and not titleRow and not row.secret and row.r == "" and type(plainRow) == "string" then
+				-- Buff tips use the quest layout: the name on the left, the benefit beside it.
+				if not itemTip and not titleRow and not row.secret and row.r == "" and type(plainRow) == "string" then
 					spellLabel, spellValue = plainRow:match("^([^:]+):%s+(.+)$")
 				end
 				if spellLabel and spellValue then
@@ -2882,6 +2885,16 @@ local function PaintPanel(panel)
 				elseif row.h and row.h > 24 then
 					rowH = row.h + 4
 				end
+				-- A wrapped line used to keep one row of height, and the next buff line drew on top of it.
+				if not row.secret and type(shown) == "string" and wrapW > 40 then
+					local wide = stringW
+					if not wide then wide = #shown * 7 end
+					if wide > wrapW + 2 then
+						local lines = math.ceil(wide / math.max(40, wrapW - 8))
+						rowH = math.max(rowH, lines * 16 + 4)
+					end
+				end
+				if measuredH and measuredH + 2 > rowH then rowH = measuredH + 4 end
 				if titleRow then rowH = math.max(rowH, (measuredH or 20) + 6) end
 				if spellLabel and spellValue then
 					local value = take()
@@ -2896,6 +2909,19 @@ local function PaintPanel(panel)
 					if value.GetStringHeight then
 						local okV, vh = pcall(value.GetStringHeight, value)
 						if okV and not IsSecret(vh) and type(vh) == "number" and vh > 0 then valueH = math.max(18, vh + 4) end
+					end
+					local valueW = math.max(120, wrapFull - 140)
+					local valueWide
+					if value.GetStringWidth then
+						value:SetWordWrap(false)
+						local okW, vw = pcall(value.GetStringWidth, value)
+						value:SetWordWrap(true)
+						if okW and not IsSecret(vw) and type(vw) == "number" then valueWide = vw end
+					end
+					if not valueWide and type(spellValue) == "string" then valueWide = #spellValue * 7 end
+					if valueWide and valueWide > valueW + 2 then
+						local lines = math.ceil(valueWide / math.max(40, valueW - 8))
+						valueH = math.max(valueH, lines * 16 + 4)
 					end
 					rowH = math.max(rowH, valueH)
 				elseif not row.secret and row.r ~= "" then
